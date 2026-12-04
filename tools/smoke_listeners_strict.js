@@ -15,8 +15,8 @@ const g_strListenersPath = g_Path.join(g_strPackageRootPath, "listeners.js");
 const g_strOutputsPath = g_Path.join(g_strPackageRootPath, "entities", "outputs.js");
 const g_strExampleLoggerPath = g_Path.join(g_strPackageRootPath, "loggers.js");
 const g_ExampleLoggerScript = new g_VM.Script(g_FileSystem.readFileSync(g_strExampleLoggerPath, "utf8"), { filename: g_strExampleLoggerPath });
-const g_unExpectedExportCount = 91;
-const g_unExpectedManagerCount = 41;
+const g_unExpectedExportCount = 83;
+const g_unExpectedManagerCount = 36;
 const g_unExecutionTimeoutMilliseconds = 1000;
 const g_mapNativeEvents = new Map();
 const g_vecNativeCallbackFailures = [];
@@ -127,7 +127,7 @@ function CreateExampleTickFixture(ListenerAPI) {
 function CheckHookExampleOwnership(Context, Controls, TickFixture, CommandCallback, Exports, ListenerAPI) {
 	let unScenarioCount = 0;
 	let unForeignTimerCalls = 0;
-	const ForeignTimer = new TickFixture.API.TickDelay(1, () => {
+	const ForeignTimer = new TickFixture.API.Delay(1, () => {
 		unForeignTimerCalls += 1;
 	});
 	const TickInformation = Context.InspectTickAPI();
@@ -1810,39 +1810,39 @@ function CheckListenerDocumentationResources(ListenerModule, vecExamples) {
 	const vecCases = [
 		{
 			Kind: "HEALTH",
-			Marker: "const g_RunHealthChannelExample =",
+			Marker: "const RunHealthChannelExample =",
 			Phases: ["REGISTER", "HEALTH", "EMIT", "COUNT", "LOG_FINAL"],
 			CleanupMessage: "Health-channel callback cleanup failed.",
 		},
 		{
 			Kind: "ROUND",
-			Marker: "const g_RunRoundReadyExample =",
+			Marker: "const RunRoundReadyExample =",
 			Phases: ["REGISTER", "GLOBALS", "EMIT"],
 			CleanupMessage: "Round-ready subscription cleanup failed.",
 		},
 		{
 			Kind: "LOCAL",
-			Marker: "const g_RunLocalPlayerListenerExample =",
+			Marker: "const RunLocalPlayerListenerExample =",
 			Phases: ["REGISTER", "SAY", "NOTIFY"],
 			CleanupMessage: "Local-player listener cleanup failed.",
 		},
 		{
 			Kind: "CACHE",
-			Marker: "const g_RunCacheInvalidationExample =",
+			Marker: "const RunCacheInvalidationExample =",
 			Phases: ["REGISTER", "DIRECT", "EMIT"],
 			CleanupMessage: "Cache-invalidation subscription cleanup failed.",
 		},
 		{
 			Kind: "CLIENT",
-			Marker: "const g_RunClientPutInServerExample =",
+			Marker: "const RunClientPutInServerExample =",
 			Phases: ["REGISTER", "LOG_FIRST"],
 			CleanupMessage: "Client-put-in-server subscription cleanup failed.",
 		},
 	];
 	let unCaseCount = 0;
 	for (const Case of vecCases) {
-		const vecMatches = vecExamples.filter(strSource => strSource.includes(Case.Marker));
-		g_Assert.equal(vecMatches.length, 1);
+		const vecMatches = vecExamples.filter((strSource) => strSource.includes(Case.Marker));
+		g_Assert.equal(vecMatches.length, 1, Case.Marker);
 		const strSource = vecMatches[0];
 		for (const strMode of ["NONE", "THROW", "FALSE"]) {
 			RunListenerDocumentationResourceScenario(ListenerModule, strSource, { ...Case, PrimaryActive: false, Phase: "NORMAL", CleanupMode: strMode });
@@ -1871,7 +1871,7 @@ function CheckListenerDocumentationResources(ListenerModule, vecExamples) {
 
 function CheckListenerDocumentationContracts(ListenerModule, strDocumentation) {
 	const vecCoreRows = [...strDocumentation.matchAll(/^\| (?:\[)?`([A-Za-z]+)`(?:\]\(#[^)]*\))? \| (?:frozen object|class|function) \|/gm)];
-	g_Assert.equal(vecCoreRows.length, 9);
+	g_Assert.equal(vecCoreRows.length, 11);
 	const setExports = new Set(vecCoreRows.map(vecMatch => vecMatch[1]));
 	const vecManagerRows = [...strDocumentation.matchAll(/^\| (?:\[)?`(Register[A-Za-z]+Listener)`(?:\]\(#[^)]*\))? \| `([A-Za-z]+Manager)` \| `([A-Za-z]+)` \| .+ \|$/gm)];
 	g_Assert.equal(vecManagerRows.length, g_unExpectedManagerCount);
@@ -1938,10 +1938,11 @@ function CheckDocumentationExamples(ListenerModule, strDocumentation, unExpected
 		["core/logger", { LogInfo: () => undefined }],
 		["filters/players", { GetAllPlayers: () => [PlayerRecord] }],
 		["players/entity", { Player: nPlayerIndex => (nPlayerIndex === PlayerRecord.Index) ? PlayerRecord : null }],
+		["entities/transmit", { AddTransmitHook: Callback => ({ Remove: () => true }) }],
 		["globals", { GetGlobalVariables: () => ({ MapName: "FixtureMap" }) }],
 		["cvars", { GetConVar: () => "fixture-password" }],
 		["core", { OutputReturn: Object.freeze({ BLOCK: 0, CONTINUE: 1 }) }],
-		["players/constants", { PlayerButtons: Object.freeze({ Jump: 2, Attack: 1 }) }],
+		["players/constants", { IN_JUMP: 2, PlayerButtons: Object.freeze({ Jump: 2, Attack: 1 }) }],
 	]);
 
 	for (const vecExampleMatch of vecExamples) {
@@ -1986,13 +1987,20 @@ function CheckDocumentationExamples(ListenerModule, strDocumentation, unExpected
 			}
 
 			if (!ListenerModule.NetworkedEntityCreatedManager.Empty) {
-				g_Assert.equal(ListenerModule.NetworkedEntityCreatedManager.NotifyListeners(PlayerRecord), 1);
-				g_Assert.equal(ListenerModule.NetworkedEntityDeletedManager.NotifyListeners(PlayerRecord), 1);
+				const vecEntityLifecycleArguments = [42, 0x3000n, "prop_dynamic", 4_138];
+				g_Assert.equal(ListenerModule.NetworkedEntityCreatedManager.NotifyListeners(...vecEntityLifecycleArguments), 1);
+				g_Assert.equal(ListenerModule.NetworkedEntityDeletedManager.NotifyListeners(...vecEntityLifecycleArguments), 1);
 			}
 
-			if (!ListenerModule.ButtonStateChangedManager.Empty) {
-				g_Assert.equal(ListenerModule.ButtonStateChangedManager.NotifyListeners(PlayerRecord, 0, 3), 1);
-				g_Assert.equal(ListenerModule.ButtonStateChangedManager.NotifyListeners(PlayerRecord, 3, 0), 1);
+			if (!ListenerModule.PlayerRunCommandManager.Empty) {
+				let nButtons = 3;
+				const Edit = {
+					ClearButtons(nMask) {
+						nButtons &= ~nMask;
+					},
+				};
+				g_Assert.equal(ListenerModule.PlayerRunCommandManager.NotifyListeners(PlayerRecord, { Buttons: nButtons }, Edit), 1);
+				g_Assert.equal(nButtons, 1);
 			}
 
 			if (g_DocumentationEntityOutputCallback !== null) {
@@ -2013,6 +2021,7 @@ function CheckDocumentationExamples(ListenerModule, strDocumentation, unExpected
 			}
 		} finally {
 			try {
+				Exports.exports.Unload?.();
 				Exports.exports.UnloadPlugin?.();
 			} finally {
 				g_bDocumentationEntityOutputFixtureEnabled = false;
@@ -2048,9 +2057,9 @@ function CheckDocumentationRegistrationFailure(ListenerModule, strDocumentation)
 	const vecExamples = [...strDocumentation.matchAll(/```js\r?\n([\s\S]*?)\r?\n```/g)];
 	const vecScenarios = [
 		[0, "ClientDisconnect"],
-		[5, "ServerActivate"],
-		[6, "EdictFreed"],
-		[10, "NetworkedEntityDeleted"],
+		[7, "ServerActivate"],
+		[8, "EdictFreed"],
+		[13, "NetworkedEntityDeleted"],
 	];
 	const NativeListeners = g_NativeListeners;
 	const OriginalRegisterListener = NativeListeners.AddListener;
@@ -2145,6 +2154,7 @@ function LoadListeners(NativeListeners = undefined) {
 			id: g_strOutputsPath,
 			loaded: true,
 		};
+
 		g_Module._load = function Load(strRequestName, ParentModule, bIsMain) {
 			if (strRequestName === "internal/runtime") {
 				return OriginalModuleLoad.call(this, g_strRuntimePath, ParentModule, bIsMain);
@@ -2490,12 +2500,136 @@ function CheckHelloExample() {
 	console.log(`[  OK  ] hello example ${unScenarioCount} startup, opaque-failure, cleanup and reentrancy scenarios passed (controlled listener/runtime doubles)`);
 }
 
+function CheckEntityLifecycleRecords(Listeners) {
+	const vecIdentities = [];
+	const Subscription = Listeners.RegisterEntityCreatedListener((Entity) => vecIdentities.push(Entity));
+	try {
+		g_NativeListeners.Emit("EntityCreated", JSON.stringify({ Arguments: [-1, { $SourceJSBigInt: "4294967297" }, "logic_relay", -2147483648] }));
+		g_NativeListeners.Emit("EntityCreated", JSON.stringify({ Arguments: [28, { $SourceJSBigInt: "4294967305" }, "info_target", 40988] }));
+		g_Assert.equal(vecIdentities.length, 2);
+		g_Assert.deepEqual({ ...vecIdentities[0] }, { Address: 4294967297n, ClassName: "logic_relay", Handle: 2147483648, Index: -1, Networked: false });
+		g_Assert.deepEqual({ ...vecIdentities[1] }, { Address: 4294967305n, ClassName: "info_target", Handle: 40988, Index: 28, Networked: true });
+		g_Assert.equal(vecIdentities.every((Entity) => Object.isFrozen(Entity)), true);
+	} finally {
+		Subscription.DisposeListener();
+	}
+}
+
+function CheckNativeGameListenerPayloads(Listeners) {
+	for (const strEventName of ["DataLoaded", "DataUnloaded", "CombinerPreCache"]) {
+		const vecNotifications = [];
+		const Subscription = Listeners[`Register${strEventName}Listener`]((strTypeName, unHandle) => vecNotifications.push([strTypeName, unHandle]));
+		try {
+			g_NativeListeners.Emit(strEventName, JSON.stringify({ Arguments: ["StudioHeader", 123] }));
+			g_Assert.deepEqual(vecNotifications, [["StudioHeader", 123]]);
+		} finally {
+			Subscription.DisposeListener();
+		}
+	}
+}
+
+function CheckTickBridge(Listeners) {
+	const strEventName = "Tick";
+	const strEmptyPayload = '{"Arguments":[]}';
+	const strManualPayload = '{"Arguments":[73]}';
+	const Manager = Listeners.TickManager;
+	const RuntimeCallback = Manager.RuntimeCallback;
+	const vecDispatches = [];
+	let NativeTickCallback = null;
+	g_NativeListeners.AddTickBridge = function AddTickBridge(RawCallback, TickCallback) {
+		g_Assert.equal(RawCallback, RuntimeCallback);
+		NativeTickCallback = TickCallback;
+
+		return this.AddListener(strEventName, RawCallback);
+	};
+
+	const RawCallback = (strName, strPayload) => vecDispatches.push([strName, strPayload]);
+	Listeners.RegisterListener(strEventName, RawCallback);
+	const Subscription = Listeners.RegisterTickListener((...vecArguments) => vecDispatches.push(vecArguments));
+	try {
+		g_Assert.equal(typeof NativeTickCallback, "function");
+		g_Assert.equal(Manager.RuntimeCallback, RuntimeCallback);
+		for (const Callback of g_mapNativeEvents.get(strEventName)) {
+			if (Callback === RuntimeCallback) {
+				NativeTickCallback();
+			} else {
+				Callback(strEventName, strEmptyPayload);
+			}
+		}
+
+		Listeners.EmitListenerEvent(strEventName, strManualPayload);
+		g_Assert.deepEqual(vecDispatches, [[strEventName, strEmptyPayload], [], [strEventName, strManualPayload], [73]]);
+		g_Assert.throws(() => RuntimeCallback(strEventName, undefined), TypeError);
+		g_Assert.throws(() => RuntimeCallback(strEventName, "not-json"), TypeError);
+		Manager.EventName = "OtherEvent";
+		g_Assert.equal(NativeTickCallback(), 0);
+	} finally {
+		Manager.EventName = strEventName;
+		Subscription.DisposeListener();
+		Listeners.UnregisterListener(strEventName, RawCallback);
+	}
+
+	NativeTickCallback = null;
+	Manager.RuntimeCallback = RawCallback;
+	try {
+		const ReplacementSubscription = Listeners.RegisterTickListener(() => {});
+		try {
+			g_Assert.equal(NativeTickCallback, null);
+			g_Assert.equal(g_mapNativeEvents.get(strEventName).includes(RawCallback), true);
+		} finally {
+			ReplacementSubscription.DisposeListener();
+		}
+	} finally {
+		Manager.RuntimeCallback = RuntimeCallback;
+		delete g_NativeListeners.AddTickBridge;
+	}
+
+	g_Assert.equal(Listeners.GetListenerCount(strEventName), 0);
+}
+
 const g_Listeners = LoadListeners(g_NativeListeners);
 CheckHookExampleListeners(g_Listeners);
+CheckEntityLifecycleRecords(g_Listeners);
+CheckNativeGameListenerPayloads(g_Listeners);
+CheckTickBridge(g_Listeners);
+
+const g_ConVarBridgeDescriptor = Object.getOwnPropertyDescriptor(globalThis, "sourcejs");
+const g_ChangedConVar = { Exists: true, Name: "sv_gravity", Value: "600" };
+const g_vecConVarChanges = [];
+const g_ConVarSubscription = g_Listeners.RegisterConVarChangedListener((ConVar, strOldValue) => {
+	g_vecConVarChanges.push([ConVar, strOldValue]);
+});
+
+try {
+	Object.defineProperty(globalThis, "sourcejs", {
+		configurable: true,
+		value: {
+			cvars: {
+				FindConVar(strConVarName) {
+					return (strConVarName === g_ChangedConVar.Name) ? g_ChangedConVar : { Exists: false };
+				},
+			},
+		},
+	});
+	g_NativeListeners.Emit("ConVarChanged", JSON.stringify({ Arguments: ["sv_gravity", "800"] }));
+	g_NativeListeners.Emit("ConVarChanged", JSON.stringify({ Arguments: ["unregistered", "0"] }));
+	g_Assert.deepEqual(g_vecConVarChanges, [[g_ChangedConVar, "800"]]);
+	g_Assert.strictEqual(g_vecConVarChanges[0][0], g_ChangedConVar);
+} finally {
+	g_ConVarSubscription.DisposeListener();
+
+	if (g_ConVarBridgeDescriptor === undefined) {
+		delete globalThis.sourcejs;
+	} else {
+		Object.defineProperty(globalThis, "sourcejs", g_ConVarBridgeDescriptor);
+	}
+}
 
 g_Assert.equal(typeof g_Listeners.RegisterListener, "function");
 g_Assert.equal(typeof g_Listeners.UnregisterListener, "function");
 g_Assert.equal(typeof g_Listeners.EmitListenerEvent, "function");
+g_Assert.equal(typeof g_Listeners.ListMCPListenerRecordsJSON, "function");
+g_Assert.equal(typeof g_Listeners.RemoveMCPListenerJSON, "function");
 g_Assert.equal(typeof g_Listeners.ListenerManager, "function");
 g_Assert.equal(typeof g_Listeners.ListenerManagerDecorator, "function");
 g_Assert.equal(Object.hasOwn(g_Listeners, "On"), false);
@@ -2523,6 +2657,11 @@ g_Assert.equal(g_Listeners.EmitListenerEvent("RoundReady", "remaining registrati
 g_Assert.equal(g_unEventCount, 4);
 g_Assert.equal(g_Listeners.UnregisterListener("RoundReady", g_EventCallback), true);
 g_Assert.equal(g_Listeners.UnregisterListener("RoundReady", g_EventCallback), false);
+
+const g_vecMCPListenerRecords = g_Listeners.ListMCPListenerRecordsJSON();
+g_Assert.equal(Array.isArray(g_vecMCPListenerRecords), true);
+g_Assert.equal(g_Listeners.RemoveMCPListenerJSON("event:UnknownMCPListener"), false);
+g_Assert.throws(() => g_Listeners.RemoveMCPListenerJSON("invalid"), TypeError);
 
 g_Assert.equal(Object.keys(g_Listeners).length, g_unExpectedExportCount);
 let g_unManagerCount = 0;
@@ -2661,7 +2800,7 @@ g_Assert.equal(g_strDocumentation.includes("ListenerManager"), true);
 g_Assert.equal(/(^|[^A-Za-z])registerListener\b/.test(g_strDocumentation), false);
 g_Assert.equal(/(^|[^A-Za-z])unregisterListener\b/.test(g_strDocumentation), false);
 g_Assert.equal(g_strDocumentation.includes("raw-string fallback"), false);
-CheckDocumentationExamples(g_Listeners, g_strDocumentation, 13);
+CheckDocumentationExamples(g_Listeners, g_strDocumentation, 17);
 CheckDocumentationContractSelection(g_Listeners, g_strDocumentation);
 CheckDocumentationRegistrationFailure(g_Listeners, g_strDocumentation);
 g_Assert.equal(g_mapNativeEvents.size, 0, "every runtime bridge and low-level registration is released");

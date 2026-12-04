@@ -7,7 +7,7 @@ const { createContext, runInContext } = require("node:vm");
 
 const g_strPluginRoot = process.argv[2] ? resolve(process.argv[2]) : resolve(__dirname, "../examples/plugins");
 const g_strAdministrationRoot = join(g_strPluginRoot, "server-administration");
-const g_strCatalogRoot = process.argv[3] ? resolve(process.argv[3]) : resolve(__dirname, "../packaging/runtime/resource/sourcejs/translations");
+const g_strCatalogRoot = process.argv[3] ? resolve(process.argv[3]) : resolve(__dirname, "../packaging/runtime/addons/sourcejs/translations");
 const g_mapClientLanguages = new Map();
 const g_mapCatalogOverrides = new Map();
 let g_strServerLanguage = "en";
@@ -30,16 +30,19 @@ for (const Entry of readdirSync(g_strDisabledPluginRoot, { withFileTypes: true }
 	const strDirectory = join(g_strDisabledPluginRoot, Entry.name);
 	const Manifest = JSON.parse(readFileSync(join(strDirectory, "plugin.json"), "utf8"));
 	strictEqual(Manifest.Name, Entry.name);
-	strictEqual(Manifest.Autoload, false);
+	strictEqual(Object.hasOwn(Manifest, "Autoload"), false);
 	readFileSync(join(strDirectory, Manifest.Entry));
 }
 
 const g_mapClientCommands = new Map();
 const g_mapServerCommands = new Map();
 const g_mapPlayers = new Map();
+let g_unTargetRosterReads = 0;
+let g_unTargetUserIDLookups = 0;
 const g_mapPermissions = new Map();
 const g_mapOfflinePermissions = new Map();
 const g_setRejectedEngineCommands = new Set();
+let g_vecPermissionQueries = null;
 let g_ChangeLevelFailure = null;
 const g_unCheatConVarFlag = 0x4000;
 const g_unProtectedConVarFlag = 0x20;
@@ -57,6 +60,7 @@ let g_SQLSynchronizationCallback = null;
 const g_vecActions = [];
 const g_vecReplies = [];
 const g_setUnavailableMaps = new Set();
+let g_vecMapValidationQueries = null;
 const g_vecChatMessages = [];
 const g_vecChatDeliveries = [];
 const g_vecDelayed = [];
@@ -93,19 +97,14 @@ let g_bUserMessageReplies = false;
 let g_bSoundPrecached = true;
 let g_bSoundPrecacheSucceeds = true;
 let g_bSoundDispatchThrows = false;
-let g_strVoteMenuSoundOverride = null;
-let g_strSupportedVoteMenuSound = null;
-let g_bCustomMenuSoundPrecached = false;
-let g_bBundledMenuSoundPrecached = false;
-let g_bDefaultMenuSoundMissing = false;
 let g_bBlipMenuSoundMissing = false;
-let g_bDefaultMenuExitSoundMissing = false;
-let g_bRejectMenuSoundDownload = false;
-let g_bUseClientMenuSoundProfile = false;
-const g_setPrecachedClientMenuSounds = new Set();
+const g_strMenuSoundSample = "ui/menu_focus.wav";
+let g_bMenuSoundPrecached = false;
+let g_bMenuSoundPrecacheSucceeds = true;
 const g_setMenuSoundDownloads = new Set();
 let g_bFirstSoundEventThrows = false;
 let g_flServerTime = 0;
+let g_unServerTimeReads = 0;
 let g_strCurrentMap = "map_one";
 let g_strMapCycle = "map_one\nmap_two // example\nmap_three\n../invalid\n";
 let g_vecInstalledMaps = [];
@@ -116,6 +115,7 @@ let g_bRejectRecentMapsWrite = false;
 class Command {
 	constructor(Payload) {
 		this.Index = Payload.Index;
+		this.Kind = Payload.Kind ?? "client";
 		this.Name = Payload.Arguments[0];
 		this.Arguments = Payload.Arguments;
 		this.Raw = Payload.Raw ?? Payload.Arguments.join(" ");
@@ -380,7 +380,7 @@ function SendRadioMenu(unTargetIndex, strTitle, vecOptions, SelectCallback) {
 	return Menu.SendMenu(unTargetIndex);
 }
 
-class TickDelay {
+class Delay {
 	constructor(unSeconds, Callback) {
 		this.Seconds = unSeconds;
 		this.Callback = Callback;
@@ -388,25 +388,25 @@ class TickDelay {
 		g_vecDelayed.push(this);
 	}
 
-	DisposeTickDelay() {
+	DisposeDelay() {
 		this.Callback = null;
 		return true;
 	}
 }
 
-class RepeatingTickTask {
+class Repeat {
 	constructor(Callback) {
 		this.Callback = Callback;
 	}
 
-	StartRepeatingTickTask(unSeconds) {
+	StartRepeat(unSeconds) {
 		g_vecRepeatingTasks.push(this);
 		g_vecActions.push(["repeat-start", unSeconds]);
 
 		return true;
 	}
 
-	DisposeRepeatingTickTask() {
+	DisposeRepeat() {
 		this.Callback = null;
 		g_vecActions.push(["repeat-stop"]);
 
@@ -575,7 +575,11 @@ class AuthManager {
 
 const g_Modules = {
 	auth: {
-		HasPlayerPermission: (Subject, strPermission) => ((typeof Subject === "string") ? g_mapOfflinePermissions : g_mapPermissions).get(Subject)?.has(strPermission) ?? false,
+		HasPlayerPermission(Subject, strPermission) {
+			g_vecPermissionQueries?.push(strPermission);
+
+			return ((typeof Subject === "string") ? g_mapOfflinePermissions : g_mapPermissions).get(Subject)?.has(strPermission) ?? false;
+		},
 		Reload() {
 			++g_unAuthorizationReloads;
 
@@ -782,51 +786,28 @@ const g_Modules = {
 		GetMapName: () => g_strCurrentMap,
 		GetMaximumClients: () => 3,
 		GetMaximumHumanClients: () => 3,
-		GetServerTime: () => g_flServerTime,
-		IsMapValid: (strMap) => ["map_one", "map_two", "map_three", "map_four", "map_five"].includes(strMap) && !g_setUnavailableMaps.has(strMap),
+		GetServerTime: () => {
+			++g_unServerTimeReads;
+			return g_flServerTime;
+		},
+		IsMapValid(strMap) {
+			g_vecMapValidationQueries?.push(strMap);
+
+			return ["map_one", "map_two", "map_three", "map_four", "map_five"].includes(strMap) && !g_setUnavailableMaps.has(strMap);
+		},
 	},
 	"engines/sound": {
 		Attenuation: { NORMAL: 0.8 },
 		Channel: { AUTO: 0 },
 		SOUND_FROM_LOCAL_PLAYER: -1,
 		IsSoundPrecached(strSample) {
-			if (strSample.startsWith("UI/menu_")) {
-				return g_setPrecachedClientMenuSounds.has(strSample);
-			}
-
-			if ((g_bDefaultMenuSoundMissing && (strSample === "buttons/button14.wav")) || (g_bBlipMenuSoundMissing && (strSample === "buttons/blip1.wav"))) {
-				return true;
-			}
-
-			if (strSample === "buttons/custom.wav") {
-				return g_bCustomMenuSoundPrecached;
-			}
-
-			if (strSample === "sourcejs/menu-select.wav") {
-				return g_bBundledMenuSoundPrecached;
-			}
-
-			return g_bSoundPrecached && (!g_bDefaultMenuExitSoundMissing || (strSample !== "buttons/combine_button7.wav"));
+			return (strSample === g_strMenuSoundSample) ? g_bMenuSoundPrecached : g_bSoundPrecached;
 		},
 		PrecacheSound(strSample, bPreload, bUISound) {
 			g_vecActions.push(["precache-sound", strSample, bPreload, bUISound]);
-
-			if (strSample.startsWith("UI/menu_")) {
-				if (g_bSoundPrecacheSucceeds) {
-					g_setPrecachedClientMenuSounds.add(strSample);
-				}
-
-				return g_bSoundPrecacheSucceeds;
-			}
-
-			if (strSample === "buttons/custom.wav") {
-				g_bCustomMenuSoundPrecached = g_bSoundPrecacheSucceeds;
-				return g_bCustomMenuSoundPrecached;
-			}
-
-			if (strSample === "sourcejs/menu-select.wav") {
-				g_bBundledMenuSoundPrecached = g_bSoundPrecacheSucceeds;
-				return g_bBundledMenuSoundPrecached;
+			if (strSample === g_strMenuSoundSample) {
+				g_bMenuSoundPrecached = g_bMenuSoundPrecacheSucceeds;
+				return g_bMenuSoundPrecached;
 			}
 
 			g_bSoundPrecached = g_bSoundPrecacheSucceeds;
@@ -839,7 +820,7 @@ const g_Modules = {
 				strictEqual(Options.Reliable, true);
 			}
 
-			if (Options.Sample.startsWith("UI/menu_") || ["buttons/button14.wav", "buttons/combine_button7.wav", "buttons/blip1.wav", "buttons/custom.wav", "sourcejs/menu-select.wav"].includes(Options.Sample)) {
+			if (Options.Sample === g_strMenuSoundSample) {
 				strictEqual(Options.Reliable, true);
 				strictEqual(Options.Recipients.length, 1);
 				strictEqual(Options.Entity, -1);
@@ -869,11 +850,15 @@ const g_Modules = {
 		},
 	},
 	"filters/players": {
-		GetAllPlayers: () => Array.from(g_mapPlayers.values(), ({ Team: nTeamNumber, ...Player }) => ({ ...Player, TeamNumber: nTeamNumber })),
+		GetAllPlayers() {
+			++g_unTargetRosterReads;
+
+			return Array.from(g_mapPlayers.values());
+		},
 	},
 	filesystem: {
 		DoesFileExist(strPath) {
-			if (strPath.startsWith("sound/UI/menu_")) {
+			if (strPath === "sound/ui/menu_focus.wav") {
 				return false;
 			}
 
@@ -881,7 +866,7 @@ const g_Modules = {
 				return g_setInstalledConfigurations.has(strPath);
 			}
 
-			return (strPath !== "sound/not_installed.wav") && (!g_bDefaultMenuSoundMissing || (strPath !== "sound/buttons/button14.wav")) && (!g_bBlipMenuSoundMissing || (strPath !== "sound/buttons/blip1.wav")) && (!g_bDefaultMenuExitSoundMissing || (strPath !== "sound/buttons/combine_button7.wav"));
+			return (strPath !== "sound/not_installed.wav") && (!g_bBlipMenuSoundMissing || (strPath !== "sound/buttons/blip1.wav"));
 		},
 		ReadTextFile(strPath) {
 			if (strPath.startsWith("/translations/")) {
@@ -896,11 +881,11 @@ const g_Modules = {
 				return g_strRecentMapsContents;
 			}
 
-			if (strPath === "/game/cfg/sourcejs/server-administration/BanReasons.json") {
+			if (strPath === "/game/addons/sourcejs/configs/server-administration/BanReasons.json") {
 				return g_strBanReasonsConfiguration;
 			}
 
-			if (strPath === "/game/cfg/sourcejs/server-administration/Configurations.json") {
+			if (strPath === "/game/addons/sourcejs/configs/server-administration/Configurations.json") {
 				return g_strConfigurationMenu;
 			}
 
@@ -943,7 +928,15 @@ const g_Modules = {
 
 			strictEqual(strModule, "players");
 
-			return { GetPlayer: (unIndex) => g_mapPlayers.get(unIndex), IsObserver: (unIndex) => g_mapPlayers.get(unIndex)?.Observer === true };
+			return {
+				GetPlayer: (unIndex) => g_mapPlayers.get(unIndex),
+				GetTeam: (PlayerRecord) => PlayerRecord.Team,
+				GetUserID: (PlayerRecord) => PlayerRecord.UserID,
+				IsConnected: (PlayerRecord) => PlayerRecord.Connected,
+				IsDead: (PlayerRecord) => PlayerRecord.Dead,
+				IsFakeClient: (PlayerRecord) => PlayerRecord.FakeClient,
+				IsObserver: (unIndex) => g_mapPlayers.get(unIndex)?.Observer === true,
+			};
 		},
 	},
 	listeners: {
@@ -954,7 +947,7 @@ const g_Modules = {
 		RegisterServerActivateListener: RegisterListener("level-start"),
 		RegisterTickListener: RegisterListener("tick"),
 	},
-	"listeners/tick": { RepeatingTickTask, TickDelay },
+	"listeners/tick": { Repeat, Delay },
 	netchannel: {
 		GetPlayerNetChannelInfo(unIndex) {
 			const Player = g_mapPlayers.get(unIndex);
@@ -965,25 +958,6 @@ const g_Modules = {
 	},
 	"memory/manager": {
 		LoadGameDataFile(strFilePath) {
-			if (strFilePath === "MenuSounds.json") {
-				const strProfilePath = join(__dirname, "../packaging/runtime/addons/sourcejs/gamedata/MenuSounds.json");
-
-				return g_bUseClientMenuSoundProfile ? JSON.parse(readFileSync(strProfilePath, "utf8")) : {};
-			}
-
-			if (strFilePath === "core.games/common.games.txt") {
-				return {
-					Games: {
-						"#default": [
-							{ Keys: { MenuItemSound: "buttons/button14.wav" } },
-							{ "#supported": { game: ["left4dead", "left4dead2"] }, Keys: { MenuItemSound: g_strSupportedVoteMenuSound } },
-							{ "#supported": { game: "different_game" }, Keys: { MenuItemSound: "" } },
-						],
-						left4dead2: { Keys: { MenuItemSound: g_strVoteMenuSoundOverride } },
-					},
-				};
-			}
-
 			if (strFilePath === "sdktools.games/engine.l4d2.txt") {
 				return { Games: { "#default": { Keys: { SlapSoundCount: "1", SlapSound1: "player/damage1.wav" } } } };
 			}
@@ -1083,20 +1057,28 @@ const g_Modules = {
 		VGUIMenu,
 	},
 	"messages/dialog": { DialogNotification },
-	"players/helpers": { GetUserIDFromIndex: (unIndex) => g_mapPlayers.get(unIndex)?.UserID ?? -1 },
+	"players/helpers": {
+		GetIndexFromUserID(unUserID) {
+			++g_unTargetUserIDLookups;
+			for (const Player of g_mapPlayers.values()) {
+				if (Player.Connected && (Player.UserID === unUserID)) {
+					return Player.Index;
+				}
+			}
+
+			return -1;
+		},
+		GetUserIDFromIndex: (unIndex) => g_mapPlayers.get(unIndex)?.UserID ?? -1,
+	},
 	stringtables: {
 		DOWNLOADABLES: {
 			Add(strPath) {
-				if (g_bRejectMenuSoundDownload) {
-					throw new Error("Download table rejected the sample.");
-				}
-
 				return g_setMenuSoundDownloads.add(strPath);
 			},
 		},
 	},
 	"players/voice": { MuteManager },
-	paths: { CONFIG_ROOT: "/game/cfg/sourcejs", PLUGIN_DATA_ROOT: "/game/data/plugins", SOURCE_DATA_ROOT: "/game/data/sourcejs", TRANSLATION_ROOT: "/translations" },
+	paths: { CONFIG_ROOT: "/game/addons/sourcejs/configs", PLUGIN_DATA_ROOT: "/game/data/plugins", SOURCE_DATA_ROOT: "/game/data/sourcejs", TRANSLATION_ROOT: "/translations" },
 	"players/language": { GetClientLanguage: (unClientIndex) => g_mapClientLanguages.get(unClientIndex) ?? "english" },
 	translations: { GetDefaultLanguage: () => g_strServerLanguage },
 	"settings/storage": {
@@ -1187,12 +1169,11 @@ function Chat(unIndex, ...vecArguments) {
 function RunServerCommand(strName, ...vecArguments) {
 	const strCommand = `sjs_${strName}`;
 
-	return g_mapServerCommands.get(strCommand)({ Index: 0, Arguments: [strCommand, ...vecArguments] });
+	return g_mapServerCommands.get(strCommand)({ Kind: "server", Index: 2, Arguments: [strCommand, ...vecArguments] });
 }
 
 const g_Manifest = JSON.parse(readFileSync(join(g_strAdministrationRoot, "plugin.json"), "utf8"));
 strictEqual(g_Manifest.Autoload, true);
-strictEqual(JSON.parse(readFileSync(join(g_strPluginRoot, "disabled/hello/plugin.json"), "utf8")).Autoload, false);
 const g_Plugin = LoadFile(join(g_strAdministrationRoot, g_Manifest.Entry));
 
 {
@@ -1325,6 +1306,105 @@ AddPlayer(1, 101, "Operator");
 const g_Target = AddPlayer(2, 102, "Test Player");
 const g_Peer = AddPlayer(3, 103, "Test Peer");
 g_mapPermissions.set(1, new Set(["sourcejs.admin", "sourcejs.ban", "sourcejs.chat", "sourcejs.cvar", "sourcejs.kick", "sourcejs.map", "sourcejs.slay", "sourcejs.vote"]));
+
+{
+	const { GetAvailableCommands, GetCommandAccessError } = LoadFile(join(g_strAdministrationRoot, "administration.js"));
+	const MapVote = GetAvailableCommands(0).find((Entry) => Entry.Name === "votemap");
+	const Settings = GetAvailableCommands(2).find((Entry) => Entry.Name === "settings");
+	strictEqual(GetCommandAccessError(0, Settings), "Player preferences require an in-game player.");
+	strictEqual(GetCommandAccessError(2, MapVote).Key, "NoPermission");
+
+	const setPermissions = new Set(["sourcejs.vote"]);
+	g_mapPermissions.set(2, setPermissions);
+	try {
+		strictEqual(GetCommandAccessError(2, MapVote).Key, "RequiresPermission");
+		strictEqual(GetCommandAccessError(2, MapVote).Tokens.Permission, "sourcejs.map");
+		g_vecPermissionQueries = [];
+		const vecAvailableCommands = GetAvailableCommands(2);
+		strictEqual(vecAvailableCommands.includes(MapVote), false);
+		strictEqual(g_vecPermissionQueries.filter((strPermission) => strPermission === "sourcejs.vote").length, 1);
+		strictEqual(g_vecPermissionQueries.filter((strPermission) => strPermission === "sourcejs.map").length, 1);
+		strictEqual(g_vecPermissionQueries.length, new Set(g_vecPermissionQueries).size);
+		g_vecPermissionQueries = null;
+
+		setPermissions.add("sourcejs.map");
+		strictEqual(GetAvailableCommands(2).includes(MapVote), true);
+		strictEqual(GetCommandAccessError(2, MapVote), null);
+
+		setPermissions.delete("sourcejs.map");
+		strictEqual(GetAvailableCommands(2).includes(MapVote), false);
+		strictEqual(GetCommandAccessError(2, MapVote).Key, "RequiresPermission");
+	} finally {
+		g_vecPermissionQueries = null;
+		g_mapPermissions.delete(2);
+	}
+}
+
+{
+	const { RequireCurrentPlayer, RequireTargets } = LoadFile(join(g_strAdministrationRoot, "administration.js"));
+	const unBeforeRosterReads = g_unTargetRosterReads;
+	const unBeforeUserIDLookups = g_unTargetUserIDLookups;
+	const [FirstTarget] = RequireTargets(1, "#000102", false, false);
+	const [SecondTarget] = RequireTargets(1, "#102", false, false);
+	strictEqual(FirstTarget.Index, 2);
+	strictEqual(FirstTarget.UserID, 102);
+	strictEqual(FirstTarget.Name, "Test Player");
+	strictEqual(typeof FirstTarget.Kick, "function");
+	strictEqual(FirstTarget, g_mapPlayers.get(2));
+	strictEqual(SecondTarget, g_mapPlayers.get(2));
+	throws(() => RequireTargets(1, "#4040"), /No matching player/);
+
+	g_mapPermissions.set(2, new Set(["sourcejs.immunity"]));
+	try {
+		throws(() => RequireTargets(1, "#102"), /immune player/);
+	} finally {
+		g_mapPermissions.delete(2);
+	}
+
+	strictEqual(g_unTargetRosterReads, unBeforeRosterReads);
+	strictEqual(g_unTargetUserIDLookups, unBeforeUserIDLookups + 4);
+
+	const vecVisited = [];
+	const Filter = (Target) => {
+		vecVisited.push(Target.Index);
+
+		return Target.Index !== 2;
+	};
+	throws(() => RequireTargets(1, "#102", false, false, Filter), /No matching player/);
+	deepStrictEqual(vecVisited, [1, 2, 3]);
+	strictEqual(RequireTargets(1, "#Test Player", false, false)[0].Index, 2);
+	deepStrictEqual(Array.from(RequireTargets(1, "@all", true, false), (Target) => Target.Index), [1, 2, 3]);
+	throws(() => RequireTargets(1, "#2147483648", false, false), /No matching player/);
+	throws(() => RequireTargets(1, "#0", false, false), /No matching player/);
+	strictEqual(g_unTargetRosterReads, unBeforeRosterReads + 5);
+	strictEqual(g_unTargetUserIDLookups, unBeforeUserIDLookups + 4);
+
+	const OriginalPlayer = g_mapPlayers.get(2);
+	let unUserIDReads = 0;
+	const ReusedPlayerSlot = Object.create(OriginalPlayer, {
+		UserID: {
+			get() {
+				return (++unUserIDReads === 1) ? 102 : 202;
+			},
+		},
+	});
+	g_mapPlayers.set(2, ReusedPlayerSlot);
+	try {
+		throws(() => RequireTargets(1, "#102", false, false), /no longer connected/);
+		strictEqual(g_unTargetRosterReads, unBeforeRosterReads + 5);
+		strictEqual(g_unTargetUserIDLookups, unBeforeUserIDLookups + 5);
+	} finally {
+		g_mapPlayers.set(2, OriginalPlayer);
+	}
+
+	try {
+		OriginalPlayer.UserID = 202;
+		strictEqual(FirstTarget.UserID, 202);
+		throws(() => RequireCurrentPlayer(FirstTarget), /no longer connected/);
+	} finally {
+		OriginalPlayer.UserID = 102;
+	}
+}
 
 const g_setPublicCommands = new Set(["cookies", "currentmap", "ff", "help", "listmaps", "motd", "nextmap", "nominate", "revote", "rtv", "searchcmd", "settings", "thetime", "timeleft", "votefor"]);
 for (const strName of g_vecExpectedCommands) {
@@ -3356,8 +3436,8 @@ const g_vecStaleCallbacks = [];
 
 for (const [Task, Failure] of [[g_FailingBeacon, g_BeaconFailure], [g_FailingBomb, g_BombFailure], [g_FailingDrug, g_DrugFailure], [g_FailingFreeze, g_FreezeFailure]]) {
 	g_vecStaleCallbacks.push(Task.Callback);
-	const Dispose = Task.DisposeRepeatingTickTask.bind(Task);
-	Task.DisposeRepeatingTickTask = () => {
+	const Dispose = Task.DisposeRepeat.bind(Task);
+	Task.DisposeRepeat = () => {
 		Dispose();
 		throw Failure;
 	};
@@ -3536,7 +3616,7 @@ strictEqual(g_vecMuteReceivers.length, g_unBeforeReplacementVoiceRoutes);
 strictEqual(Chat(2, "the replacement is not gagged"), 0);
 g_mapPlayers.set(2, g_Target);
 strictEqual(Chat(1, "/unsilence", "#102"), 1);
-deepStrictEqual(g_vecActions.slice(-2), [["mute", 2], ["unmute", 2]]);
+deepStrictEqual(g_vecActions.filter((Action) => (Action[0] === "mute") || (Action[0] === "unmute")).slice(-2), [["mute", 2], ["unmute", 2]]);
 
 function OpenCommunicationMenu(unUserID) {
 	strictEqual(Chat(1, "/admin"), 1);
@@ -3670,7 +3750,8 @@ Object.defineProperty(g_Target, "RemoteAddress", {
 
 try {
 	strictEqual(Chat(1, "/banip", "#102", "5", "IP rule"), 1);
-	deepStrictEqual(g_vecActions.slice(g_unBeforeInvalidIP), [["engine", "addip 5 192.0.2.44"], ["kick", 102, "IP rule"]]);
+	deepStrictEqual(g_vecActions.slice(g_unBeforeInvalidIP), [["engine", "addip 5 192.0.2.43"], ["kick", 102, "IP rule"]]);
+	strictEqual(g_unAddressReads, 1);
 
 	const unBeforeImmuneIP = g_vecActions.length;
 	g_mapPermissions.set(2, new Set(["sourcejs.immunity"]));
@@ -3850,8 +3931,13 @@ strictEqual(RunServerCommand("create_adm_tables"), 1);
 deepStrictEqual(g_vecActions.at(-1), ["sql-schema", "create"]);
 match(g_vecReplies.at(-1)[1], /tables are ready/);
 
+const { GetAvailableCommands } = LoadFile(join(g_strAdministrationRoot, "administration.js"));
+const g_IsSQLKickAvailable = () => GetAvailableCommands(3).some((Entry) => Entry.Name === "kick");
+strictEqual(g_IsSQLKickAvailable(), false);
+
 strictEqual(RunServerCommand("sql_addgroup", "Operators", "sourcejs.kick"), 1);
 strictEqual(RunServerCommand("sql_addadmin", "76561197960265934", "Operators"), 1);
+strictEqual(g_IsSQLKickAvailable(), true);
 strictEqual(RunServerCommand("who", "#103"), 1);
 deepStrictEqual(g_vecReplies.at(-1), [0, "#103 Test Peer: kick"]);
 strictEqual(Chat(3, "/kick", "#102", "SQL test"), 1);
@@ -3866,6 +3952,7 @@ strictEqual(Chat(3, "/kick", "#102", "SQL grant survived"), 1);
 deepStrictEqual(g_vecActions.at(-1), ["kick", 102, "SQL grant survived"]);
 
 strictEqual(RunServerCommand("sql_delgroup", "Operators"), 1);
+strictEqual(g_IsSQLKickAvailable(), false);
 strictEqual(RunServerCommand("who", "#103"), 1);
 deepStrictEqual(g_vecReplies.at(-1), [0, "#103 Test Peer: no bundled command permissions"]);
 strictEqual(Chat(3, "/kick", "#102"), 1);
@@ -3936,6 +4023,28 @@ strictEqual(g_mapConVars.get("nextlevel").Value, "map_two");
 strictEqual(Chat(2, "/nextmap"), 1);
 match(g_vecReplies.at(-1)[1], /Next map: map_two/);
 
+{
+	const NextLevel = g_mapConVars.get("nextlevel");
+	const strSavedNextMap = NextLevel.Value;
+	NextLevel.Value = "";
+	try {
+		g_vecMapValidationQueries = [];
+		strictEqual(RunServerCommand("nextmap"), 1);
+		match(g_vecReplies.at(-1)[1], /Next map: map_two/);
+		deepStrictEqual(g_vecMapValidationQueries, ["map_one", "map_two"]);
+
+		g_setUnavailableMaps.add("map_two");
+		g_vecMapValidationQueries = [];
+		strictEqual(RunServerCommand("nextmap"), 1);
+		match(g_vecReplies.at(-1)[1], /Next map: map_three/);
+		deepStrictEqual(g_vecMapValidationQueries, ["map_one", "map_two", "map_three"]);
+	} finally {
+		g_vecMapValidationQueries = null;
+		g_setUnavailableMaps.delete("map_two");
+		NextLevel.Value = strSavedNextMap;
+	}
+}
+
 const g_unExpectedDefaultVoteTimeoutSeconds = 20;
 const g_unChatMessagesBeforeVote = g_vecChatMessages.length;
 strictEqual(Chat(1, "/votekick", "#103", "reason"), 1);
@@ -3954,9 +4063,8 @@ g_VoteMenu.Options.SelectCallback(2, g_VoteMenu.Items[0].Value);
 g_VoteMenu.Options.SelectCallback(2, g_VoteMenu.Items[1].Value);
 g_mapMenus.get(3).Options.SelectCallback(3, g_VoteMenu.Items[0].Value);
 deepStrictEqual(g_vecActions.slice(g_unActionsBeforeVoteSelection), [
-	["precache-sound", "buttons/button14.wav", true, undefined],
-	["sound", "buttons/button14.wav", 2],
-	["sound", "buttons/button14.wav", 3],
+	["sound", g_strMenuSoundSample, 2],
+	["sound", g_strMenuSoundSample, 3],
 ]);
 
 g_vecDelayed.at(-1).Callback();
@@ -3986,7 +4094,7 @@ strictEqual(g_vecDelayed.at(-1), g_RevoteDelay);
 strictEqual(g_vecActions.length, g_unActionsBeforeRedraw);
 g_RedrawMenu.Options.SelectCallback(2, 1);
 g_RedrawMenu.Options.SelectCallback(2, 0);
-deepStrictEqual(g_vecActions.slice(g_unActionsBeforeRedraw), [["sound", "buttons/button14.wav", 2]]);
+deepStrictEqual(g_vecActions.slice(g_unActionsBeforeRedraw), [["sound", g_strMenuSoundSample, 2]]);
 strictEqual(Chat(3, "/votefor", "2"), 1);
 g_RevoteDelay.Callback();
 match(g_vecChatMessages.at(-1), /Vote result: Red \(2\/2\)/);
@@ -4071,12 +4179,10 @@ strictEqual(Chat(2, "/votefor", "1"), 1);
 strictEqual(g_vecActions.length, g_unActionsBeforeManualVote);
 strictEqual(g_mapMenus.has(2), false);
 
-g_bSoundPrecached = false;
-g_bSoundPrecacheSucceeds = false;
+g_bSoundDispatchThrows = true;
 g_mapMenus.get(3).Options.SelectCallback(3, 0);
 strictEqual(g_vecActions.slice(g_unActionsBeforeManualVote).some((Action) => Action[0] === "sound"), false);
-g_bSoundPrecached = true;
-g_bSoundPrecacheSucceeds = true;
+g_bSoundDispatchThrows = false;
 g_mapListeners.get("level-end")();
 strictEqual(g_vecDelayed.at(-1).Callback, null);
 strictEqual(g_mapMenus.size, 0);
@@ -4103,144 +4209,55 @@ try {
 	Object.defineProperty(g_MenuSounds, "Value", g_MenuSoundValueDescriptor);
 }
 
-g_strVoteMenuSoundOverride = "buttons/custom.wav";
-g_bSoundPrecached = false;
+g_mapListeners.get("level-end")();
+g_bMenuSoundPrecached = false;
+g_setMenuSoundDownloads.clear();
+g_MenuSounds.Value = "0";
 const g_unBeforeMapMenuSound = g_vecActions.length;
 g_mapListeners.get("level-start")();
-deepStrictEqual(g_vecActions.slice(g_unBeforeMapMenuSound).filter((Action) => (Action[0] === "precache-sound") && (Action[1] === "buttons/custom.wav")), [["precache-sound", "buttons/custom.wav", true, undefined]]);
+strictEqual(g_setMenuSoundDownloads.size, 0);
+deepStrictEqual(g_vecActions.slice(g_unBeforeMapMenuSound).filter((Action) => (Action[0] === "precache-sound") && (Action[1] === g_strMenuSoundSample)), [["precache-sound", g_strMenuSoundSample, false, true]]);
 
 strictEqual(Chat(1, "/vote", "Menu sounds?"), 1);
 const g_unBeforeDisabledMenuSound = g_vecActions.length;
-g_MenuSounds.Value = "0";
 g_mapMenus.get(2).Options.SelectCallback(2, 0);
 strictEqual(g_vecActions.length, g_unBeforeDisabledMenuSound);
 g_MenuSounds.Value = "1";
 g_mapMenus.get(3).Options.SelectCallback(3, 0);
-deepStrictEqual(g_vecActions.slice(g_unBeforeDisabledMenuSound), [["sound", "buttons/custom.wav", 3]]);
+deepStrictEqual(g_vecActions.slice(g_unBeforeDisabledMenuSound), [["sound", g_strMenuSoundSample, 3]]);
 g_vecDelayed.at(-1).Callback();
 match(g_vecChatMessages.at(-1), /Yes \(2\/2\)/);
 
 g_mapListeners.get("level-end")();
-g_strVoteMenuSoundOverride = "not_installed.wav";
-g_bSoundPrecached = false;
-const g_unBeforeMissingMenuSound = g_vecActions.length;
-strictEqual(Chat(1, "/vote", "Missing sound?"), 1);
-g_mapMenus.get(2).Options.SelectCallback(2, 1);
-g_vecDelayed.at(-1).Callback();
-match(g_vecChatMessages.at(-1), /No \(1\/1\)/);
-deepStrictEqual(g_vecActions.slice(g_unBeforeMissingMenuSound).filter((Action) => Action[0] === "sound"), [["sound", "buttons/button14.wav", 2]]);
-
-g_strVoteMenuSoundOverride = null;
-g_mapListeners.get("level-end")();
-g_bDefaultMenuSoundMissing = true;
-const g_unBeforeFallbackMenuSound = g_vecActions.length;
-strictEqual(Chat(1, "/vote", "Fallback sound?"), 1);
-g_mapMenus.get(2).Options.SelectCallback(2, 0);
-deepStrictEqual(g_vecActions.slice(g_unBeforeFallbackMenuSound).filter((Action) => Action[0] === "sound"), [["sound", "buttons/blip1.wav", 2]]);
-strictEqual(Chat(1, "/cancelvote"), 1);
-g_bDefaultMenuSoundMissing = false;
-g_mapListeners.get("level-end")();
-
-g_bDefaultMenuSoundMissing = true;
-g_bBlipMenuSoundMissing = true;
-g_bDefaultMenuExitSoundMissing = true;
-g_bSoundPrecached = false;
-g_MenuSounds.Value = "0";
-const g_unBeforeBundledSound = g_vecActions.length;
+g_bMenuSoundPrecached = false;
+g_bMenuSoundPrecacheSucceeds = false;
 g_mapListeners.get("level-start")();
-strictEqual(g_setMenuSoundDownloads.has("sound/sourcejs/menu-select.wav"), true);
-deepStrictEqual(g_vecActions.slice(g_unBeforeBundledSound).filter((Action) => Action[1] === "sourcejs/menu-select.wav"), [["precache-sound", "sourcejs/menu-select.wav", true, undefined]]);
-
-g_MenuSounds.Value = "1";
-strictEqual(Chat(1, "/vote", "Bundled fallback?"), 1);
-const g_BundledSoundVote = g_mapMenus.get(2);
-const g_unBeforeBundledBallot = g_vecActions.length;
-g_BundledSoundVote.Options.SelectCallback(2, 0);
-g_BundledSoundVote.Options.SelectCallback(2, 1);
-deepStrictEqual(g_vecActions.slice(g_unBeforeBundledBallot), [["sound", "sourcejs/menu-select.wav", 2]]);
-strictEqual(Chat(1, "/cancelvote"), 1);
-
-g_mapListeners.get("level-end")();
-g_bRejectMenuSoundDownload = true;
-g_mapListeners.get("level-start")();
-strictEqual(Chat(1, "/vote", "Download unavailable?"), 1);
+strictEqual(Chat(1, "/vote", "UI sample unavailable?"), 1);
 const g_unBeforeRejectedSoundBallot = g_vecActions.length;
 g_mapMenus.get(2).Options.SelectCallback(2, 0);
-strictEqual(g_vecActions.length, g_unBeforeRejectedSoundBallot);
+deepStrictEqual(g_vecActions.slice(g_unBeforeRejectedSoundBallot), [["precache-sound", g_strMenuSoundSample, false, true]]);
 strictEqual(Chat(1, "/cancelvote"), 1);
-g_bRejectMenuSoundDownload = false;
-g_bDefaultMenuSoundMissing = false;
-g_bBlipMenuSoundMissing = false;
-g_bDefaultMenuExitSoundMissing = false;
+g_bMenuSoundPrecacheSucceeds = true;
 g_mapListeners.get("level-end")();
-
-g_bUseClientMenuSoundProfile = true;
-g_bDefaultMenuSoundMissing = true;
-g_bBlipMenuSoundMissing = true;
-g_bDefaultMenuExitSoundMissing = true;
-g_setMenuSoundDownloads.delete("sound/sourcejs/menu-select.wav");
-try {
-	const unBeforeClientMenuSounds = g_vecActions.length;
-	g_mapListeners.get("level-start")();
-	deepStrictEqual(g_vecActions.slice(unBeforeClientMenuSounds).filter((Action) => (Action[0] === "precache-sound") && Action[1].startsWith("UI/menu_")), [
-		["precache-sound", "UI/menu_accept.wav", false, true],
-		["precache-sound", "UI/menu_focus.wav", false, true],
-		["precache-sound", "UI/menu_back.wav", false, true],
-	]);
-	strictEqual(g_setMenuSoundDownloads.has("sound/sourcejs/menu-select.wav"), false);
-
-	strictEqual(Chat(1, "/admin"), 1);
-	const Menu = g_mapMenus.get(1);
-	const unBeforeInteraction = g_vecActions.length;
-	Menu.Options.InteractionCallback(1, "Next");
-	Menu.Options.InteractionCallback(1, "Back");
-	Menu.Options.InteractionCallback(1, "ExitBack");
-	Menu.CloseMenu(1);
-	strictEqual(Chat(1, "/vote", "Client UI sound?"), 1);
-	g_mapMenus.get(2).Options.SelectCallback(2, 0);
-	deepStrictEqual(g_vecActions.slice(unBeforeInteraction).filter((Action) => Action[0] === "sound"), [
-		["sound", "UI/menu_focus.wav", 1],
-		["sound", "UI/menu_focus.wav", 1],
-		["sound", "UI/menu_back.wav", 1],
-		["sound", "UI/menu_accept.wav", 2],
-	]);
-	strictEqual(Chat(1, "/cancelvote"), 1);
-} finally {
-	g_bUseClientMenuSoundProfile = false;
-	g_bDefaultMenuSoundMissing = false;
-	g_bBlipMenuSoundMissing = false;
-	g_bDefaultMenuExitSoundMissing = false;
-	g_setPrecachedClientMenuSounds.clear();
-	g_mapListeners.get("level-end")();
-}
-
-g_strSupportedVoteMenuSound = "";
-strictEqual(Chat(1, "/vote", "Muted by GameData?"), 1);
-const g_unBeforeSilentBallot = g_vecActions.length;
-g_mapMenus.get(2).Options.SelectCallback(2, 0);
-strictEqual(g_vecActions.length, g_unBeforeSilentBallot);
-strictEqual(Chat(1, "/cancelvote"), 1);
-g_strSupportedVoteMenuSound = null;
-g_mapListeners.get("level-end")();
+g_mapListeners.get("level-start")();
 
 strictEqual(Chat(1, "/admin"), 1);
 const g_AdminSoundMenu = g_mapMenus.get(1);
 const g_unBeforeAdminMenuSound = g_vecActions.length;
 g_AdminSoundMenu.Options.InteractionCallback(2, "Next");
 g_AdminSoundMenu.Options.InteractionCallback(1, "Next");
+g_AdminSoundMenu.Options.InteractionCallback(1, "Back");
+g_AdminSoundMenu.Options.InteractionCallback(1, "ExitBack");
 g_AdminSoundMenu.Options.InteractionCallback(1, "Select", { Value: null });
-deepStrictEqual(g_vecActions.slice(g_unBeforeAdminMenuSound), [["sound", "buttons/button14.wav", 1], ["sound", "buttons/combine_button7.wav", 1]]);
-
-g_MenuSounds.Value = "0";
 g_AdminSoundMenu.Options.InteractionCallback(1, "Exit");
-strictEqual(g_vecActions.length, g_unBeforeAdminMenuSound + 2);
-
-g_MenuSounds.Value = "1";
-g_bDefaultMenuExitSoundMissing = true;
-g_AdminSoundMenu.Options.InteractionCallback(1, "Exit");
-deepStrictEqual(g_vecActions.at(-1), ["sound", "buttons/button14.wav", 1]);
-g_bDefaultMenuExitSoundMissing = false;
 g_AdminSoundMenu.CloseMenu(1);
+deepStrictEqual(g_vecActions.slice(g_unBeforeAdminMenuSound), [
+	["sound", g_strMenuSoundSample, 1],
+	["sound", g_strMenuSoundSample, 1],
+	["sound", g_strMenuSoundSample, 1],
+	["sound", g_strMenuSoundSample, 1],
+	["sound", g_strMenuSoundSample, 1],
+]);
 
 g_bHasShowMenu = false;
 LoadFile(join(g_strAdministrationRoot, "votes.js")).StartVote(1, "Paged ballot?", ["One", "Two", "Three", "Four", "Five", "Six"]);
@@ -4251,7 +4268,7 @@ const g_unBeforePagedVoteSound = g_vecActions.length;
 g_PagedVote.Options.InteractionCallback(2, "Next");
 g_PagedVote.Options.SelectCallback(2, 5);
 g_PagedVote.Options.SelectCallback(2, 0);
-deepStrictEqual(g_vecActions.slice(g_unBeforePagedVoteSound), [["sound", "buttons/button14.wav", 2], ["sound", "buttons/button14.wav", 2]]);
+deepStrictEqual(g_vecActions.slice(g_unBeforePagedVoteSound), [["sound", g_strMenuSoundSample, 2], ["sound", g_strMenuSoundSample, 2]]);
 strictEqual(Chat(1, "/cancelvote"), 1);
 
 const g_setVotePermissions = g_mapPermissions.get(1);
@@ -5753,6 +5770,28 @@ strictEqual(ActivateRotationMap("map_four", ""), "map_one");
 g_strMapCycle = "map_one\nmap_two\nmap_three\n";
 strictEqual(ActivateRotationMap("map_two", "map_one"), "map_one");
 
+{
+	const NextLevel = g_mapConVars.get("nextlevel");
+	const MapChooser = g_mapConVars.get("sjs_mapchooser");
+	const strSavedNextMap = NextLevel.Value;
+	const strSavedMapChooser = MapChooser.Value;
+
+	NextLevel.Value = "";
+	MapChooser.Value = "0";
+	g_setUnavailableMaps.add("map_two");
+	g_vecMapValidationQueries = [];
+	try {
+		strictEqual(RunServerCommand("nextmap"), 1);
+		match(g_vecReplies.at(-1)[1], /Next map: map_one/);
+		deepStrictEqual(g_vecMapValidationQueries, ["map_one", "map_two"]);
+	} finally {
+		g_vecMapValidationQueries = null;
+		g_setUnavailableMaps.delete("map_two");
+		NextLevel.Value = strSavedNextMap;
+		MapChooser.Value = strSavedMapChooser;
+	}
+}
+
 for (const Failure of [null, false, new Error("ChangeLevel failed.")]) {
 	strictEqual(ActivateRotationMap("map_one", ""), "map_two");
 	strictEqual(RunServerCommand("map", "map_two"), 1);
@@ -6035,14 +6074,20 @@ match(g_vecReplies.at(-1)[1], /2m 0s.*Rounds remaining: 3/);
 const g_TimeLeftAnnouncementInterval = g_mapConVars.get("sjs_timeleft_interval");
 const g_unBeforeTimeAnnouncements = g_vecChatMessages.length;
 const g_unBeforeTimeAnnouncementReplies = g_vecReplies.length;
-g_TimeLeftAnnouncementInterval.Value = "0.5";
-g_mapListeners.get("tick")();
+const g_unBeforeDisabledAnnouncementsClockReads = g_unServerTimeReads;
+for (const strInterval of ["0", "0.5", "5trailing", "Infinity"]) {
+	g_TimeLeftAnnouncementInterval.Value = strInterval;
+	g_mapListeners.get("tick")();
+}
+
+strictEqual(g_unServerTimeReads, g_unBeforeDisabledAnnouncementsClockReads);
 strictEqual(g_vecChatMessages.length, g_unBeforeTimeAnnouncements);
 strictEqual(g_vecReplies.length, g_unBeforeTimeAnnouncementReplies);
 
 g_TimeLeftAnnouncementInterval.Value = "60";
 g_mapListeners.get("tick")();
 g_flServerTime = 129.5;
+g_TimeLeftAnnouncementInterval.Value = "60.0";
 g_mapListeners.get("tick")();
 strictEqual(g_vecChatMessages.length, g_unBeforeTimeAnnouncements);
 strictEqual(g_vecReplies.length, g_unBeforeTimeAnnouncementReplies);
@@ -6066,19 +6111,29 @@ g_mapListeners.get("tick")();
 strictEqual(g_vecChatMessages.length, g_unBeforeTimeAnnouncements + 2);
 
 g_TimeLeftAnnouncementInterval.Value = "0";
+const g_unBeforeCancellationClockReads = g_unServerTimeReads;
 g_mapListeners.get("tick")();
 g_flServerTime = 190;
 g_mapListeners.get("tick")();
+strictEqual(g_unServerTimeReads, g_unBeforeCancellationClockReads);
 strictEqual(g_vecChatMessages.length, g_unBeforeTimeAnnouncements + 2);
 strictEqual(g_vecReplies.length, g_unBeforeTimeAnnouncementReplies + 2);
 
 g_TimeLeftAnnouncementInterval.Value = "5";
 g_mapListeners.get("tick")();
-g_mapListeners.get("level-end")();
-g_flServerTime = 195;
+g_flServerTime = 194.5;
 g_mapListeners.get("tick")();
 strictEqual(g_vecChatMessages.length, g_unBeforeTimeAnnouncements + 2);
-strictEqual(g_vecReplies.length, g_unBeforeTimeAnnouncementReplies + 2);
+g_flServerTime = 195;
+g_mapListeners.get("tick")();
+strictEqual(g_vecChatMessages.length, g_unBeforeTimeAnnouncements + 3);
+strictEqual(g_vecReplies.length, g_unBeforeTimeAnnouncementReplies + 3);
+
+g_mapListeners.get("level-end")();
+g_flServerTime = 200;
+g_mapListeners.get("tick")();
+strictEqual(g_vecChatMessages.length, g_unBeforeTimeAnnouncements + 3);
+strictEqual(g_vecReplies.length, g_unBeforeTimeAnnouncementReplies + 3);
 
 g_TimeLeftAnnouncementInterval.Value = "0";
 
@@ -6232,11 +6287,24 @@ try {
 	g_mapClientLanguages.delete(1);
 }
 
-SelectAdminAction("vote", "votemap");
-SelectAdminMenuOption("map_one");
-strictEqual(g_mapMenus.get(1).Items.some((Option) => Option.Text === "map_one"), false);
-SelectAdminMenuOption("map_three");
-SelectAdminMenuOption("Review vote (2)");
+try {
+	const CheckSingleMapCatalogueScan = (Select) => {
+		g_vecMapValidationQueries = [];
+		Select();
+		deepStrictEqual(g_vecMapValidationQueries, ["map_one", "map_two", "map_three"]);
+	};
+
+	CheckSingleMapCatalogueScan(() => SelectAdminAction("vote", "votemap"));
+	CheckSingleMapCatalogueScan(() => SelectAdminMenuOption("map_one"));
+	strictEqual(g_mapMenus.get(1).Items.some((Option) => Option.Text === "map_one"), false);
+	CheckSingleMapCatalogueScan(() => SelectAdminMenuOption("map_three"));
+	CheckSingleMapCatalogueScan(() => SelectAdminMenuOption("Review vote (2)"));
+	CheckSingleMapCatalogueScan(() => SelectAdminMenuOption("Back to map choices"));
+	CheckSingleMapCatalogueScan(() => SelectAdminMenuOption("Review vote (2)"));
+} finally {
+	g_vecMapValidationQueries = null;
+}
+
 strictEqual(g_mapMenus.get(1).Options.Title, "Confirm vote: map_one, map_three");
 strictEqual(g_mapMenus.has(2), false);
 

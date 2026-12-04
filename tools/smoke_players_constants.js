@@ -80,7 +80,7 @@ const g_NativeConstants = {
 const g_vecEventCalls = [];
 const g_vecListenerCalls = [];
 const g_vecDocumentationModules = [];
-const g_mapActiveButtonListeners = new Map();
+const g_mapActivePlayerCommandListeners = new Map();
 const g_mapActiveEventListeners = new Map();
 
 function UnregisterEventListener(strEventName, Callback) {
@@ -99,7 +99,7 @@ function UnregisterEventListener(strEventName, Callback) {
 }
 
 function GetActiveDocumentationListenerCount() {
-	let unCount = g_mapActiveButtonListeners.size;
+	let unCount = g_mapActivePlayerCommandListeners.size;
 	for (const setCallbacks of g_mapActiveEventListeners.values()) {
 		unCount += setCallbacks.size;
 	}
@@ -109,7 +109,7 @@ function GetActiveDocumentationListenerCount() {
 
 function ReleaseActiveDocumentationListeners() {
 	const vecCleanupErrors = [];
-	for (const [Subscription, Dispose] of [...g_mapActiveButtonListeners]) {
+	for (const [Subscription, Dispose] of [...g_mapActivePlayerCommandListeners]) {
 		try {
 			RunDocumentationFunction(Dispose, Subscription, [], "Fixture:DisposeListener");
 		} catch (ErrorValue) {
@@ -655,9 +655,9 @@ try {
 					return null;
 				},
 
-				RegisterButtonStateChangedListener(Callback) {
+				RegisterPlayerRunCommandListener(Callback) {
 					if (typeof Callback !== "function") {
-						throw new TypeError("RegisterButtonStateChangedListener(Callback) expects a function.");
+						throw new TypeError("RegisterPlayerRunCommandListener(Callback) expects a function.");
 					}
 
 					let bDisposed = false;
@@ -676,15 +676,15 @@ try {
 							}
 
 							bDisposed = true;
-							g_mapActiveButtonListeners.delete(Subscription);
+							g_mapActivePlayerCommandListeners.delete(Subscription);
 							g_vecListenerCalls.push(["DisposeListener", Callback]);
 
 							return true;
 						},
 					};
-					g_mapActiveButtonListeners.set(Subscription, Subscription.DisposeListener);
+					g_mapActivePlayerCommandListeners.set(Subscription, Subscription.DisposeListener);
 
-					Callback(Player, 0, g_Constants.PlayerButtons.Jump | g_Constants.PlayerButtons.Attack);
+					Callback(Player, { Buttons: g_Constants.PlayerButtons.Jump | g_Constants.PlayerButtons.Attack });
 
 					return Subscription;
 				},
@@ -818,7 +818,7 @@ try {
 	const g_strPackageSource = g_FileSystem.readFileSync(g_strPlayersConstantsPath, "utf8");
 	g_Assert.ok(g_strPackageSource.startsWith('"use strict";'), "players/constants must enable strict mode.");
 	g_Assert.ok(g_vecListenerCalls.some((vecCall) => vecCall[0] === "Say"), "button workflow must react to the selected SDK bitmask.");
-	g_Assert.deepEqual(g_vecListenerCalls.filter((vecCall) => vecCall[0] === "Say").map((vecCall) => vecCall[1]), ["Jump + attack pressed"], "button workflow must use the actual uppercase PRESSED status.");
+	g_Assert.deepEqual(g_vecListenerCalls.filter((vecCall) => vecCall[0] === "Say").map((vecCall) => vecCall[1]), ["Jump + attack active"], "button workflow must use the current PlayerRunCommand callback contract.");
 	g_Assert.ok(g_vecListenerCalls.some((vecCall) => vecCall[0] === "DisposeListener"), "button workflow must dispose its listener.");
 	g_Assert.ok(g_vecEventCalls.some((vecCall) => (vecCall[0] === "RegisterEventListener") && (vecCall[1] === "player_hurt")), "hit-group workflow must subscribe to the engine event.");
 	g_Assert.ok(g_vecEventCalls.some((vecCall) => (vecCall[0] === "UnregisterEventListener") && (vecCall[1] === "player_hurt")), "hit-group workflow must unsubscribe from the engine event.");

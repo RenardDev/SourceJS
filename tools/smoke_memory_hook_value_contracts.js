@@ -1443,6 +1443,13 @@ namespace SourceJS {
 
 			Isolate.ResetErrors();
 			Isolate.m_nFailSetIndex = -1;
+			Check(MakeNativeRegisterObject(nullptr, LocalContext, CallResult).IsEmpty(), "register snapshot requires an isolate");
+			Check(MakeNativeRegisterObject(&Isolate, {}, CallResult).IsEmpty(), "register snapshot requires a context");
+			Isolate.m_bPendingException = true;
+			Check(MakeNativeRegisterObject(&Isolate, LocalContext, CallResult).IsEmpty() && (Isolate.m_unSetCount == 0), "pending exception prevents publishing registers");
+			Check(Isolate.HasPendingException(), "register snapshot preserves the pending exception");
+			Isolate.ResetErrors();
+
 			Isolate.m_bFailBackingStore = true;
 			Check(MakeNativeRegisterObject(&Isolate, LocalContext, CallResult).IsEmpty() && Isolate.HasPendingException(), "failed byte storage aborts register snapshot");
 		}
@@ -1633,16 +1640,43 @@ namespace SourceJS {
 		}
 
 		Check(Isolate.m_strError.empty() && (Isolate.m_unRethrowCount == 0), "reader does not invent JavaScript error for C++ failure");
+		bool bReaderCalled = false;
+		auto TrackReader = [&bReaderCalled]() {
+			bReaderCalled = true;
+			return true;
+		};
+
 		Isolate.m_bTerminating = true;
-		Check(!ReadMemoryHookValue(&Isolate, SuccessfulReader), "reader stops execution termination");
+		Check(!ReadMemoryHookValue(&Isolate, TrackReader) && !bReaderCalled, "reader skips conversion during execution termination");
 		Isolate.ResetErrors();
 		Isolate.m_bPendingException = true;
 		Isolate.m_strError = kPendingFailureMessage;
-		Check(!ReadMemoryHookValue(&Isolate, SuccessfulReader), "reader stops uncaught pending exception");
+		Check(!ReadMemoryHookValue(&Isolate, TrackReader) && !bReaderCalled, "reader skips conversion with a pending exception");
 		Check((Isolate.m_strError == kPendingFailureMessage) && (Isolate.m_unRethrowCount == 0), "reader preserves pending exception");
 		Isolate.ResetErrors();
 
+		Check(!ReadMemoryHookValue(&Isolate, [&Isolate]() {
+			Isolate.m_bTerminating = true;
+			return true;
+		}), "reader rejects success after execution starts terminating");
+		Isolate.ResetErrors();
+		Check(!ReadMemoryHookValue(&Isolate, [&Isolate]() {
+			Isolate.m_bPendingException = true;
+			Isolate.m_strError = kPendingFailureMessage;
+			return true;
+		}), "reader rejects success after an uncaught exception becomes pending");
+		Check((Isolate.m_strError == kPendingFailureMessage) && (Isolate.m_unRethrowCount == 0), "reader preserves an exception raised during conversion");
+		Isolate.ResetErrors();
+
 		unsigned char const arrBytes[] = { 0x00, 0x7F, 0xFF };
+		Check(MakeByteArray(nullptr, arrBytes, sizeof(arrBytes)).IsEmpty(), "byte array requires an isolate");
+		Isolate.m_bRecoverableAllocation = false;
+		Isolate.m_bPendingException = true;
+		Isolate.m_strError = kPendingFailureMessage;
+		Check(MakeByteArray(&Isolate, arrBytes, sizeof(arrBytes)).IsEmpty() && !Isolate.m_bRecoverableAllocation, "byte array skips backing-store allocation with a pending exception");
+		Check(Isolate.m_strError == kPendingFailureMessage, "byte array preserves the original exception");
+		Isolate.ResetErrors();
+
 		v8::Local<v8::Uint8Array> const LocalBytes = MakeByteArray(&Isolate, arrBytes, sizeof(arrBytes));
 		Check(!LocalBytes.IsEmpty() && (LocalBytes->ByteLength() == sizeof(arrBytes)), "byte array length");
 		Check(std::memcmp(LocalBytes->Data(), arrBytes, sizeof(arrBytes)) == 0, "complete byte copy");

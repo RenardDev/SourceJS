@@ -1,9 +1,14 @@
 #include "sourcejs/V8Runtime.h"
 
 // General
+#if defined(_WIN32)
+#include <Windows.h>
+#endif
 #include "tier1/convar.h"
 
 // C++
+#include <cassert>
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -11,37 +16,377 @@
 #include <utility>
 
 // STL
+#include <algorithm>
+#include <array>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <sstream>
+#include <stdexcept>
+#include <system_error>
 
 // Project
 #include "sourcejs/Application.h"
 #include "sourcejs/EngineInterfaces.h"
 #include "sourcejs/ExtensionBindings.h"
+#include "sourcejs/LoadPath.h"
 #include "sourcejs/Log.h"
+#include "sourcejs/Profiler.h"
 #include "sourcejs/RuntimePaths.h"
 #include "sourcejs/SourceJSPlugin.h"
 #include "sourcejs/modules/ModuleBindings.h"
 
-// ----------------------------------------------------------------
+// ================================================================
 // V8Runtime
-// ----------------------------------------------------------------
+// ================================================================
 
 namespace SourceJS {
 
 	namespace {
 
-		// Local handles borrow the caller's active V8 handle scope, not the callback registry.
+		using fnExceptionLogger = void(*)(char const*, ...) noexcept;
+
+		// Local handles borrow the caller's active V8 handle scope.
 		struct ScriptCallbackSnapshotRecord {
 			v8::Local<v8::Context> m_Context;
 			v8::Local<v8::Function> m_Function;
+			std::shared_ptr<ScriptEventBridge const> m_pEventBridge;
 		};
 
 		constexpr std::size_t kMaximumConcurrentAsyncRequests = 128;
+		constexpr int kMaximumExceptionFrames = 32;
+		constexpr std::size_t kMaximumDiagnosticFieldBytes = 1024;
+		// The ASCII prefix stays on the first source line; V8 applies its column offset only there.
+		constexpr char kCommonJSWrapperPrefix[] = "(function(require, module, exports, __filename, __dirname, globalThis, global, window) { \"use strict\";";
+		constexpr char kCommonJSWrapperSuffix[] = "\n})";
+		constexpr int kCommonJSWrapperColumnOffset = -static_cast<int>(sizeof(kCommonJSWrapperPrefix) - 1);
 
 		// V8 initialization/disposal is process-global and not restartable; game-thread confined.
 		constinit bool g_bV8InitializationAttempted = false;
+
+		fnExceptionLogger GetExceptionLogger(v8::TryCatch const& ExceptionTryCatch) noexcept {
+			return ExceptionTryCatch.HasCaught() ? LogJavaScriptException : LogError;
+		}
+
+		std::string ReadDiagnosticText(v8::Isolate* const pIsolate, v8::Local<v8::Value> const LocalValue) {
+			constexpr char kHexDigits[] = "0123456789ABCDEF";
+			constexpr unsigned char kFirstPrintableCharacter = 0x20;
+			constexpr unsigned char kDeleteCharacter = 0x7F;
+			constexpr unsigned char kLowHexDigitMask = 0x0F;
+			constexpr unsigned int kBitsPerHexDigit = 4;
+
+			if (LocalValue.IsEmpty() || !LocalValue->IsString()) {
+				return {};
+			}
+
+			v8::Local<v8::String> const LocalText = LocalValue.As<v8::String>();
+			char arrBytes[kMaximumDiagnosticFieldBytes] {};
+			std::size_t unEncodedCodeUnits = 0;
+			const std::size_t unByteCount = LocalText->WriteUtf8V2(pIsolate, arrBytes, sizeof(arrBytes), v8::String::WriteFlags::kReplaceInvalidUtf8, &unEncodedCodeUnits);
+
+			std::string strText {};
+			strText.reserve(unByteCount);
+
+			for (std::size_t unIndex = 0; unIndex < unByteCount; ++unIndex) {
+				const char chValue = arrBytes[unIndex];
+				const unsigned char unByte = static_cast<unsigned char>(chValue);
+				if ((unByte < kFirstPrintableCharacter) || (unByte == kDeleteCharacter)) {
+					strText += "\\x";
+					strText += kHexDigits[unByte >> kBitsPerHexDigit];
+					strText += kHexDigits[unByte & kLowHexDigitMask];
+				} else {
+					strText += chValue;
+				}
+			}
+
+			if (unEncodedCodeUnits < static_cast<std::size_t>(LocalText->Length())) {
+				strText += " [truncated]";
+			}
+
+			return strText;
+		}
+
+		void AppendExceptionPosition(std::string& strText, std::string const& strPath, const int nLine, const int nColumn) {
+			strText += strPath.empty() ? "<unknown>" : strPath;
+
+			if (nLine <= 0) {
+				return;
+			}
+
+			strText += ':';
+			strText += std::to_string(nLine);
+
+			if (nColumn > 0) {
+				strText += ':';
+				strText += std::to_string(nColumn);
+			}
+		}
+
+		std::string FormatJavaScriptException(v8::Isolate* const pIsolate, v8::Local<v8::Message> const LocalMessage, v8::Local<v8::Value> const LocalException) {
+			std::string const strDescription = LocalMessage.IsEmpty() ? ReadDiagnosticText(pIsolate, LocalException) : ReadDiagnosticText(pIsolate, LocalMessage->Get());
+			std::string strText = "V8 exception: ";
+			strText += strDescription.empty() ? "no exception message available" : strDescription;
+
+			if (!LocalMessage.IsEmpty()) {
+				std::string const strPath = ReadDiagnosticText(pIsolate, LocalMessage->GetScriptResourceName());
+				v8::Local<v8::Context> const LocalContext = pIsolate->GetCurrentContext();
+				const int nLine = LocalContext.IsEmpty() ? 0 : LocalMessage->GetLineNumber(LocalContext).FromMaybe(0);
+				const int nStartColumn = LocalContext.IsEmpty() ? -1 : LocalMessage->GetStartColumn(LocalContext).FromMaybe(-1);
+				const int nColumn = ((nStartColumn >= 0) && (nStartColumn < std::numeric_limits<int>::max())) ? (nStartColumn + 1) : 0;
+
+				if (!strPath.empty() || (nLine > 0)) {
+					strText += "\n  Location: ";
+					AppendExceptionPosition(strText, strPath, nLine, nColumn);
+				}
+			}
+
+			// V8's captured stack frames can be read without invoking script formatting callbacks.
+			v8::Local<v8::StackTrace> LocalStack = LocalException.IsEmpty() ? v8::Local<v8::StackTrace> {} : v8::Exception::GetStackTrace(LocalException);
+			if (LocalStack.IsEmpty() && !LocalMessage.IsEmpty()) {
+				LocalStack = LocalMessage->GetStackTrace();
+			}
+
+			if (!LocalStack.IsEmpty()) {
+				const int nFrameCount = std::min(LocalStack->GetFrameCount(), kMaximumExceptionFrames);
+				for (int nFrameIndex = 0; nFrameIndex < nFrameCount; ++nFrameIndex) {
+					v8::Local<v8::StackFrame> const LocalFrame = LocalStack->GetFrame(pIsolate, static_cast<std::uint32_t>(nFrameIndex));
+					std::string const strFunction = ReadDiagnosticText(pIsolate, LocalFrame->GetFunctionName());
+
+					strText += "\n  at ";
+					strText += strFunction.empty() ? "<anonymous>" : strFunction;
+					strText += " (";
+					AppendExceptionPosition(strText, ReadDiagnosticText(pIsolate, LocalFrame->GetScriptNameOrSourceURL()), LocalFrame->GetLineNumber(), LocalFrame->GetColumn());
+					strText += ')';
+				}
+			}
+
+			return strText;
+		}
+
+		enum class ConsoleOutputKind {
+			Info = 0,
+			Warning,
+			Error,
+		};
+
+		std::string ReadConsoleValue(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Value> const LocalValue) {
+			if (!pIsolate || LocalContext.IsEmpty() || LocalValue.IsEmpty()) {
+				return "<unprintable>";
+			}
+
+			v8::TryCatch ConversionFailure(pIsolate);
+			v8::Local<v8::String> LocalString {};
+			if (!LocalValue->ToString(LocalContext).ToLocal(&LocalString)) {
+				ConversionFailure.Reset();
+				return "<unprintable>";
+			}
+
+			return ReadDiagnosticText(pIsolate, LocalString);
+		}
+
+		std::string FormatConsoleArguments(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation, const int nFirstArgumentIndex = 0) {
+			auto* const pIsolate = CallbackInformation.GetIsolate();
+			v8::Local<v8::Context> const LocalContext = pIsolate ? pIsolate->GetCurrentContext() : v8::Local<v8::Context> {};
+			const int nArgumentCount = CallbackInformation.Length();
+			std::string strMessage {};
+
+			for (int nArgumentIndex = nFirstArgumentIndex; nArgumentIndex < nArgumentCount; ++nArgumentIndex) {
+				if (!strMessage.empty()) {
+					strMessage += ' ';
+				}
+
+				strMessage += ReadConsoleValue(pIsolate, LocalContext, CallbackInformation[nArgumentIndex]);
+			}
+
+			return strMessage;
+		}
+
+		void LogConsoleMessage(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation, const ConsoleOutputKind OutputKind, char const* const pszMethodName) noexcept try {
+			std::string strMessage = FormatConsoleArguments(CallbackInformation);
+			if (strMessage.empty()) {
+				strMessage = "<empty>";
+			}
+
+			switch (OutputKind) {
+				case ConsoleOutputKind::Info:
+					LogInfo("console.%s: %s", pszMethodName, strMessage.c_str());
+					break;
+
+				case ConsoleOutputKind::Warning:
+					LogWarning("console.%s: %s", pszMethodName, strMessage.c_str());
+					break;
+
+				case ConsoleOutputKind::Error:
+					LogError("console.%s: %s", pszMethodName, strMessage.c_str());
+					break;
+			}
+		} catch (...) {
+			LogError("console.%s failed: could not format the arguments.", pszMethodName);
+		}
+
+		void ConsoleLogCallback(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) {
+			LogConsoleMessage(CallbackInformation, ConsoleOutputKind::Info, "log");
+		}
+
+		void ConsoleDebugCallback(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) {
+			LogConsoleMessage(CallbackInformation, ConsoleOutputKind::Info, "debug");
+		}
+
+		void ConsoleInfoCallback(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) {
+			LogConsoleMessage(CallbackInformation, ConsoleOutputKind::Info, "info");
+		}
+
+		void ConsoleWarningCallback(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) {
+			LogConsoleMessage(CallbackInformation, ConsoleOutputKind::Warning, "warn");
+		}
+
+		void ConsoleErrorCallback(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) {
+			LogConsoleMessage(CallbackInformation, ConsoleOutputKind::Error, "error");
+		}
+
+		void ConsoleAssertCallback(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) noexcept try {
+			auto* const pIsolate = CallbackInformation.GetIsolate();
+			if (!pIsolate || ((CallbackInformation.Length() > 0) && CallbackInformation[0]->BooleanValue(pIsolate))) {
+				return;
+			}
+
+			std::string strMessage = FormatConsoleArguments(CallbackInformation, 1);
+			if (strMessage.empty()) {
+				strMessage = "Assertion failed";
+			} else {
+				strMessage = "Assertion failed: " + strMessage;
+			}
+
+			LogError("console.assert: %s", strMessage.c_str());
+		} catch (...) {
+			LogError("console.assert failed: could not format the arguments.");
+		}
+
+		void ConsoleTableCallback(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) {
+			LogConsoleMessage(CallbackInformation, ConsoleOutputKind::Info, "table");
+		}
+
+		void ConsoleTraceCallback(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) noexcept try {
+			auto* const pIsolate = CallbackInformation.GetIsolate();
+			std::string strMessage = FormatConsoleArguments(CallbackInformation);
+			if (!strMessage.empty()) {
+				strMessage += '\n';
+			}
+
+			strMessage += "Trace:";
+
+			if (pIsolate) {
+				v8::Local<v8::StackTrace> const LocalStack = v8::StackTrace::CurrentStackTrace(pIsolate, kMaximumExceptionFrames, v8::StackTrace::kDetailed);
+				for (int nFrameIndex = 0; nFrameIndex < LocalStack->GetFrameCount(); ++nFrameIndex) {
+					v8::Local<v8::StackFrame> const LocalFrame = LocalStack->GetFrame(pIsolate, static_cast<std::uint32_t>(nFrameIndex));
+					strMessage += "\n  at ";
+					strMessage += ReadDiagnosticText(pIsolate, LocalFrame->GetFunctionName());
+					strMessage += " (";
+					AppendExceptionPosition(strMessage, ReadDiagnosticText(pIsolate, LocalFrame->GetScriptNameOrSourceURL()), LocalFrame->GetLineNumber(), LocalFrame->GetColumn());
+					strMessage += ')';
+				}
+			}
+
+			LogInfo("console.trace: %s", strMessage.c_str());
+		} catch (...) {
+			LogError("console.trace failed: could not format the stack.");
+		}
+
+		bool InstallConsoleObject(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalGlobalObject) {
+			struct ConsoleMethodBinding {
+				char const* m_pszName;
+				v8::FunctionCallback m_Callback;
+			};
+
+			constexpr ConsoleMethodBinding kConsoleMethodBindings[] = {
+				{ "assert", ConsoleAssertCallback },
+				{ "debug", ConsoleDebugCallback },
+				{ "error", ConsoleErrorCallback },
+				{ "info", ConsoleInfoCallback },
+				{ "log", ConsoleLogCallback },
+				{ "table", ConsoleTableCallback },
+				{ "trace", ConsoleTraceCallback },
+				{ "warn", ConsoleWarningCallback },
+			};
+
+			v8::Local<v8::Object> const LocalConsole = v8::Object::New(pIsolate);
+			if (LocalConsole.IsEmpty()) {
+				return false;
+			}
+
+			for (auto const& MethodBinding : kConsoleMethodBindings) {
+				v8::Local<v8::String> LocalMethodName {};
+				v8::Local<v8::Function> LocalMethod {};
+				if (!v8::String::NewFromUtf8(pIsolate, MethodBinding.m_pszName, v8::NewStringType::kInternalized).ToLocal(&LocalMethodName) ||
+					!v8::Function::New(LocalContext, MethodBinding.m_Callback).ToLocal(&LocalMethod) ||
+					!LocalConsole->Set(LocalContext, LocalMethodName, LocalMethod).FromMaybe(false)) {
+					return false;
+				}
+			}
+
+			v8::Local<v8::String> LocalConsoleName {};
+			return v8::String::NewFromUtf8(pIsolate, "console", v8::NewStringType::kInternalized).ToLocal(&LocalConsoleName) && LocalGlobalObject->Set(LocalContext, LocalConsoleName, LocalConsole).FromMaybe(false);
+		}
+
+		void ReportUncaughtJavaScriptException(v8::Local<v8::Message> const LocalMessage, v8::Local<v8::Value> const LocalException) noexcept try {
+			auto* const pIsolate = v8::Isolate::GetCurrent();
+			if (!pIsolate) {
+				LogJavaScriptException("Uncaught JavaScript exception; the isolate is unavailable.");
+				return;
+			}
+
+			std::string strPluginName {};
+			g_Application.GetRuntime().GetCurrentPluginName(pIsolate, strPluginName);
+
+			LogJavaScriptException("Uncaught JavaScript exception Plugin=\"%s\": %s", strPluginName.c_str(), FormatJavaScriptException(pIsolate, LocalMessage, LocalException).c_str());
+		} catch (...) {
+			LogJavaScriptException("Uncaught JavaScript exception; could not format its details.");
+		}
+
+		ScriptCallbackProfile ReadFunctionProfile(V8Runtime const& Runtime, v8::Local<v8::Function> const LocalFunction) try {
+			ScriptCallbackProfile Profile {};
+			auto* const pIsolate = Runtime.GetIsolate();
+			Runtime.GetCurrentPluginName(pIsolate, Profile.m_strPluginName);
+
+			const int nLineIndex = LocalFunction->GetScriptLineNumber();
+			v8::Local<v8::Value> const LocalSourcePath = LocalFunction->GetScriptOrigin().ResourceName();
+			if ((nLineIndex < 0) || LocalSourcePath.IsEmpty() || !LocalSourcePath->IsString()) {
+				return Profile;
+			}
+
+			v8::Local<v8::String> const LocalPath = LocalSourcePath.As<v8::String>();
+			const std::size_t unUTF8Length = LocalPath->Utf8LengthV2(pIsolate);
+			if (unUTF8Length > 0) {
+				Profile.m_strSourcePath.resize(unUTF8Length);
+				const std::size_t unByteCount = LocalPath->WriteUtf8V2(pIsolate, Profile.m_strSourcePath.data(), unUTF8Length, v8::String::WriteFlags::kReplaceInvalidUtf8);
+				Profile.m_strSourcePath.resize(unByteCount);
+			}
+
+			Profile.m_unSourceLine = static_cast<std::uint32_t>(nLineIndex) + 1;
+
+			return Profile;
+		} catch (...) {
+			return {};
+		}
+
+		v8::MaybeLocal<v8::Value> CallProfiledFunction(V8Runtime const& Runtime, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Function> const LocalFunction, v8::Local<v8::Value> const LocalReceiver, const int nArgumentCount, v8::Local<v8::Value>* const pArguments, std::string_view const strvZoneName, ScriptCallbackProfile const* pProfile = nullptr) {
+			auto* const pIsolate = Runtime.GetIsolate();
+			assert(pIsolate && (v8::Isolate::TryGetCurrent() == pIsolate));
+
+			if (!IsProfilerRecording() && !IsTracyConnected()) {
+				return LocalFunction->Call(pIsolate, LocalContext, LocalReceiver, nArgumentCount, pArguments);
+			}
+
+			std::optional<ScriptCallbackProfile> FallbackProfile {};
+			if (!pProfile) {
+				FallbackProfile.emplace(ReadFunctionProfile(Runtime, LocalFunction));
+				pProfile = &*FallbackProfile;
+			}
+
+			ProfilerScope Scope(pProfile->m_strPluginName, strvZoneName, pProfile->m_strSourcePath, pProfile->m_unSourceLine);
+
+			return LocalFunction->Call(pIsolate, LocalContext, LocalReceiver, nArgumentCount, pArguments);
+		}
 
 		// SDK command callbacks must not unwind C++ exceptions through the engine.
 		template <typename TCallback>
@@ -65,7 +410,7 @@ namespace SourceJS {
 			V8Runtime& RuntimeInstance = g_Application.GetRuntime();
 			const int nClientIndex = g_SourceJSPlugin.GetCommandClient();
 			if (nClientIndex > 0) {
-				// Never interpret a client-originated command as server console input.
+				// Client-originated commands keep their client routing context.
 				RuntimeInstance.DispatchClientCommand(nClientIndex, vecArguments);
 				return;
 			}
@@ -109,18 +454,21 @@ namespace SourceJS {
 		}
 
 		bool IsValidPackageModuleName(std::string const& strModuleName) {
-			if (strModuleName.empty() || (strModuleName[0] == '/') || (strModuleName[0] == '\\')) {
+			if (strModuleName.empty() || (strModuleName.front() == '/') || (strModuleName.front() == '\\') || (strModuleName.back() == '/')) {
 				return false;
 			}
 
-			for (std::size_t unCharacterIndex = 0; unCharacterIndex < strModuleName.size(); ++unCharacterIndex) {
-				const char chCharacter = strModuleName[unCharacterIndex];
+			for (auto const& chCharacter : strModuleName) {
 				if ((chCharacter == '\\') || (chCharacter == ':') || (chCharacter == '\0')) {
 					return false;
 				}
 			}
 
 			std::filesystem::path const PathModuleName = strModuleName;
+			if (PathModuleName.has_extension()) {
+				return false;
+			}
+
 			for (auto const& PathPart : PathModuleName) {
 				std::string const strPart = PathPart.string();
 				if ((strPart == ".") || (strPart == "..")) {
@@ -135,7 +483,7 @@ namespace SourceJS {
 			std::vector<std::string> vecArguments {};
 			std::string strArgument {};
 
-			std::istringstream InputStream = std::istringstream(strText);
+			std::istringstream InputStream(strText);
 
 			while (InputStream >> strArgument) {
 				vecArguments.push_back(strArgument);
@@ -170,7 +518,7 @@ namespace SourceJS {
 			pIsolate->ThrowException(v8::Exception::Error(LocalMessage));
 		}
 
-		// Exception handlers must not allocate a native std::string while reporting failure.
+		// Keep the exception-reporting path free of native string allocation.
 		void ThrowRuntimeCallbackException(v8::Isolate* const pIsolate, char const* const pszMessage) noexcept {
 			if (!pIsolate || !pszMessage) {
 				return;
@@ -188,24 +536,15 @@ namespace SourceJS {
 			}
 		}
 
-		bool IsPathWithin(std::filesystem::path const& PathRoot, std::filesystem::path const& PathCandidate) {
-			auto itRoot = PathRoot.begin();
-			auto itCandidate = PathCandidate.begin();
-			for (; itRoot != PathRoot.end(); ++itRoot, ++itCandidate) {
-				if ((itCandidate == PathCandidate.end()) || (*itRoot != *itCandidate)) {
-					return false;
-				}
-			}
-
-			return true;
-		}
+		// The callback reads the same layout that MakePluginRequire installs.
+		constexpr int kPluginRequireDataLength = 3;
+		constexpr std::uint32_t kRuntimeDataIndex = 0;
+		constexpr std::uint32_t kGlobalRequireDataIndex = 1;
+		constexpr std::uint32_t kParentScriptDataIndex = 2;
 
 		void RequirePluginModule(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation, v8::TryCatch const& CallbackFailure) {
 			constexpr int kRequiredArgumentCount = 1;
 			constexpr int kModuleNameArgumentIndex = 0;
-			constexpr std::uint32_t kRuntimeDataIndex = 0;
-			constexpr std::uint32_t kGlobalRequireDataIndex = 1;
-			constexpr std::uint32_t kParentScriptDataIndex = 2;
 			constexpr std::size_t kPrefixOffset = 0;
 
 			auto* const pIsolate = CallbackInformation.GetIsolate();
@@ -252,8 +591,8 @@ namespace SourceJS {
 				return;
 			}
 
-			v8::String::Utf8Value const ModuleNameUTF8Value = v8::String::Utf8Value(pIsolate, CallbackInformation[kModuleNameArgumentIndex]);
-			v8::String::Utf8Value const ParentScriptNameUTF8Value = v8::String::Utf8Value(pIsolate, LocalParentScriptName);
+			v8::String::Utf8Value const ModuleNameUTF8Value(pIsolate, CallbackInformation[kModuleNameArgumentIndex]);
+			v8::String::Utf8Value const ParentScriptNameUTF8Value(pIsolate, LocalParentScriptName);
 			if (!*ModuleNameUTF8Value || !*ParentScriptNameUTF8Value) {
 				ThrowRuntimeError(pIsolate, "Plugin require could not read a module name.");
 				return;
@@ -310,7 +649,7 @@ namespace SourceJS {
 				bNativeFailure = true;
 			}
 
-			// Do not replace an existing exception or resume a terminating isolate.
+			// Preserve an exception or termination that V8 is already handling.
 			if (bNativeFailure && !CallbackFailure.HasCaught() && !pIsolate->IsExecutionTerminating() && !pIsolate->HasPendingException()) {
 				pIsolate->ThrowError("Plugin require failed due to a native error.");
 			}
@@ -321,26 +660,21 @@ namespace SourceJS {
 		}
 
 		bool MakePluginRequire(V8Runtime* const pRuntime, v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Value> const LocalGlobalRequireFunction, std::string const& strParentScriptName, v8::Local<v8::Value>& LocalRequireFunctionOut) {
-			constexpr int kCallbackDataLength = 3;
-			constexpr std::uint32_t kRuntimeDataIndex = 0;
-			constexpr std::uint32_t kGlobalRequireDataIndex = 1;
-			constexpr std::uint32_t kParentScriptDataIndex = 2;
-
 			if (!pRuntime || !pIsolate || LocalContext.IsEmpty() || LocalGlobalRequireFunction.IsEmpty() || !LocalGlobalRequireFunction->IsFunction()) {
 				return false;
 			}
 
-			v8::Local<v8::Array> const LocalCallbackData = v8::Array::New(pIsolate, kCallbackDataLength);
-			v8::Local<v8::String> LocalParentScriptName {};
+			v8::Local<v8::Array> const LocalCallbackData = v8::Array::New(pIsolate, kPluginRequireDataLength);
 			if (LocalCallbackData.IsEmpty()) {
 				return false;
 			}
 
+			v8::Local<v8::String> LocalParentScriptName {};
 			if (!MakeRuntimeString(pIsolate, strParentScriptName, LocalParentScriptName)) {
 				return false;
 			}
 
-			// Private callback data must not invoke inherited array-index setters.
+			// Define own array entries to bypass inherited setters during callback setup.
 			if (!LocalCallbackData->CreateDataProperty(LocalContext, kRuntimeDataIndex, v8::External::New(pIsolate, pRuntime)).FromMaybe(false)) {
 				return false;
 			}
@@ -363,7 +697,7 @@ namespace SourceJS {
 			return true;
 		}
 
-		bool RequireGameEventKeyArgument(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation, const int nArgumentIndex, char const* const pszOperation, std::string& strValueOut) {
+		bool RequireGameEventKeyArgument(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation, const int nArgumentIndex, char const* const pszOperation, std::string& strKeyOut) {
 			auto* const pIsolate = CallbackInformation.GetIsolate();
 			if (!pIsolate || (nArgumentIndex < 0) || !pszOperation || !*pszOperation) {
 				return false;
@@ -374,7 +708,7 @@ namespace SourceJS {
 				return false;
 			}
 
-			v8::String::Utf8Value const KeyUTF8Value = v8::String::Utf8Value(pIsolate, CallbackInformation[nArgumentIndex]);
+			v8::String::Utf8Value const KeyUTF8Value(pIsolate, CallbackInformation[nArgumentIndex]);
 			if (!*KeyUTF8Value || !**KeyUTF8Value) {
 				ThrowRuntimeError(pIsolate, std::string(pszOperation) + " expects a non-empty string key.");
 				return false;
@@ -386,7 +720,7 @@ namespace SourceJS {
 				return false;
 			}
 
-			strValueOut = std::move(strKey);
+			strKeyOut = std::move(strKey);
 
 			return true;
 		}
@@ -402,7 +736,7 @@ namespace SourceJS {
 				return false;
 			}
 
-			v8::String::Utf8Value const StringArgumentUTF8Value = v8::String::Utf8Value(pIsolate, CallbackInformation[nArgumentIndex]);
+			v8::String::Utf8Value const StringArgumentUTF8Value(pIsolate, CallbackInformation[nArgumentIndex]);
 			if (!*StringArgumentUTF8Value) {
 				ThrowRuntimeError(pIsolate, std::string(pszOperation) + " could not read the string value.");
 				return false;
@@ -436,9 +770,9 @@ namespace SourceJS {
 				return false;
 			}
 
-			bool bIsLossless = false;
-			const std::uint64_t unBigIntValue = LocalArgumentValue.As<v8::BigInt>()->Uint64Value(&bIsLossless);
-			if (!bIsLossless) {
+			bool bLossless = false;
+			const std::uint64_t unBigIntValue = LocalArgumentValue.As<v8::BigInt>()->Uint64Value(&bLossless);
+			if (!bLossless) {
 				ThrowRuntimeError(pIsolate, std::string(pszOperation) + " expects an unsigned 64-bit BigInt value.");
 				return false;
 			}
@@ -454,11 +788,11 @@ namespace SourceJS {
 			}
 
 			v8::Local<v8::String> LocalPropertyName {};
-			v8::Local<v8::String> LocalStringValue {};
 			if (!v8::String::NewFromUtf8(pIsolate, pszPropertyName, v8::NewStringType::kNormal).ToLocal(&LocalPropertyName)) {
 				return false;
 			}
 
+			v8::Local<v8::String> LocalStringValue {};
 			if (!v8::String::NewFromUtf8(pIsolate, strValue.c_str(), v8::NewStringType::kNormal).ToLocal(&LocalStringValue)) {
 				return false;
 			}
@@ -505,7 +839,7 @@ namespace SourceJS {
 				return false;
 			}
 
-			v8::String::Utf8Value const PropertyValueUTF8Value = v8::String::Utf8Value(pIsolate, LocalPropertyValue);
+			v8::String::Utf8Value const PropertyValueUTF8Value(pIsolate, LocalPropertyValue);
 			if (!*PropertyValueUTF8Value) {
 				return false;
 			}
@@ -542,16 +876,21 @@ namespace SourceJS {
 		}
 
 		v8::Local<v8::Array> MakePayloadArguments(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, std::vector<std::string> const& vecArguments) {
-			if (!pIsolate || LocalContext.IsEmpty() || (vecArguments.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))) {
+			constexpr std::size_t kMaximumArgumentCount = static_cast<std::size_t>(std::numeric_limits<int>::max());
+
+			static_assert(kMaximumArgumentCount <= std::numeric_limits<std::uint32_t>::max());
+
+			const std::size_t unArgumentCount = vecArguments.size();
+			if (!pIsolate || LocalContext.IsEmpty() || (unArgumentCount > kMaximumArgumentCount)) {
 				return {};
 			}
 
-			v8::Local<v8::Array> const LocalArgumentArray = v8::Array::New(pIsolate, static_cast<int>(vecArguments.size()));
+			v8::Local<v8::Array> const LocalArgumentArray = v8::Array::New(pIsolate, static_cast<int>(unArgumentCount));
 			if (LocalArgumentArray.IsEmpty()) {
 				return {};
 			}
 
-			for (std::size_t unArgumentIndex = 0; unArgumentIndex < vecArguments.size(); ++unArgumentIndex) {
+			for (std::size_t unArgumentIndex = 0; unArgumentIndex < unArgumentCount; ++unArgumentIndex) {
 				v8::Local<v8::String> LocalArgumentString {};
 				if (!v8::String::NewFromUtf8(pIsolate, vecArguments[unArgumentIndex].c_str(), v8::NewStringType::kNormal).ToLocal(&LocalArgumentString)) {
 					return {};
@@ -566,7 +905,7 @@ namespace SourceJS {
 		}
 
 		bool SetPayloadArguments(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalObject, std::vector<std::string> const& vecArguments) {
-			constexpr char const* const kArgumentsPropertyName = "Arguments";
+			constexpr char kArgumentsPropertyName[] = "Arguments";
 
 			if (!pIsolate || LocalContext.IsEmpty() || LocalObject.IsEmpty()) {
 				return false;
@@ -611,11 +950,12 @@ namespace SourceJS {
 		void ResetStoredFunction(ScriptCallbackRecord& CallbackRecord) {
 			CallbackRecord.m_Function.Reset();
 			CallbackRecord.m_Context.Reset();
+			CallbackRecord.m_pEventBridge.reset();
 		}
 
 		void ResetStoredFunctions(std::vector<ScriptCallbackRecord>& vecCallbacks) {
-			for (std::size_t unCallbackIndex = 0; unCallbackIndex < vecCallbacks.size(); ++unCallbackIndex) {
-				ResetStoredFunction(vecCallbacks[unCallbackIndex]);
+			for (auto& CallbackRecord : vecCallbacks) {
+				ResetStoredFunction(CallbackRecord);
 			}
 
 			vecCallbacks.clear();
@@ -626,15 +966,15 @@ namespace SourceJS {
 				return;
 			}
 
-			std::size_t unCallbackIndex = 0;
-			while (unCallbackIndex < vecCallbacks.size()) {
-				if (!DoesStoredFunctionBelongToContext(pIsolate, vecCallbacks[unCallbackIndex], LocalContext)) {
-					++unCallbackIndex;
+			auto itCallback = vecCallbacks.begin();
+			while (itCallback != vecCallbacks.end()) {
+				if (!DoesStoredFunctionBelongToContext(pIsolate, *itCallback, LocalContext)) {
+					++itCallback;
 					continue;
 				}
 
-				ResetStoredFunction(vecCallbacks[unCallbackIndex]);
-				vecCallbacks.erase(vecCallbacks.begin() + static_cast<std::ptrdiff_t>(unCallbackIndex));
+				ResetStoredFunction(*itCallback);
+				itCallback = vecCallbacks.erase(itCallback);
 			}
 		}
 
@@ -656,12 +996,17 @@ namespace SourceJS {
 			return true;
 		}
 
+		ScriptCallbackSnapshotRecord SnapshotStoredFunction(v8::Isolate* const pIsolate, ScriptCallbackRecord const& CallbackRecord) {
+			// Active dispatch keeps the shared metadata alive through reentrant unregistration.
+			return { CallbackRecord.m_Context.Get(pIsolate), CallbackRecord.m_Function.Get(pIsolate), CallbackRecord.m_pEventBridge };
+		}
+
 		std::vector<ScriptCallbackSnapshotRecord> SnapshotStoredFunctions(v8::Isolate* const pIsolate, std::vector<ScriptCallbackRecord> const& vecCallbacks) {
 			std::vector<ScriptCallbackSnapshotRecord> vecSnapshot {};
 			vecSnapshot.reserve(vecCallbacks.size());
 
 			for (auto const& CallbackRecord : vecCallbacks) {
-				vecSnapshot.push_back({ CallbackRecord.m_Context.Get(pIsolate), CallbackRecord.m_Function.Get(pIsolate) });
+				vecSnapshot.push_back(SnapshotStoredFunction(pIsolate, CallbackRecord));
 			}
 
 			return vecSnapshot;
@@ -677,15 +1022,15 @@ namespace SourceJS {
 				return false;
 			}
 
-			for (std::size_t unCallbackIndex = 0; unCallbackIndex < vecCallbacks.size(); ++unCallbackIndex) {
-				if (!DoesStoredFunctionBelongToContext(pIsolate, vecCallbacks[unCallbackIndex], LocalContext)) {
+			for (auto itCallback = vecCallbacks.begin(); itCallback != vecCallbacks.end(); ++itCallback) {
+				if (!DoesStoredFunctionBelongToContext(pIsolate, *itCallback, LocalContext)) {
 					continue;
 				}
 
-				v8::Local<v8::Function> const LocalStoredFunction = vecCallbacks[unCallbackIndex].m_Function.Get(pIsolate);
+				v8::Local<v8::Function> const LocalStoredFunction = itCallback->m_Function.Get(pIsolate);
 				if (!LocalStoredFunction.IsEmpty() && LocalStoredFunction->StrictEquals(LocalCallbackFunction)) {
-					ResetStoredFunction(vecCallbacks[unCallbackIndex]);
-					vecCallbacks.erase(vecCallbacks.begin() + static_cast<std::ptrdiff_t>(unCallbackIndex));
+					ResetStoredFunction(*itCallback);
+					vecCallbacks.erase(itCallback);
 					return true;
 				}
 			}
@@ -693,7 +1038,7 @@ namespace SourceJS {
 			return false;
 		}
 
-		bool CallCommandCallback(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Function> const LocalCallbackFunction, char const* const pszCommandKind, std::string const& strCommandName, std::string const& strRawInput, const int nClientIndex, std::vector<std::string> const& vecArguments, std::string const* const pMessageText, bool const* const pbTeamOnly, bool& bBlocksCommandOut) {
+		bool CallCommandCallback(V8Runtime const& Runtime, v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Function> const LocalCallbackFunction, char const* const pszCommandKind, std::string const& strCommandName, std::string const& strRawInput, const int nClientIndex, std::vector<std::string> const& vecArguments, std::string const* const pMessageText, bool const* const pbTeamOnly, bool& bBlocksCommandOut) {
 			constexpr int kCallbackArgumentCount = 1;
 
 			if (!pIsolate || !pszCommandKind || !*pszCommandKind || LocalContext.IsEmpty() || LocalCallbackFunction.IsEmpty()) {
@@ -726,14 +1071,10 @@ namespace SourceJS {
 				return false;
 			}
 
-			if (pMessageText) {
-				if (!SetPayloadString(pIsolate, LocalContext, LocalPayload, "Message", *pMessageText)) {
-					return false;
-				}
-
-				if (!SetPayloadString(pIsolate, LocalContext, LocalPayload, "Text", *pMessageText)) {
-					return false;
-				}
+			// Message and Text expose the same chat payload for existing handlers.
+			if (pMessageText && (!SetPayloadString(pIsolate, LocalContext, LocalPayload, "Message", *pMessageText) ||
+				!SetPayloadString(pIsolate, LocalContext, LocalPayload, "Text", *pMessageText))) {
+				return false;
 			}
 
 			if (pbTeamOnly && !SetPayloadBoolean(pIsolate, LocalContext, LocalPayload, "TeamOnly", *pbTeamOnly)) {
@@ -742,7 +1083,7 @@ namespace SourceJS {
 
 			v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] = { LocalPayload };
 			v8::Local<v8::Value> LocalCallbackResult {};
-			if (!LocalCallbackFunction->Call(LocalContext, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments).ToLocal(&LocalCallbackResult)) {
+			if (!CallProfiledFunction(Runtime, LocalContext, LocalCallbackFunction, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments, strCommandName).ToLocal(&LocalCallbackResult)) {
 				return false;
 			}
 
@@ -752,17 +1093,133 @@ namespace SourceJS {
 		}
 	} // namespace
 
+	void EnableJavaScriptExceptionLogging(v8::Isolate* const pIsolate) {
+		if (!pIsolate) {
+			return;
+		}
+
+		v8::Isolate::Scope IsolateScope(pIsolate);
+		v8::HandleScope HandleScope(pIsolate);
+
+		pIsolate->SetCaptureStackTraceForUncaughtExceptions(true, kMaximumExceptionFrames, v8::StackTrace::kDetailed);
+
+		if (!pIsolate->AddMessageListener(ReportUncaughtJavaScriptException)) {
+			LogWarning("Could not install the uncaught JavaScript exception listener.");
+		}
+	}
+
+	AsyncRequestSignal::AsyncRequestSignal() {
+		m_bSet = false;
+	}
+
+	// The condition variable keeps the server DLL compatible with the supported Windows imports.
+	void AsyncRequestSignal::Set() {
+		{
+			std::lock_guard<std::mutex> SignalLock(m_Mutex);
+			m_bSet = true;
+		}
+
+		m_Condition.notify_one();
+	}
+
+	void AsyncRequestSignal::Wait() {
+		std::unique_lock<std::mutex> SignalLock(m_Mutex);
+		m_Condition.wait(SignalLock, [this]() {
+			return m_bSet;
+		});
+	}
+
+	AsyncRequestThread::AsyncRequestThread() {
+#if defined(__linux__)
+		m_hThread = {};
+		m_bJoinable = false;
+#endif
+	}
+
+	AsyncRequestThread::~AsyncRequestThread() {
+#if defined(__linux__)
+		if (m_bJoinable) {
+			std::terminate();
+		}
+#endif
+	}
+
+	void AsyncRequestThread::Start(fnEntry Entry, void* const pUserData) {
+#if defined(__linux__)
+		if (m_bJoinable) {
+			std::terminate();
+		}
+
+		// Use the worker entry point directly to preserve the Linux thread ABI.
+		const int nError = pthread_create(&m_hThread, nullptr, Entry, pUserData);
+		if (nError != 0) {
+			throw std::system_error(nError, std::generic_category(), "Could not start asynchronous request thread");
+		}
+
+		m_bJoinable = true;
+#else
+		m_Thread = std::thread(Entry, pUserData);
+#endif
+	}
+
+	void AsyncRequestThread::Join() {
+#if defined(__linux__)
+		const int nError = pthread_join(m_hThread, nullptr);
+		if (nError != 0) {
+			throw std::system_error(nError, std::generic_category(), "Could not join asynchronous request thread");
+		}
+
+		m_hThread = {};
+		m_bJoinable = false;
+#else
+		m_Thread.join();
+#endif
+	}
+
+	bool AsyncRequestThread::TryJoin() {
+#if defined(__linux__)
+		const int nError = pthread_tryjoin_np(m_hThread, nullptr);
+		if (nError == EBUSY) {
+			return false;
+		}
+
+		if (nError != 0) {
+			throw std::system_error(nError, std::generic_category(), "Could not reap asynchronous request thread");
+		}
+
+		m_hThread = {};
+		m_bJoinable = false;
+#else
+#if defined(_WIN32)
+		const DWORD unWaitResult = WaitForSingleObject(m_Thread.native_handle(), 0);
+		if (unWaitResult == WAIT_TIMEOUT) {
+			return false;
+		}
+
+		if (unWaitResult != WAIT_OBJECT_0) {
+			const DWORD unError = GetLastError();
+			throw std::system_error(static_cast<int>(unError), std::system_category(), "Could not query asynchronous request thread");
+		}
+#endif
+
+		m_Thread.join();
+#endif
+
+		return true;
+	}
+
 	AsyncRequestRecord::AsyncRequestRecord() {
 		m_unID = 0;
+		m_pRuntime = nullptr;
 		m_pNextCompletion = nullptr;
-		m_bResultReady.store(false);
-		m_bResultConsumed.store(false);
 		m_bCleanupComplete.store(false);
 	}
 
 	V8Runtime::V8Runtime() {
 		m_pRuntimePaths = nullptr;
 		m_pIsolate = nullptr;
+		m_pCPUProfiler = nullptr;
+		m_unCPUProfilerID = 0;
 		m_unNextAsyncRequestID = 0;
 		m_pFirstAsyncCompletion = nullptr;
 		m_pLastAsyncCompletion = nullptr;
@@ -795,10 +1252,12 @@ namespace SourceJS {
 
 		bool bPlatformInitialized = false;
 		bool bV8Initialized = false;
-		auto ResetInitialization = [this, &bPlatformInitialized, &bV8Initialized]() {
+
+		auto RollbackInitialization = [this, &bPlatformInitialized, &bV8Initialized]() {
 			// Teardown is valid only for completed V8 stages, after local scopes unwind.
 			m_V8Context.Reset();
 			m_SourceJSObject.Reset();
+
 			if (m_pIsolate) {
 				v8::platform::NotifyIsolateShutdown(m_pPlatform.get(), m_pIsolate);
 				m_pIsolate->Dispose();
@@ -821,10 +1280,11 @@ namespace SourceJS {
 		};
 
 		m_pRuntimePaths = &RuntimePathConfiguration;
+
 		try {
 			if (!v8::V8::InitializeICUDefaultLocation(nullptr)) {
 				LogError("V8Runtime.Initialize failed: ICU data initialization failed.");
-				ResetInitialization();
+				RollbackInitialization();
 				return false;
 			}
 
@@ -832,7 +1292,7 @@ namespace SourceJS {
 			m_pPlatform = v8::platform::NewDefaultPlatform();
 			if (!m_pPlatform) {
 				LogError("V8Runtime.Initialize failed: platform creation failed.");
-				ResetInitialization();
+				RollbackInitialization();
 				return false;
 			}
 
@@ -842,7 +1302,7 @@ namespace SourceJS {
 			g_bV8InitializationAttempted = true;
 			if (!v8::V8::Initialize()) {
 				LogError("V8Runtime.Initialize failed: V8 initialization failed.");
-				ResetInitialization();
+				RollbackInitialization();
 				return false;
 			}
 
@@ -851,7 +1311,7 @@ namespace SourceJS {
 			m_pArrayBufferAllocator.reset(v8::ArrayBuffer::Allocator::NewDefaultAllocator());
 			if (!m_pArrayBufferAllocator) {
 				LogError("V8Runtime.Initialize failed: array buffer allocator creation failed.");
-				ResetInitialization();
+				RollbackInitialization();
 				return false;
 			}
 
@@ -860,7 +1320,7 @@ namespace SourceJS {
 			m_pIsolate = v8::Isolate::New(IsolateCreateParameters);
 			if (!m_pIsolate) {
 				LogError("V8Runtime.Initialize failed: isolate creation failed.");
-				ResetInitialization();
+				RollbackInitialization();
 				return false;
 			}
 
@@ -883,12 +1343,12 @@ namespace SourceJS {
 
 			if (!bRuntimeObjectsInstalled) {
 				LogError("V8Runtime.Initialize failed: runtime object installation failed.");
-				ResetInitialization();
+				RollbackInitialization();
 				return false;
 			}
 
 			{
-				std::lock_guard<std::mutex> Lock(m_AsyncRequestMutex);
+				std::lock_guard<std::mutex> AsyncRequestLock(m_AsyncRequestMutex);
 				m_bAcceptAsyncRequests = true;
 			}
 
@@ -902,7 +1362,7 @@ namespace SourceJS {
 			LogError("V8Runtime.Initialize failed: unknown C++ exception.");
 		}
 
-		ResetInitialization();
+		RollbackInitialization();
 
 		return false;
 	}
@@ -912,13 +1372,17 @@ namespace SourceJS {
 			return;
 		}
 
+		FinishCPUProfile(false);
+
 		std::vector<std::string> vecPluginNames {};
-		for (auto itPluginRuntime = m_mapPluginRuntimes.begin(); itPluginRuntime != m_mapPluginRuntimes.end(); ++itPluginRuntime) {
-			vecPluginNames.push_back(itPluginRuntime->first);
+		vecPluginNames.reserve(m_mapPluginRuntimes.size());
+
+		for (auto const& PluginRuntimeEntry : m_mapPluginRuntimes) {
+			vecPluginNames.push_back(PluginRuntimeEntry.first);
 		}
 
-		for (std::size_t unPluginIndex = 0; unPluginIndex < vecPluginNames.size(); ++unPluginIndex) {
-			UnloadPlugin(vecPluginNames[unPluginIndex]);
+		for (auto const& strPluginName : vecPluginNames) {
+			UnloadPlugin(strPluginName);
 		}
 
 		{
@@ -937,13 +1401,13 @@ namespace SourceJS {
 			pGameEventManager->RemoveListener(this);
 		}
 
-		for (auto itModuleCache = m_mapPackageModuleCache.begin(); itModuleCache != m_mapPackageModuleCache.end(); ++itModuleCache) {
-			itModuleCache->second.Reset();
+		for (auto& ModuleCacheEntry : m_mapPackageModuleCache) {
+			ModuleCacheEntry.second.Reset();
 		}
 
 		m_mapPackageModuleCache.clear();
 		m_mapPluginRuntimes.clear();
-		m_mapEventCallbacks.clear();
+		m_umapEventCallbacks.clear();
 		m_mapGameEventCallbacks.clear();
 		m_mapActiveGameEvents.clear();
 		m_mapCommandCallbacks.clear();
@@ -961,7 +1425,7 @@ namespace SourceJS {
 			m_pIsolate = nullptr;
 		}
 
-		// Failure leaves V8 utility threads/platform lifetime unproven; do not destroy their owner.
+		// V8 must finish disposal before its platform is released.
 		if (!v8::V8::Dispose()) {
 			LogError("V8Runtime.Shutdown failed: V8 disposal failed.");
 			std::terminate();
@@ -977,6 +1441,16 @@ namespace SourceJS {
 		LogInfo("V8 runtime shut down.");
 	}
 
+	bool V8Runtime::ExecuteStartupFile(std::filesystem::path const& PathScript) {
+		std::string strSource {};
+		if (!ReadFile(PathScript, strSource)) {
+			LogError("ExecuteStartupFile failed Path=\"%s\" Reason=\"Could not read script file\"", PathScript.string().c_str());
+			return false;
+		}
+
+		return ExecuteCommonJS(strSource, PathScript.string(), m_V8Context, nullptr, true);
+	}
+
 	bool V8Runtime::ExecuteFile(std::filesystem::path const& PathScript, std::string const& strScriptName) {
 		std::string strSource {};
 		if (!ReadFile(PathScript, strSource)) {
@@ -987,7 +1461,7 @@ namespace SourceJS {
 		return ExecuteString(strSource, strScriptName);
 	}
 
-	bool V8Runtime::ExecutePluginFile(std::filesystem::path const& PathScript, std::string const& strPluginName) {
+	bool V8Runtime::ExecutePluginFile(std::filesystem::path const& PathScript, std::string const& strPluginName, std::filesystem::path const& PathDirectory) {
 		if (!m_bInitialized || !m_pIsolate || strPluginName.empty() || (m_mapPluginRuntimes.find(strPluginName) != m_mapPluginRuntimes.end())) {
 			return false;
 		}
@@ -1014,14 +1488,16 @@ namespace SourceJS {
 		PluginRuntimeRecord NewPluginRuntimeRecord {};
 		NewPluginRuntimeRecord.m_Context.Reset(m_pIsolate, LocalContext);
 		NewPluginRuntimeRecord.m_SourceJSObject.Reset(m_pIsolate, LocalSourceJSObject);
+		NewPluginRuntimeRecord.m_PathDirectory = PathDirectory;
 
-		std::pair<std::map<std::string, PluginRuntimeRecord>::iterator, bool> const PluginRuntimeInsertResult = m_mapPluginRuntimes.insert(std::make_pair(strPluginName, std::move(NewPluginRuntimeRecord)));
+		auto const PluginRuntimeInsertResult = m_mapPluginRuntimes.insert(std::make_pair(strPluginName, std::move(NewPluginRuntimeRecord)));
 		if (!PluginRuntimeInsertResult.second) {
 			return false;
 		}
 
 		PluginRuntimeRecord& StoredPluginRuntimeRecord = PluginRuntimeInsertResult.first->second;
 		bool bLoaded = false;
+
 		try {
 			bLoaded = ExecuteCommonJS(strSource, PathScript.string(), StoredPluginRuntimeRecord.m_Context, &StoredPluginRuntimeRecord.m_Exports) && CallPluginExportFunction(strPluginName, "Load");
 		} catch (...) {
@@ -1049,7 +1525,7 @@ namespace SourceJS {
 	void V8Runtime::DispatchAuthenticationCommand(std::vector<std::string> const& vecArguments) {
 		constexpr char kModuleName[] = "core/command/auth";
 		constexpr char kExportName[] = "DispatchAuthenticationCommand";
-		constexpr int kArgumentCount = 1;
+		constexpr int kArgumentCount = 2;
 
 		if (!m_bInitialized || !m_pIsolate || m_V8Context.IsEmpty()) {
 			LogWarning("DispatchAuthenticationCommand failed: V8 context is unavailable.");
@@ -1064,23 +1540,45 @@ namespace SourceJS {
 
 		v8::Local<v8::Value> LocalModule {};
 		if (!RequirePackageModule(kModuleName, LocalModule) || LocalModule.IsEmpty() || !LocalModule->IsObject()) {
-			LogError("DispatchAuthenticationCommand failed Stage=Require: %s", FormatException(CommandFailure).c_str());
+			GetExceptionLogger(CommandFailure)("DispatchAuthenticationCommand failed Stage=Require: %s", FormatException(CommandFailure).c_str());
 			return;
 		}
 
 		v8::Local<v8::Object> const LocalExports = LocalModule.As<v8::Object>();
 		v8::Local<v8::String> LocalExportName {};
 		v8::Local<v8::Value> LocalFunction {};
-		if (!MakeRuntimeString(m_pIsolate, kExportName, LocalExportName) || !LocalExports->Get(LocalContext, LocalExportName).ToLocal(&LocalFunction) || !LocalFunction->IsFunction()) {
-			LogError("DispatchAuthenticationCommand failed: required export is unavailable.");
+		if (!MakeRuntimeString(m_pIsolate, kExportName, LocalExportName) ||
+			!LocalExports->Get(LocalContext, LocalExportName).ToLocal(&LocalFunction) || !LocalFunction->IsFunction()) {
+			GetExceptionLogger(CommandFailure)("DispatchAuthenticationCommand failed Stage=Export Export=\"%s\": %s", kExportName, FormatException(CommandFailure).c_str());
 			return;
 		}
 
-		// Engine-tokenized arguments are V8 values, never generated JavaScript source.
-		v8::Local<v8::Value> LocalArguments = MakePayloadArguments(m_pIsolate, LocalContext, vecArguments);
+		auto PrintOutput = [](v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) noexcept {
+			constexpr int kOutputArgumentCount = 1;
+			constexpr int kOutputArgumentIndex = 0;
+
+			if ((CallbackInformation.Length() != kOutputArgumentCount) || !CallbackInformation[kOutputArgumentIndex]->IsString()) {
+				return;
+			}
+
+			v8::String::Utf8Value const OutputUTF8Value(CallbackInformation.GetIsolate(), CallbackInformation[kOutputArgumentIndex]);
+			if (*OutputUTF8Value) {
+				PrintServerConsole("%s", *OutputUTF8Value);
+			}
+		};
+
+		v8::Local<v8::Function> LocalOutput {};
+		if (!v8::Function::New(LocalContext, PrintOutput).ToLocal(&LocalOutput)) {
+			GetExceptionLogger(CommandFailure)("DispatchAuthenticationCommand failed Stage=Output: %s", FormatException(CommandFailure).c_str());
+			return;
+		}
+
+		// Forward engine-tokenized arguments as values to the package export.
+		v8::Local<v8::Array> const LocalArgumentArray = MakePayloadArguments(m_pIsolate, LocalContext, vecArguments);
+		v8::Local<v8::Value> arrLocalArguments[kArgumentCount] = { LocalArgumentArray, LocalOutput };
 		v8::Local<v8::Value> LocalResult {};
-		if (LocalArguments.IsEmpty() || !LocalFunction.As<v8::Function>()->Call(LocalContext, LocalExports, kArgumentCount, &LocalArguments).ToLocal(&LocalResult)) {
-			LogError("DispatchAuthenticationCommand failed Stage=Call: %s", FormatException(CommandFailure).c_str());
+		if (LocalArgumentArray.IsEmpty() || !LocalFunction.As<v8::Function>()->Call(LocalContext, LocalExports, kArgumentCount, arrLocalArguments).ToLocal(&LocalResult)) {
+			GetExceptionLogger(CommandFailure)("DispatchAuthenticationCommand failed Stage=Call: %s", FormatException(CommandFailure).c_str());
 		}
 	}
 
@@ -1095,11 +1593,17 @@ namespace SourceJS {
 		}
 
 		itPluginRuntime->second.m_bUnloading = true;
+
+		if (m_strCPUProfilePlugin == strPluginName) {
+			FinishCPUProfile(true);
+		}
+
 		try {
 			// Cleanup continues even when the plugin's unload export reports failure.
 			CallPluginExportFunction(strPluginName, "Unload");
+			g_Application.GetMCPServer().UnregisterDynamicTools(strPluginName);
 
-			// A callback may mutate the registry; never reuse its pre-callback iterator.
+			// Refresh the registry entry after the callback, which may change the registry.
 			itPluginRuntime = m_mapPluginRuntimes.find(strPluginName);
 			if (!m_bInitialized || !m_pIsolate || (itPluginRuntime == m_mapPluginRuntimes.end()) || !itPluginRuntime->second.m_bUnloading) {
 				return;
@@ -1115,14 +1619,14 @@ namespace SourceJS {
 
 			ReleaseSourceJSExternalResources(strPluginName);
 
-			for (auto itPackageModule = itPluginRuntime->second.m_mapPackageModuleCache.begin(); itPackageModule != itPluginRuntime->second.m_mapPackageModuleCache.end(); ++itPackageModule) {
-				itPackageModule->second.Reset();
+			for (auto& PackageModuleEntry : itPluginRuntime->second.m_mapPackageModuleCache) {
+				PackageModuleEntry.second.Reset();
 			}
 
 			itPluginRuntime->second.m_mapPackageModuleCache.clear();
 
-			for (auto itLocalModule = itPluginRuntime->second.m_mapLocalModuleCache.begin(); itLocalModule != itPluginRuntime->second.m_mapLocalModuleCache.end(); ++itLocalModule) {
-				itLocalModule->second.Reset();
+			for (auto& LocalModuleEntry : itPluginRuntime->second.m_mapLocalModuleCache) {
+				LocalModuleEntry.second.Reset();
 			}
 
 			itPluginRuntime->second.m_mapLocalModuleCache.clear();
@@ -1131,6 +1635,7 @@ namespace SourceJS {
 			itPluginRuntime->second.m_Context.Reset();
 			m_mapPluginRuntimes.erase(itPluginRuntime);
 		} catch (...) {
+			g_Application.GetMCPServer().UnregisterDynamicTools(strPluginName);
 			auto itRemainingPluginRuntime = m_mapPluginRuntimes.find(strPluginName);
 			if (itRemainingPluginRuntime != m_mapPluginRuntimes.end()) {
 				itRemainingPluginRuntime->second.m_bUnloading = false;
@@ -1140,7 +1645,7 @@ namespace SourceJS {
 		}
 	}
 
-	bool V8Runtime::ExecuteCommonJS(std::string const& strSource, std::string const& strScriptName, v8::Global<v8::Context> const& GlobalContext, v8::Global<v8::Value>* const pExportsOut) {
+	bool V8Runtime::ExecuteCommonJS(std::string const& strSource, std::string const& strScriptName, v8::Global<v8::Context> const& GlobalContext, v8::Global<v8::Value>* const pExportsOut, const bool bApplicationStartup) {
 		constexpr int kCommonJSArgumentCount = 8;
 
 		if (!m_bInitialized || !m_pIsolate || GlobalContext.IsEmpty()) {
@@ -1158,7 +1663,7 @@ namespace SourceJS {
 		v8::Context::Scope ContextScope(LocalContext);
 		v8::TryCatch ScriptTryCatch(m_pIsolate);
 
-		std::string const strWrappedSource = "(function(require, module, exports, __filename, __dirname, globalThis, global, window) {\n\"use strict\";\n" + strSource + "\n})";
+		std::string const strWrappedSource = kCommonJSWrapperPrefix + strSource + kCommonJSWrapperSuffix;
 
 		v8::Local<v8::String> LocalSourceString {};
 		if (!MakeRuntimeString(m_pIsolate, strWrappedSource, LocalSourceString)) {
@@ -1166,32 +1671,39 @@ namespace SourceJS {
 			return false;
 		}
 
+		v8::Local<v8::String> LocalFileNameString {};
+		if (!MakeRuntimeString(m_pIsolate, strScriptName, LocalFileNameString)) {
+			LogError("ExecuteCommonJS failed Path=\"%s\" Reason=\"Could not build script filename\"", strScriptName.c_str());
+			return false;
+		}
+
+		v8::ScriptOrigin ScriptOriginValue(LocalFileNameString, 0, kCommonJSWrapperColumnOffset);
 		v8::Local<v8::Script> LocalScript {};
-		if (!v8::Script::Compile(LocalContext, LocalSourceString).ToLocal(&LocalScript)) {
-			LogError("ExecuteCommonJS failed Path=\"%s\" Stage=Compile: %s", strScriptName.c_str(), FormatException(ScriptTryCatch).c_str());
+		if (!v8::Script::Compile(LocalContext, LocalSourceString, &ScriptOriginValue).ToLocal(&LocalScript)) {
+			GetExceptionLogger(ScriptTryCatch)("ExecuteCommonJS failed Path=\"%s\" Stage=Compile: %s", strScriptName.c_str(), FormatException(ScriptTryCatch).c_str());
 			return false;
 		}
 
-		v8::Local<v8::Value> LocalCommonJSResult {};
-		if (!LocalScript->Run(LocalContext).ToLocal(&LocalCommonJSResult)) {
-			LogError("ExecuteCommonJS failed Path=\"%s\" Stage=Run: %s", strScriptName.c_str(), FormatException(ScriptTryCatch).c_str());
+		v8::Local<v8::Value> LocalWrapperValue {};
+		if (!LocalScript->Run(LocalContext).ToLocal(&LocalWrapperValue)) {
+			GetExceptionLogger(ScriptTryCatch)("ExecuteCommonJS failed Path=\"%s\" Stage=Run: %s", strScriptName.c_str(), FormatException(ScriptTryCatch).c_str());
 			return false;
 		}
 
-		if (!LocalCommonJSResult->IsFunction()) {
+		if (!LocalWrapperValue->IsFunction()) {
 			LogError("ExecuteCommonJS failed Path=\"%s\" Reason=\"Script wrapper is not a function\"", strScriptName.c_str());
 			return false;
 		}
 
-		v8::Local<v8::Function> const LocalWrapperFunction = v8::Local<v8::Function>::Cast(LocalCommonJSResult);
+		v8::Local<v8::Function> const LocalWrapperFunction = v8::Local<v8::Function>::Cast(LocalWrapperValue);
 		v8::Local<v8::Object> const LocalModuleObject = v8::Object::New(m_pIsolate);
 		v8::Local<v8::Object> const LocalExportsObject = v8::Object::New(m_pIsolate);
-		v8::Local<v8::String> LocalExportsPropertyName {};
 		if (LocalModuleObject.IsEmpty() || LocalExportsObject.IsEmpty()) {
 			LogError("ExecuteCommonJS failed Path=\"%s\" Reason=\"Could not create CommonJS exports object\"", strScriptName.c_str());
 			return false;
 		}
 
+		v8::Local<v8::String> LocalExportsPropertyName {};
 		if (!MakeRuntimeString(m_pIsolate, "exports", LocalExportsPropertyName)) {
 			LogError("ExecuteCommonJS failed Path=\"%s\" Reason=\"Could not build CommonJS exports property name\"", strScriptName.c_str());
 			return false;
@@ -1202,40 +1714,42 @@ namespace SourceJS {
 			return false;
 		}
 
-		std::filesystem::path const PathScript = strScriptName;
-		std::string const strDirectory = PathScript.has_parent_path() ? PathScript.parent_path().string() : "";
-		v8::Local<v8::String> LocalFileNameString {};
-		v8::Local<v8::String> LocalDirectoryString {};
-		if (!MakeRuntimeString(m_pIsolate, strScriptName, LocalFileNameString)) {
-			LogError("ExecuteCommonJS failed Path=\"%s\" Reason=\"Could not build script filename\"", strScriptName.c_str());
-			return false;
+		if (bApplicationStartup) {
+			v8::Local<v8::String> const LocalStartupPropertyName = v8::String::NewFromUtf8Literal(m_pIsolate, "IsSourceJSStartup", v8::NewStringType::kInternalized);
+			if (!LocalModuleObject->CreateDataProperty(LocalContext, LocalStartupPropertyName, v8::True(m_pIsolate)).FromMaybe(false)) {
+				LogError("ExecuteCommonJS failed Path=\"%s\" Reason=\"Could not mark the application startup module\"", strScriptName.c_str());
+				return false;
+			}
 		}
 
+		std::filesystem::path const PathScript = strScriptName;
+		std::string const strDirectory = PathScript.has_parent_path() ? PathScript.parent_path().string() : "";
+		v8::Local<v8::String> LocalDirectoryString {};
 		if (!MakeRuntimeString(m_pIsolate, strDirectory, LocalDirectoryString)) {
 			LogError("ExecuteCommonJS failed Path=\"%s\" Reason=\"Could not build script directory\"", strScriptName.c_str());
 			return false;
 		}
 
-		v8::Local<v8::Value> LocalGlobalRequireFunctionValue {};
+		v8::Local<v8::Object> const LocalGlobalObject = LocalContext->Global();
+		if (LocalGlobalObject.IsEmpty()) {
+			return false;
+		}
+
 		v8::Local<v8::String> LocalRequirePropertyName {};
 		if (!MakeRuntimeString(m_pIsolate, "require", LocalRequirePropertyName)) {
 			LogError("ExecuteCommonJS failed Path=\"%s\" Reason=\"Could not build require property name\"", strScriptName.c_str());
 			return false;
 		}
 
-		if (!LocalContext->Global()->Get(LocalContext, LocalRequirePropertyName).ToLocal(&LocalGlobalRequireFunctionValue) || !LocalGlobalRequireFunctionValue->IsFunction()) {
-			LogError("ExecuteCommonJS failed Path=\"%s\" Reason=\"Could not resolve global require function\"", strScriptName.c_str());
+		v8::Local<v8::Value> LocalGlobalRequireFunctionValue {};
+		if (!LocalGlobalObject->Get(LocalContext, LocalRequirePropertyName).ToLocal(&LocalGlobalRequireFunctionValue) || !LocalGlobalRequireFunctionValue->IsFunction()) {
+			GetExceptionLogger(ScriptTryCatch)("ExecuteCommonJS failed Path=\"%s\" Stage=ReadRequire: %s", strScriptName.c_str(), FormatException(ScriptTryCatch).c_str());
 			return false;
 		}
 
 		v8::Local<v8::Value> LocalPluginRequireFunction {};
 		if (!MakePluginRequire(this, m_pIsolate, LocalContext, LocalGlobalRequireFunctionValue, strScriptName, LocalPluginRequireFunction)) {
 			LogError("ExecuteCommonJS failed Path=\"%s\" Reason=\"Could not build plugin-local require function\"", strScriptName.c_str());
-			return false;
-		}
-
-		v8::Local<v8::Object> const LocalGlobalObject = LocalContext->Global();
-		if (LocalGlobalObject.IsEmpty()) {
 			return false;
 		}
 
@@ -1249,15 +1763,17 @@ namespace SourceJS {
 			LocalGlobalObject,
 			LocalGlobalObject,
 		};
-		if (!LocalWrapperFunction->Call(LocalContext, LocalGlobalObject, kCommonJSArgumentCount, arrCommonJSArguments).ToLocal(&LocalCommonJSResult)) {
-			LogError("ExecuteCommonJS failed Path=\"%s\" Stage=Call: %s", strScriptName.c_str(), FormatException(ScriptTryCatch).c_str());
+
+		v8::Local<v8::Value> LocalInvocationResult {};
+		if (!LocalWrapperFunction->Call(LocalContext, LocalGlobalObject, kCommonJSArgumentCount, arrCommonJSArguments).ToLocal(&LocalInvocationResult)) {
+			GetExceptionLogger(ScriptTryCatch)("ExecuteCommonJS failed Path=\"%s\" Stage=Call: %s", strScriptName.c_str(), FormatException(ScriptTryCatch).c_str());
 			return false;
 		}
 
 		if (pExportsOut) {
 			v8::Local<v8::Value> LocalExportsValue {};
 			if (!LocalModuleObject->Get(LocalContext, LocalExportsPropertyName).ToLocal(&LocalExportsValue)) {
-				LogError("ExecuteCommonJS failed Path=\"%s\" Stage=ReadExports: %s", strScriptName.c_str(), FormatException(ScriptTryCatch).c_str());
+				GetExceptionLogger(ScriptTryCatch)("ExecuteCommonJS failed Path=\"%s\" Stage=ReadExports: %s", strScriptName.c_str(), FormatException(ScriptTryCatch).c_str());
 				return false;
 			}
 
@@ -1274,6 +1790,7 @@ namespace SourceJS {
 			return false;
 		}
 
+		// Lifecycle callbacks are optional for every module.
 		if (LocalExportsValue.IsEmpty() || !LocalExportsValue->IsObject()) {
 			return true;
 		}
@@ -1288,7 +1805,7 @@ namespace SourceJS {
 
 		v8::Local<v8::Value> LocalFunctionValue {};
 		if (!LocalExportsObject->Get(LocalContext, LocalFunctionPropertyName).ToLocal(&LocalFunctionValue)) {
-			LogError("CallExportFunction failed Module=\"%s\" Function=\"%s\" Stage=Lookup: %s", strModuleName.c_str(), pszFunctionName, FormatException(ExportTryCatch).c_str());
+			GetExceptionLogger(ExportTryCatch)("CallExportFunction failed Module=\"%s\" Function=\"%s\" Stage=Lookup: %s", strModuleName.c_str(), pszFunctionName, FormatException(ExportTryCatch).c_str());
 			return false;
 		}
 
@@ -1302,9 +1819,8 @@ namespace SourceJS {
 		}
 
 		v8::Local<v8::Function> const LocalExportFunction = LocalFunctionValue.As<v8::Function>();
-		v8::Local<v8::Value> LocalCallResult {};
-		if (!LocalExportFunction->Call(LocalContext, LocalExportsObject, kArgumentCount, nullptr).ToLocal(&LocalCallResult)) {
-			LogError("CallExportFunction failed Module=\"%s\" Function=\"%s\" Stage=Call: %s", strModuleName.c_str(), pszFunctionName, FormatException(ExportTryCatch).c_str());
+		if (CallProfiledFunction(*this, LocalContext, LocalExportFunction, LocalExportsObject, kArgumentCount, nullptr, pszFunctionName).IsEmpty()) {
+			GetExceptionLogger(ExportTryCatch)("CallExportFunction failed Module=\"%s\" Function=\"%s\" Stage=Call: %s", strModuleName.c_str(), pszFunctionName, FormatException(ExportTryCatch).c_str());
 			return false;
 		}
 
@@ -1330,34 +1846,24 @@ namespace SourceJS {
 
 		v8::Context::Scope ContextScope(LocalContext);
 
-		return CallExportFunction(strPluginName, LocalContext, itPluginRuntime->second.m_Exports.Get(m_pIsolate), pszFunctionName);
+		v8::Local<v8::Value> const LocalExportsValue = itPluginRuntime->second.m_Exports.Get(m_pIsolate);
+
+		return CallExportFunction(strPluginName, LocalContext, LocalExportsValue, pszFunctionName);
 	}
 
 	void V8Runtime::InvalidateExtensionModules(std::string const& strExtensionName) {
-		constexpr std::size_t kPrefixOffset = 0;
-
 		if (!m_bInitialized || !m_pIsolate || strExtensionName.empty()) {
 			return;
 		}
 
 		std::string const strModulePrefix = "extensions/" + strExtensionName + "/";
+
 		v8::Isolate::Scope IsolateScope(m_pIsolate);
 		v8::HandleScope HandleScope(m_pIsolate);
 
-		for (auto itModuleCache = m_mapPackageModuleCache.begin(); itModuleCache != m_mapPackageModuleCache.end();) {
-			if (itModuleCache->first.rfind(strModulePrefix, kPrefixOffset) != kPrefixOffset) {
-				++itModuleCache;
-				continue;
-			}
-
-			itModuleCache->second.Reset();
-			itModuleCache = m_mapPackageModuleCache.erase(itModuleCache);
-		}
-
-		for (auto itPluginRuntime = m_mapPluginRuntimes.begin(); itPluginRuntime != m_mapPluginRuntimes.end(); ++itPluginRuntime) {
-			std::map<std::string, v8::Global<v8::Value>>& mapModuleCache = itPluginRuntime->second.m_mapPackageModuleCache;
+		auto InvalidateModuleCache = [&strModulePrefix](std::map<std::string, v8::Global<v8::Value>>& mapModuleCache) {
 			for (auto itModuleCache = mapModuleCache.begin(); itModuleCache != mapModuleCache.end();) {
-				if (itModuleCache->first.rfind(strModulePrefix, kPrefixOffset) != kPrefixOffset) {
+				if (!itModuleCache->first.starts_with(strModulePrefix)) {
 					++itModuleCache;
 					continue;
 				}
@@ -1365,6 +1871,11 @@ namespace SourceJS {
 				itModuleCache->second.Reset();
 				itModuleCache = mapModuleCache.erase(itModuleCache);
 			}
+		};
+
+		InvalidateModuleCache(m_mapPackageModuleCache);
+		for (auto& PluginRuntimeEntry : m_mapPluginRuntimes) {
+			InvalidateModuleCache(PluginRuntimeEntry.second.m_mapPackageModuleCache);
 		}
 	}
 
@@ -1373,6 +1884,8 @@ namespace SourceJS {
 		constexpr char kExportsObjectError[] = "Could not build CommonJS exports object.";
 		constexpr char kModuleMetadataError[] = "Could not build package module metadata.";
 		constexpr char kRequireFunctionError[] = "Could not resolve the global require function.";
+
+		using PackageModuleCache = std::map<std::string, v8::Global<v8::Value>>;
 
 		if (!m_bInitialized || !m_pIsolate || !m_pRuntimePaths || !IsValidPackageModuleName(strModuleName)) {
 			return false;
@@ -1385,16 +1898,32 @@ namespace SourceJS {
 		}
 
 		auto* const pPluginRuntimeRecord = FindPluginRuntimeRecord(LocalContext);
+		const bool bUsesPluginCache = pPluginRuntimeRecord != nullptr;
+		if (!bUsesPluginCache && (m_V8Context.IsEmpty() || (m_V8Context.Get(m_pIsolate) != LocalContext))) {
+			return false;
+		}
+
 		auto* const pPackageModuleCache = pPluginRuntimeRecord ? &pPluginRuntimeRecord->m_mapPackageModuleCache : &m_mapPackageModuleCache;
-		auto itCachedPackageModule = pPackageModuleCache->find(strModuleName);
-		if (itCachedPackageModule != pPackageModuleCache->end()) {
-			v8::Local<v8::Value> const LocalCachedPackageModule = itCachedPackageModule->second.Get(m_pIsolate);
-			if (!LocalCachedPackageModule.IsEmpty()) {
-				LocalModuleOut = HandleScope.Escape(LocalCachedPackageModule);
-				return true;
+
+		auto TryLoadCachedModule = [this, &HandleScope, &LocalModuleOut](PackageModuleCache& mapCache, std::string const& strCacheKey) -> bool {
+			auto itCachedPackageModule = mapCache.find(strCacheKey);
+			if (itCachedPackageModule == mapCache.end()) {
+				return false;
 			}
 
-			pPackageModuleCache->erase(itCachedPackageModule);
+			v8::Local<v8::Value> const LocalCachedPackageModule = itCachedPackageModule->second.Get(m_pIsolate);
+			if (LocalCachedPackageModule.IsEmpty()) {
+				mapCache.erase(itCachedPackageModule);
+				return false;
+			}
+
+			LocalModuleOut = HandleScope.Escape(LocalCachedPackageModule);
+
+			return true;
+		};
+
+		if (TryLoadCachedModule(*pPackageModuleCache, strModuleName)) {
+			return true;
 		}
 
 		if (strModuleName.starts_with("extensions/")) {
@@ -1416,9 +1945,29 @@ namespace SourceJS {
 			return true;
 		}
 
-		std::filesystem::path const PathModule = (m_pRuntimePaths->GetPackageRootPath() / "sourcejs" / (strModuleName + ".js")).lexically_normal();
-		std::error_code ErrorCode {};
-		if (!std::filesystem::is_regular_file(PathModule, ErrorCode)) {
+		std::filesystem::path const PathPackages = LoadPath::ResolveDirectory(m_pRuntimePaths->GetPackageRootPath());
+		if (PathPackages.empty()) {
+			return false;
+		}
+
+		std::filesystem::path const PathSourcePackage = LoadPath::ResolveDirectory(PathPackages / "sourcejs");
+		if (PathSourcePackage.empty()) {
+			return false;
+		}
+
+		std::string strCacheKey = strModuleName;
+		std::filesystem::path PathModule = LoadPath::ResolveFileWithExtension(PathSourcePackage, PathSourcePackage / (strModuleName + ".js"), ".js");
+		if (PathModule.empty()) {
+			// Both directory and explicit index imports share the same CommonJS evaluation.
+			strCacheKey += "/index";
+			if (TryLoadCachedModule(*pPackageModuleCache, strCacheKey)) {
+				return true;
+			}
+
+			PathModule = LoadPath::ResolveFileWithExtension(PathSourcePackage, PathSourcePackage / (strCacheKey + ".js"), ".js");
+		}
+
+		if (PathModule.empty()) {
 			return false;
 		}
 
@@ -1443,7 +1992,7 @@ namespace SourceJS {
 			return false;
 		};
 
-		std::string const strWrappedSource = "(function(require, module, exports, __filename, __dirname, globalThis, global, window) {\n\"use strict\";\n" + strSource + "\n})";
+		std::string const strWrappedSource = kCommonJSWrapperPrefix + strSource + kCommonJSWrapperSuffix;
 
 		v8::Local<v8::String> LocalSourceString {};
 		if (!MakeRuntimeString(m_pIsolate, strWrappedSource, LocalSourceString)) {
@@ -1455,30 +2004,30 @@ namespace SourceJS {
 			return FailPackageModule("Could not build V8 package script name.");
 		}
 
-		v8::ScriptOrigin const ScriptOriginValue = v8::ScriptOrigin(LocalScriptNameString);
+		v8::ScriptOrigin const ScriptOriginValue(LocalScriptNameString, 0, kCommonJSWrapperColumnOffset);
 		v8::ScriptCompiler::Source PackageScriptSource(LocalSourceString, ScriptOriginValue);
 		v8::Local<v8::Script> LocalScript {};
 		if (!v8::ScriptCompiler::Compile(LocalContext, &PackageScriptSource).ToLocal(&LocalScript)) {
 			return FailPackageModule("Could not compile package module.");
 		}
 
-		v8::Local<v8::Value> LocalPackageModuleResult {};
-		if (!LocalScript->Run(LocalContext).ToLocal(&LocalPackageModuleResult)) {
+		v8::Local<v8::Value> LocalWrapperValue {};
+		if (!LocalScript->Run(LocalContext).ToLocal(&LocalWrapperValue)) {
 			return FailPackageModule("Could not evaluate package module wrapper.");
 		}
 
-		if (!LocalPackageModuleResult->IsFunction()) {
+		if (!LocalWrapperValue->IsFunction()) {
 			return FailPackageModule("Package module wrapper did not compile to a function.");
 		}
 
-		v8::Local<v8::Function> const LocalWrapperFunction = v8::Local<v8::Function>::Cast(LocalPackageModuleResult);
+		v8::Local<v8::Function> const LocalWrapperFunction = v8::Local<v8::Function>::Cast(LocalWrapperValue);
 		v8::Local<v8::Object> const LocalModuleObject = v8::Object::New(m_pIsolate);
 		v8::Local<v8::Object> const LocalExportsObject = v8::Object::New(m_pIsolate);
-		v8::Local<v8::String> LocalExportsPropertyName {};
 		if (LocalModuleObject.IsEmpty() || LocalExportsObject.IsEmpty()) {
 			return FailPackageModule(kExportsObjectError);
 		}
 
+		v8::Local<v8::String> LocalExportsPropertyName {};
 		if (!MakeRuntimeString(m_pIsolate, "exports", LocalExportsPropertyName)) {
 			return FailPackageModule(kExportsObjectError);
 		}
@@ -1488,16 +2037,15 @@ namespace SourceJS {
 		}
 
 		v8::Local<v8::String> LocalFileNameString {};
-		v8::Local<v8::String> LocalDirectoryString {};
 		if (!MakeRuntimeString(m_pIsolate, PathModule.string(), LocalFileNameString)) {
 			return FailPackageModule(kModuleMetadataError);
 		}
 
+		v8::Local<v8::String> LocalDirectoryString {};
 		if (!MakeRuntimeString(m_pIsolate, PathModule.parent_path().string(), LocalDirectoryString)) {
 			return FailPackageModule(kModuleMetadataError);
 		}
 
-		v8::Local<v8::Value> LocalRequireFunctionValue {};
 		v8::Local<v8::String> LocalRequirePropertyName {};
 		if (!MakeRuntimeString(m_pIsolate, "require", LocalRequirePropertyName)) {
 			return FailPackageModule(kRequireFunctionError);
@@ -1508,6 +2056,7 @@ namespace SourceJS {
 			return FailPackageModule("Could not resolve the global object.");
 		}
 
+		v8::Local<v8::Value> LocalRequireFunctionValue {};
 		if (!LocalGlobalObject->Get(LocalContext, LocalRequirePropertyName).ToLocal(&LocalRequireFunctionValue) || !LocalRequireFunctionValue->IsFunction()) {
 			return FailPackageModule(kRequireFunctionError);
 		}
@@ -1523,37 +2072,78 @@ namespace SourceJS {
 			LocalGlobalObject,
 		};
 
-		auto OwnsCacheEntry = [this, pPackageModuleCache, &strModuleName, LocalExportsObject]() -> bool {
-			auto itModuleCache = pPackageModuleCache->find(strModuleName);
-			return (itModuleCache != pPackageModuleCache->end()) && (itModuleCache->second.Get(m_pIsolate) == LocalExportsObject);
-		};
-		auto RemoveEvaluationCacheEntry = [pPackageModuleCache, &strModuleName, &OwnsCacheEntry]() {
-			if (OwnsCacheEntry()) {
-				pPackageModuleCache->erase(strModuleName);
+		// A JavaScript getter or module body can unload its plugin. Use the context to recover the cache.
+		auto FindEvaluationCache = [this, LocalContext, bUsesPluginCache]() -> PackageModuleCache* {
+			if (!m_bInitialized || !m_pIsolate) {
+				return nullptr;
 			}
+
+			if (!bUsesPluginCache) {
+				return &m_mapPackageModuleCache;
+			}
+
+			auto* const pCurrentPlugin = FindPluginRuntimeRecord(LocalContext);
+
+			return pCurrentPlugin ? &pCurrentPlugin->m_mapPackageModuleCache : nullptr;
+		};
+
+		auto UpdateEvaluationCache = [this, &FindEvaluationCache, &strCacheKey, LocalExportsObject](v8::Local<v8::Value> const LocalResult) -> bool {
+			auto* const pCurrentCache = FindEvaluationCache();
+			if (!pCurrentCache) {
+				return false;
+			}
+
+			auto itModuleCache = pCurrentCache->find(strCacheKey);
+			// An invalidated entry or a replacement belongs to a different evaluation.
+			if ((itModuleCache == pCurrentCache->end()) || (itModuleCache->second.Get(m_pIsolate) != LocalExportsObject)) {
+				return true;
+			}
+
+			if (LocalResult.IsEmpty()) {
+				pCurrentCache->erase(itModuleCache);
+			} else {
+				itModuleCache->second.Reset(m_pIsolate, LocalResult);
+			}
+
+			return true;
 		};
 
 		try {
-			(*pPackageModuleCache)[strModuleName].Reset(m_pIsolate, LocalExportsObject);
-			if (!LocalWrapperFunction->Call(LocalContext, LocalGlobalObject, kCommonJSArgumentCount, arrCommonJSArguments).ToLocal(&LocalPackageModuleResult)) {
-				RemoveEvaluationCacheEntry();
+			{
+				auto* const pEvaluationCache = FindEvaluationCache();
+				if (!pEvaluationCache) {
+					return false;
+				}
+
+				if (TryLoadCachedModule(*pEvaluationCache, strCacheKey)) {
+					return true;
+				}
+
+				(*pEvaluationCache)[strCacheKey].Reset(m_pIsolate, LocalExportsObject);
+			}
+
+			if (LocalWrapperFunction->Call(LocalContext, LocalGlobalObject, kCommonJSArgumentCount, arrCommonJSArguments).IsEmpty()) {
+				UpdateEvaluationCache({});
 				return FailPackageModule("Could not execute package module.");
+			}
+
+			if (!FindEvaluationCache()) {
+				return false;
 			}
 
 			v8::Local<v8::Value> LocalExportsValue {};
 			if (!LocalModuleObject->Get(LocalContext, LocalExportsPropertyName).ToLocal(&LocalExportsValue)) {
-				RemoveEvaluationCacheEntry();
+				UpdateEvaluationCache({});
 				return FailPackageModule("Could not read CommonJS exports object.");
 			}
 
-			// Invalidation or a newer evaluation owns the replacement; never republish over it.
-			if (OwnsCacheEntry()) {
-				(*pPackageModuleCache)[strModuleName].Reset(m_pIsolate, LocalExportsValue);
+			if (!UpdateEvaluationCache(LocalExportsValue)) {
+				return false;
 			}
 
 			LocalModuleOut = HandleScope.Escape(LocalExportsValue);
 		} catch (...) {
-			RemoveEvaluationCacheEntry();
+			UpdateEvaluationCache({});
 			throw;
 		}
 
@@ -1561,17 +2151,26 @@ namespace SourceJS {
 	}
 
 	bool V8Runtime::RequirePluginLocalModule(std::string const& strParentScriptName, std::string const& strModuleName, v8::Local<v8::Value>& LocalModuleOut) {
-		constexpr std::size_t kPrefixOffset = 0;
+		constexpr char kJavaScriptExtension[] = ".js";
 
 		if (!m_bInitialized || !m_pIsolate || !m_pRuntimePaths || strParentScriptName.empty() || (strParentScriptName.find('\0') != std::string::npos)) {
 			return false;
 		}
 
-		if ((strModuleName.rfind("./", kPrefixOffset) != kPrefixOffset) || (strModuleName.find('\0') != std::string::npos) || (strModuleName.find('\\') != std::string::npos) || (strModuleName.find(':') != std::string::npos)) {
+		if (!strModuleName.starts_with("./") || (strModuleName.find('\0') != std::string::npos) || (strModuleName.find('\\') != std::string::npos) || (strModuleName.find(':') != std::string::npos)) {
 			return false;
 		}
 
 		std::filesystem::path const PathRequestedModule = strModuleName;
+		if (!PathRequestedModule.has_filename() || PathRequestedModule.has_extension()) {
+			return false;
+		}
+
+		std::filesystem::path const PathRequestedFileName = PathRequestedModule.filename();
+		if ((PathRequestedFileName == ".") || (PathRequestedFileName == "..")) {
+			return false;
+		}
+
 		for (auto const& PathPart : PathRequestedModule) {
 			if (PathPart == "..") {
 				return false;
@@ -1585,68 +2184,36 @@ namespace SourceJS {
 		}
 
 		auto* const pPluginRuntimeRecord = FindPluginRuntimeRecord(LocalContext);
-		std::string strPluginName {};
-		if (!pPluginRuntimeRecord || !GetCurrentPluginName(m_pIsolate, strPluginName)) {
+		if (!pPluginRuntimeRecord || !pPluginRuntimeRecord->m_PathDirectory.has_filename()) {
 			return false;
 		}
 
-		std::error_code ErrorCode {};
-		std::filesystem::path const PathPluginRoot = std::filesystem::weakly_canonical(m_pRuntimePaths->GetPluginRootPath() / strPluginName, ErrorCode);
-		if (ErrorCode) {
+		// Validate the canonical root against the path recorded when the plugin was loaded.
+		std::filesystem::path const& PathPluginRoot = pPluginRuntimeRecord->m_PathDirectory;
+		std::error_code RootError {};
+		std::filesystem::path const PathResolvedRoot = std::filesystem::canonical(PathPluginRoot, RootError);
+		if (RootError || (PathResolvedRoot != PathPluginRoot) || !std::filesystem::is_directory(PathResolvedRoot, RootError)) {
 			return false;
 		}
 
-		std::filesystem::path PathParentScript = strParentScriptName;
-		if (PathParentScript.is_relative()) {
-			PathParentScript = std::filesystem::absolute(PathParentScript, ErrorCode);
-			if (ErrorCode) {
-				return false;
-			}
-		}
-
-		PathParentScript = std::filesystem::weakly_canonical(PathParentScript, ErrorCode);
-		if (ErrorCode || !IsPathWithin(PathPluginRoot, PathParentScript)) {
+		std::filesystem::path const PathParentScript = LoadPath::ResolveFileWithExtension(PathPluginRoot, strParentScriptName, kJavaScriptExtension);
+		if (PathParentScript.empty()) {
 			return false;
 		}
 
 		std::filesystem::path const PathResolvedRequest = PathParentScript.parent_path() / PathRequestedModule;
-		std::vector<std::filesystem::path> vecModuleCandidates {};
-		if (PathResolvedRequest.has_extension()) {
-			if (PathResolvedRequest.extension() != ".js") {
-				return false;
-			}
-
-			vecModuleCandidates.push_back(PathResolvedRequest);
-
-		} else {
-			std::filesystem::path PathJavaScriptFile = PathResolvedRequest;
-			PathJavaScriptFile += ".js";
-			vecModuleCandidates.push_back(PathJavaScriptFile);
-			vecModuleCandidates.push_back(PathResolvedRequest / "index.js");
-		}
-
-		std::filesystem::path PathResolvedModule {};
-		for (std::size_t unModuleCandidateIndex = 0; unModuleCandidateIndex < vecModuleCandidates.size(); ++unModuleCandidateIndex) {
-			ErrorCode.clear();
-
-			std::filesystem::path const PathModuleCandidate = std::filesystem::weakly_canonical(vecModuleCandidates[unModuleCandidateIndex], ErrorCode);
-			if (!ErrorCode && IsPathWithin(PathPluginRoot, PathModuleCandidate) && std::filesystem::is_regular_file(PathModuleCandidate, ErrorCode) && !ErrorCode) {
-				PathResolvedModule = PathModuleCandidate;
-				break;
-			}
+		std::filesystem::path PathJavaScriptFile = PathResolvedRequest;
+		PathJavaScriptFile += kJavaScriptExtension;
+		std::filesystem::path PathResolvedModule = LoadPath::ResolveFileWithExtension(PathPluginRoot, PathJavaScriptFile, kJavaScriptExtension);
+		if (PathResolvedModule.empty()) {
+			PathResolvedModule = LoadPath::ResolveFileWithExtension(PathPluginRoot, PathResolvedRequest / "index.js", kJavaScriptExtension);
 		}
 
 		if (PathResolvedModule.empty()) {
 			return false;
 		}
 
-		std::filesystem::path const PathRelativeModule = std::filesystem::relative(PathResolvedModule, PathPluginRoot, ErrorCode);
-		if (ErrorCode || PathRelativeModule.empty()) {
-			return false;
-		}
-
-		std::string const strCacheKey = PathRelativeModule.generic_string();
-		auto itCachedLocalModule = pPluginRuntimeRecord->m_mapLocalModuleCache.find(strCacheKey);
+		auto itCachedLocalModule = pPluginRuntimeRecord->m_mapLocalModuleCache.find(PathResolvedModule);
 		if (itCachedLocalModule != pPluginRuntimeRecord->m_mapLocalModuleCache.end()) {
 			v8::Local<v8::Value> const LocalCachedModuleValue = itCachedLocalModule->second.Get(m_pIsolate);
 			if (!LocalCachedModuleValue.IsEmpty()) {
@@ -1663,19 +2230,24 @@ namespace SourceJS {
 			return false;
 		}
 
+		v8::Global<v8::Context> const GlobalContext(m_pIsolate, LocalContext);
 		v8::Global<v8::Value> GlobalExports {};
-		if (!ExecuteCommonJS(strSource, PathResolvedModule.string(), pPluginRuntimeRecord->m_Context, &GlobalExports)) {
+		if (!ExecuteCommonJS(strSource, PathResolvedModule.string(), GlobalContext, &GlobalExports) || GlobalExports.IsEmpty()) {
 			return false;
 		}
 
-		v8::Local<v8::Value> const LocalExportsValue = GlobalExports.Get(m_pIsolate);
-		if (LocalExportsValue.IsEmpty()) {
-			GlobalExports.Reset();
+		// Reacquire the plugin by context before publishing the result to its current cache.
+		auto* const pCurrentPlugin = FindPluginRuntimeRecord(LocalContext);
+		if (!pCurrentPlugin) {
 			return false;
 		}
 
-		pPluginRuntimeRecord->m_mapLocalModuleCache[strCacheKey] = std::move(GlobalExports);
-		LocalModuleOut = HandleScope.Escape(LocalExportsValue);
+		v8::Global<v8::Value>& GlobalCachedModule = pCurrentPlugin->m_mapLocalModuleCache[std::move(PathResolvedModule)];
+		if (GlobalCachedModule.IsEmpty()) {
+			GlobalCachedModule = std::move(GlobalExports);
+		}
+
+		LocalModuleOut = HandleScope.Escape(GlobalCachedModule.Get(m_pIsolate));
 
 		return true;
 	}
@@ -1687,8 +2259,19 @@ namespace SourceJS {
 		EmitEventResult(strEventName, strPayload, kDefaultResult, kBlockResult);
 	}
 
-	int V8Runtime::EmitEventResult(std::string const& strEventName, std::string const& strPayload, const int nDefaultResult, const int nBlockResult) {
+	void V8Runtime::EmitTick(std::string const& strEventName) {
+		constexpr int kDefaultResult = 0;
+		constexpr int kBlockResult = -1;
+
+		static std::string const s_strTickPayload = "{\"Arguments\":[]}";
+		EmitEventResult(strEventName, s_strTickPayload, kDefaultResult, kBlockResult, true);
+	}
+
+	int V8Runtime::EmitEventResult(std::string const& strEventName, std::string const& strPayload, const int nDefaultResult, const int nBlockResult, const bool bNativeTick) {
 		constexpr int kCallbackArgumentCount = 2;
+		constexpr std::size_t kEventNameArgumentIndex = 0;
+		constexpr std::size_t kPayloadArgumentIndex = 1;
+		constexpr std::size_t kInlineCallbackCount = 4;
 		constexpr double kMinimumIntegerResult = static_cast<double>(std::numeric_limits<int>::min());
 		constexpr double kMaximumIntegerResult = static_cast<double>(std::numeric_limits<int>::max());
 
@@ -1696,39 +2279,65 @@ namespace SourceJS {
 			return nDefaultResult;
 		}
 
-		auto itEventCallbacks = m_mapEventCallbacks.find(strEventName);
-		if (itEventCallbacks == m_mapEventCallbacks.end()) {
+		auto itEventCallbacks = m_umapEventCallbacks.find(strEventName);
+		if ((itEventCallbacks == m_umapEventCallbacks.end()) || itEventCallbacks->second.empty()) {
 			return nDefaultResult;
 		}
 
 		v8::Isolate::Scope IsolateScope(m_pIsolate);
 		v8::HandleScope HandleScope(m_pIsolate);
 
+		std::array<ScriptCallbackSnapshotRecord, kInlineCallbackCount> arrEventCallbacks {};
+		std::vector<ScriptCallbackSnapshotRecord> vecEventCallbacks {};
+		std::span<ScriptCallbackSnapshotRecord const> spnEventCallbacks {};
+		const std::size_t unCallbackCount = itEventCallbacks->second.size();
+		if (unCallbackCount <= arrEventCallbacks.size()) {
+			for (std::size_t unCallbackIndex = 0; unCallbackIndex < unCallbackCount; ++unCallbackIndex) {
+				arrEventCallbacks[unCallbackIndex] = SnapshotStoredFunction(m_pIsolate, itEventCallbacks->second[unCallbackIndex]);
+			}
+
+			spnEventCallbacks = std::span<ScriptCallbackSnapshotRecord const>(arrEventCallbacks).first(unCallbackCount);
+
+		} else {
+			vecEventCallbacks = SnapshotStoredFunctions(m_pIsolate, itEventCallbacks->second);
+			spnEventCallbacks = vecEventCallbacks;
+		}
+
+		// These primitive string handles belong to the isolate and can be reused in each callback context.
+		v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] {};
 		int nEventResult = nDefaultResult;
-		std::vector<ScriptCallbackSnapshotRecord> const vecEventCallbacks = SnapshotStoredFunctions(m_pIsolate, itEventCallbacks->second);
-		for (std::size_t unEventCallbackIndex = 0; unEventCallbackIndex < vecEventCallbacks.size(); ++unEventCallbackIndex) {
-			v8::Local<v8::Context> const LocalContext = vecEventCallbacks[unEventCallbackIndex].m_Context;
-			if (LocalContext.IsEmpty()) {
+
+		for (auto const& CallbackSnapshot : spnEventCallbacks) {
+			v8::Local<v8::Context> const LocalContext = CallbackSnapshot.m_Context;
+			v8::Local<v8::Function> LocalCallbackFunction = CallbackSnapshot.m_Function;
+			if (LocalContext.IsEmpty() || LocalCallbackFunction.IsEmpty()) {
 				continue;
 			}
 
 			v8::Context::Scope ContextScope(LocalContext);
-			v8::Local<v8::String> LocalEventNameString {};
-			v8::Local<v8::String> LocalPayloadString {};
-			if (!MakeRuntimeString(m_pIsolate, strEventName, LocalEventNameString) || !MakeRuntimeString(m_pIsolate, strPayload, LocalPayloadString)) {
-				continue;
+			ScriptEventBridge const* const pBridge = CallbackSnapshot.m_pEventBridge.get();
+			ScriptCallbackProfile const* pProfile = nullptr;
+			if (bNativeTick && pBridge && !pBridge->m_TickFunction.IsEmpty()) {
+				LocalCallbackFunction = pBridge->m_TickFunction.Get(m_pIsolate);
+				pProfile = &pBridge->m_Profile;
+			} else if (arrCallbackArguments[kEventNameArgumentIndex].IsEmpty()) {
+				v8::Local<v8::String> LocalEventNameString {};
+				v8::Local<v8::String> LocalPayloadString {};
+				if (!MakeRuntimeString(m_pIsolate, strEventName, LocalEventNameString) || !MakeRuntimeString(m_pIsolate, strPayload, LocalPayloadString)) {
+					continue;
+				}
+
+				arrCallbackArguments[kEventNameArgumentIndex] = LocalEventNameString;
+				arrCallbackArguments[kPayloadArgumentIndex] = LocalPayloadString;
 			}
 
-			v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] = { LocalEventNameString, LocalPayloadString };
-			v8::Local<v8::Function> const LocalCallbackFunction = vecEventCallbacks[unEventCallbackIndex].m_Function;
-			if (LocalCallbackFunction.IsEmpty()) {
-				continue;
-			}
+			const int nArgumentCount = pProfile ? 0 : kCallbackArgumentCount;
+			v8::Local<v8::Value>* const pCallbackArguments = pProfile ? nullptr : arrCallbackArguments;
 
 			v8::TryCatch EventTryCatch(m_pIsolate);
 			v8::Local<v8::Value> LocalCallbackResult {};
-			if (!LocalCallbackFunction->Call(LocalContext, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments).ToLocal(&LocalCallbackResult)) {
-				LogError("EmitEventResult failed Event=\"%s\" Stage=Call: %s", strEventName.c_str(), FormatException(EventTryCatch).c_str());
+			if (!CallProfiledFunction(*this, LocalContext, LocalCallbackFunction, LocalContext->Global(), nArgumentCount, pCallbackArguments, strEventName, pProfile).ToLocal(&LocalCallbackResult)) {
+				GetExceptionLogger(EventTryCatch)("EmitEventResult failed Event=\"%s\" Stage=Call: %s", strEventName.c_str(), FormatException(EventTryCatch).c_str());
 				continue;
 			}
 
@@ -1741,7 +2350,8 @@ namespace SourceJS {
 
 			} else if (LocalCallbackResult->IsNumber()) {
 				double dblCallbackResult = 0.0;
-				if (LocalCallbackResult->NumberValue(LocalContext).To(&dblCallbackResult) && std::isfinite(dblCallbackResult) && (dblCallbackResult >= kMinimumIntegerResult) && (dblCallbackResult <= kMaximumIntegerResult)) {
+				if (LocalCallbackResult->NumberValue(LocalContext).To(&dblCallbackResult) && std::isfinite(dblCallbackResult) &&
+					(dblCallbackResult >= kMinimumIntegerResult) && (dblCallbackResult <= kMaximumIntegerResult)) {
 					nCallbackResult = static_cast<int>(dblCallbackResult);
 				}
 			}
@@ -1762,8 +2372,8 @@ namespace SourceJS {
 			return true;
 		}
 
-		auto itEventCallbacks = m_mapEventCallbacks.find(strEventName);
-		if (itEventCallbacks == m_mapEventCallbacks.end()) {
+		auto itEventCallbacks = m_umapEventCallbacks.find(strEventName);
+		if (itEventCallbacks == m_umapEventCallbacks.end()) {
 			strMessageOut.clear();
 			return true;
 		}
@@ -1774,9 +2384,11 @@ namespace SourceJS {
 		std::string strEventMessage {};
 		bool bEventAllowed = true;
 		std::vector<ScriptCallbackSnapshotRecord> const vecEventCallbacks = SnapshotStoredFunctions(m_pIsolate, itEventCallbacks->second);
-		for (std::size_t unEventCallbackIndex = 0; unEventCallbackIndex < vecEventCallbacks.size(); ++unEventCallbackIndex) {
-			v8::Local<v8::Context> const LocalContext = vecEventCallbacks[unEventCallbackIndex].m_Context;
-			if (LocalContext.IsEmpty()) {
+
+		for (auto const& CallbackSnapshot : vecEventCallbacks) {
+			v8::Local<v8::Context> const LocalContext = CallbackSnapshot.m_Context;
+			v8::Local<v8::Function> const LocalCallbackFunction = CallbackSnapshot.m_Function;
+			if (LocalContext.IsEmpty() || LocalCallbackFunction.IsEmpty()) {
 				continue;
 			}
 
@@ -1788,15 +2400,11 @@ namespace SourceJS {
 			}
 
 			v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] = { LocalEventNameString, LocalPayloadString };
-			v8::Local<v8::Function> const LocalCallbackFunction = vecEventCallbacks[unEventCallbackIndex].m_Function;
-			if (LocalCallbackFunction.IsEmpty()) {
-				continue;
-			}
 
 			v8::TryCatch EventPermissionTryCatch(m_pIsolate);
 			v8::Local<v8::Value> LocalCallbackResult {};
-			if (!LocalCallbackFunction->Call(LocalContext, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments).ToLocal(&LocalCallbackResult)) {
-				LogError("IsEventEmissionAllowed failed Event=\"%s\" Stage=Call: %s", strEventName.c_str(), FormatException(EventPermissionTryCatch).c_str());
+			if (!CallProfiledFunction(*this, LocalContext, LocalCallbackFunction, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments, strEventName).ToLocal(&LocalCallbackResult)) {
+				GetExceptionLogger(EventPermissionTryCatch)("IsEventEmissionAllowed failed Event=\"%s\" Stage=Call: %s", strEventName.c_str(), FormatException(EventPermissionTryCatch).c_str());
 				continue;
 			}
 
@@ -1817,7 +2425,7 @@ namespace SourceJS {
 			}
 
 			if (LocalCallbackResult->IsString()) {
-				v8::String::Utf8Value const RejectionMessageUTF8Value = v8::String::Utf8Value(m_pIsolate, LocalCallbackResult);
+				v8::String::Utf8Value const RejectionMessageUTF8Value(m_pIsolate, LocalCallbackResult);
 				if (*RejectionMessageUTF8Value) {
 					strEventMessage = *RejectionMessageUTF8Value;
 				}
@@ -1832,7 +2440,7 @@ namespace SourceJS {
 				bool bIsObjectAllowed = true;
 				const bool bHasAllowedProperty = GetRuntimeObjectBoolean(m_pIsolate, LocalContext, LocalResultObject, "Allowed", bIsObjectAllowed);
 				if (EventPermissionTryCatch.HasCaught()) {
-					LogError("IsEventEmissionAllowed failed Event=\"%s\" Stage=ReadAllowed: %s", strEventName.c_str(), FormatException(EventPermissionTryCatch).c_str());
+					GetExceptionLogger(EventPermissionTryCatch)("IsEventEmissionAllowed failed Event=\"%s\" Stage=ReadAllowed: %s", strEventName.c_str(), FormatException(EventPermissionTryCatch).c_str());
 					continue;
 				}
 
@@ -1845,7 +2453,7 @@ namespace SourceJS {
 					|| (!EventPermissionTryCatch.HasCaught() && GetRuntimeObjectString(m_pIsolate, LocalContext, LocalResultObject, "Reason", strRejectionMessage))
 					|| (!EventPermissionTryCatch.HasCaught() && GetRuntimeObjectString(m_pIsolate, LocalContext, LocalResultObject, "Message", strRejectionMessage));
 				if (EventPermissionTryCatch.HasCaught()) {
-					LogError("IsEventEmissionAllowed failed Event=\"%s\" Stage=ReadMessage: %s", strEventName.c_str(), FormatException(EventPermissionTryCatch).c_str());
+					GetExceptionLogger(EventPermissionTryCatch)("IsEventEmissionAllowed failed Event=\"%s\" Stage=ReadMessage: %s", strEventName.c_str(), FormatException(EventPermissionTryCatch).c_str());
 					continue;
 				}
 
@@ -1861,21 +2469,30 @@ namespace SourceJS {
 		return bEventAllowed;
 	}
 
-	bool V8Runtime::AddEventCallback(std::string const& strEventName, v8::Local<v8::Function> const LocalCallbackFunction) {
+	bool V8Runtime::AddEventCallback(std::string const& strEventName, v8::Local<v8::Function> const LocalCallbackFunction, v8::Local<v8::Function> const LocalTickFunction) {
 		constexpr char kServerOutputEventName[] = "ServerOutput";
 
 		if (!m_bInitialized || !m_pIsolate || strEventName.empty() || LocalCallbackFunction.IsEmpty()) {
 			return false;
 		}
 
-		std::vector<ScriptCallbackRecord>& vecEventCallbacks = m_mapEventCallbacks[strEventName];
+		std::shared_ptr<ScriptEventBridge> pEventBridge {};
+		if ((strEventName == "Tick") && !LocalTickFunction.IsEmpty()) {
+			pEventBridge = std::make_shared<ScriptEventBridge>();
+			pEventBridge->m_Profile = ReadFunctionProfile(*this, LocalTickFunction);
+			pEventBridge->m_TickFunction.Reset(m_pIsolate, LocalTickFunction);
+		}
+
+		std::vector<ScriptCallbackRecord>& vecEventCallbacks = m_umapEventCallbacks[strEventName];
 		if (!AddStoredFunction(m_pIsolate, vecEventCallbacks, LocalCallbackFunction)) {
 			if (vecEventCallbacks.empty()) {
-				m_mapEventCallbacks.erase(strEventName);
+				m_umapEventCallbacks.erase(strEventName);
 			}
 
 			return false;
 		}
+
+		vecEventCallbacks.back().m_pEventBridge = std::move(pEventBridge);
 
 		if (strEventName == kServerOutputEventName) {
 			g_Application.SetServerOutputHookEnabled(true);
@@ -1891,8 +2508,8 @@ namespace SourceJS {
 			return false;
 		}
 
-		auto itEventCallbacks = m_mapEventCallbacks.find(strEventName);
-		if (itEventCallbacks == m_mapEventCallbacks.end()) {
+		auto itEventCallbacks = m_umapEventCallbacks.find(strEventName);
+		if (itEventCallbacks == m_umapEventCallbacks.end()) {
 			return false;
 		}
 
@@ -1902,7 +2519,7 @@ namespace SourceJS {
 		}
 
 		if (vecEventCallbacks.empty()) {
-			m_mapEventCallbacks.erase(itEventCallbacks);
+			m_umapEventCallbacks.erase(itEventCallbacks);
 		}
 
 		if ((strEventName == kServerOutputEventName) && !HasEventCallbacks(strEventName)) {
@@ -1912,23 +2529,23 @@ namespace SourceJS {
 		return true;
 	}
 
-	bool V8Runtime::HasEventCallbacks(std::string const& strEventName) const {
-		if (strEventName.empty()) {
+	bool V8Runtime::HasEventCallbacks(std::string_view const strvEventName) const {
+		if (strvEventName.empty()) {
 			return false;
 		}
 
-		auto itEventCallbacks = m_mapEventCallbacks.find(strEventName);
+		auto itEventCallbacks = m_umapEventCallbacks.find(strvEventName);
 
-		return (itEventCallbacks != m_mapEventCallbacks.end()) && !itEventCallbacks->second.empty();
+		return (itEventCallbacks != m_umapEventCallbacks.end()) && !itEventCallbacks->second.empty();
 	}
 
-	std::size_t V8Runtime::GetEventCallbackCount(std::string const& strEventName) const {
-		if (strEventName.empty()) {
+	std::size_t V8Runtime::GetEventCallbackCount(std::string_view const strvEventName) const {
+		if (strvEventName.empty()) {
 			return 0;
 		}
 
-		auto itEventCallbacks = m_mapEventCallbacks.find(strEventName);
-		if (itEventCallbacks == m_mapEventCallbacks.end()) {
+		auto itEventCallbacks = m_umapEventCallbacks.find(strvEventName);
+		if (itEventCallbacks == m_umapEventCallbacks.end()) {
 			return 0;
 		}
 
@@ -1955,7 +2572,7 @@ namespace SourceJS {
 			return false;
 		}
 
-		std::pair<std::map<std::string, std::vector<ScriptCallbackRecord>>::iterator, bool> const CallbackInsertResult = m_mapGameEventCallbacks.emplace(strEventName, std::move(vecNewGameEventCallbacks));
+		auto const CallbackInsertResult = m_mapGameEventCallbacks.emplace(strEventName, std::move(vecNewGameEventCallbacks));
 		if (!CallbackInsertResult.second) {
 			return false;
 		}
@@ -1990,18 +2607,19 @@ namespace SourceJS {
 		}
 
 		v8::Local<v8::Context> const LocalContext = m_pIsolate->GetCurrentContext();
-		if (!DoesStoredFunctionBelongToContext(m_pIsolate, vecEventCallbacks[0], LocalContext)) {
+		if (!DoesStoredFunctionBelongToContext(m_pIsolate, vecEventCallbacks.front(), LocalContext)) {
 			return false;
 		}
 
-		v8::Local<v8::Function> const LocalStoredFunction = vecEventCallbacks[0].m_Function.Get(m_pIsolate);
+		v8::Local<v8::Function> const LocalStoredFunction = vecEventCallbacks.front().m_Function.Get(m_pIsolate);
 		if (LocalStoredFunction.IsEmpty() || !LocalStoredFunction->StrictEquals(LocalCallbackFunction)) {
 			return false;
 		}
 
 		// Retain the original context/handles and map allocation until SDK removal succeeds.
 		std::map<std::string, std::vector<ScriptCallbackRecord>>::node_type CallbackNode = m_mapGameEventCallbacks.extract(itEventCallbacks);
-		auto RestoreCallback = [this, &CallbackNode, &strEventName]() -> void {
+
+		auto RestoreCallback = [this, &CallbackNode, &strEventName]() noexcept -> void {
 			try {
 				std::map<std::string, std::vector<ScriptCallbackRecord>>::insert_return_type const RestoreResult = m_mapGameEventCallbacks.insert(std::move(CallbackNode));
 				if (!RestoreResult.inserted) {
@@ -2039,8 +2657,8 @@ namespace SourceJS {
 
 		pGameEventManager->RemoveListener(this);
 
-		for (auto itGameEventCallbacks = m_mapGameEventCallbacks.begin(); itGameEventCallbacks != m_mapGameEventCallbacks.end(); ++itGameEventCallbacks) {
-			if (!itGameEventCallbacks->second.empty() && !pGameEventManager->AddListener(this, itGameEventCallbacks->first.c_str(), true)) {
+		for (auto const& GameEventEntry : m_mapGameEventCallbacks) {
+			if (!GameEventEntry.second.empty() && !pGameEventManager->AddListener(this, GameEventEntry.first.c_str(), true)) {
 				pGameEventManager->RemoveListener(this);
 				return false;
 			}
@@ -2078,16 +2696,16 @@ namespace SourceJS {
 		}
 
 		const std::uint64_t unEventToken = m_unNextGameEventToken;
-		std::pair<std::map<std::uint64_t, IGameEvent*>::iterator, bool> const EventInsertResult = m_mapActiveGameEvents.emplace(unEventToken, pEvent);
+		auto const EventInsertResult = m_mapActiveGameEvents.emplace(unEventToken, pEvent);
 		if (!EventInsertResult.second) {
 			LogError("FireGameEvent failed Event=\"%s\" Stage=RegisterToken", strEventName.c_str());
 			return;
 		}
 
 		try {
-			for (std::size_t unCallbackIndex = 0; unCallbackIndex < vecGameEventCallbacks.size(); ++unCallbackIndex) {
-				v8::Local<v8::Context> const LocalContext = vecGameEventCallbacks[unCallbackIndex].m_Context;
-				v8::Local<v8::Function> const LocalCallbackFunction = vecGameEventCallbacks[unCallbackIndex].m_Function;
+			for (auto const& CallbackSnapshot : vecGameEventCallbacks) {
+				v8::Local<v8::Context> const LocalContext = CallbackSnapshot.m_Context;
+				v8::Local<v8::Function> const LocalCallbackFunction = CallbackSnapshot.m_Function;
 				if (LocalContext.IsEmpty() || LocalCallbackFunction.IsEmpty()) {
 					continue;
 				}
@@ -2100,8 +2718,8 @@ namespace SourceJS {
 
 				v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] = { LocalEventView };
 				v8::TryCatch GameEventTryCatch(m_pIsolate);
-				if (LocalCallbackFunction->Call(LocalContext, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments).IsEmpty()) {
-					LogError("FireGameEvent failed Event=\"%s\" Stage=Call: %s", strEventName.c_str(), FormatException(GameEventTryCatch).c_str());
+				if (CallProfiledFunction(*this, LocalContext, LocalCallbackFunction, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments, strEventName).IsEmpty()) {
+					GetExceptionLogger(GameEventTryCatch)("FireGameEvent failed Event=\"%s\" Stage=Call: %s", strEventName.c_str(), FormatException(GameEventTryCatch).c_str());
 				}
 			}
 		} catch (...) {
@@ -2121,25 +2739,23 @@ namespace SourceJS {
 #endif
 
 	v8::Local<v8::Object> V8Runtime::MakeGameEventView(v8::Local<v8::Context> const LocalContext, IGameEvent* const pEvent, const std::uint64_t unEventToken) {
-		constexpr int kCallbackDataLength = 2;
-		constexpr std::uint32_t kRuntimeIndex = 0;
-		constexpr std::uint32_t kEventTokenIndex = 1;
+		constexpr std::size_t kCallbackDataLength = 2;
+
+		static_assert(std::numeric_limits<std::uintptr_t>::digits <= std::numeric_limits<std::uint64_t>::digits);
 
 		if (!m_pIsolate || LocalContext.IsEmpty() || !pEvent) {
 			return {};
 		}
 
 		v8::Local<v8::Object> const LocalEvent = v8::Object::New(m_pIsolate);
-		v8::Local<v8::Array> const LocalCallbackData = v8::Array::New(m_pIsolate, kCallbackDataLength);
-		if (LocalEvent.IsEmpty() || LocalCallbackData.IsEmpty()) {
+		if (LocalEvent.IsEmpty()) {
 			return {};
 		}
 
-		if (!LocalCallbackData->CreateDataProperty(LocalContext, kRuntimeIndex, v8::External::New(m_pIsolate, this)).FromMaybe(false)) {
-			return {};
-		}
-
-		if (!LocalCallbackData->CreateDataProperty(LocalContext, kEventTokenIndex, v8::BigInt::NewFromUnsigned(m_pIsolate, unEventToken)).FromMaybe(false)) {
+		// The native event methods read the runtime and dispatch token in this order.
+		v8::Local<v8::Value> arrCallbackData[kCallbackDataLength] = { v8::External::New(m_pIsolate, this), v8::BigInt::NewFromUnsigned(m_pIsolate, unEventToken) };
+		v8::Local<v8::Array> const LocalCallbackData = v8::Array::New(m_pIsolate, arrCallbackData, kCallbackDataLength);
+		if (LocalCallbackData.IsEmpty()) {
 			return {};
 		}
 
@@ -2156,22 +2772,15 @@ namespace SourceJS {
 			return {};
 		}
 
-		v8::Local<v8::String> LocalAddressKey {};
-		if (!MakeRuntimeString(m_pIsolate, "Address", LocalAddressKey)) {
+		const std::uint64_t unEventAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pEvent));
+		v8::Local<v8::String> const LocalAddressKey = v8::String::NewFromUtf8Literal(m_pIsolate, "Address", v8::NewStringType::kInternalized);
+		if (!LocalEvent->CreateDataProperty(LocalContext, LocalAddressKey, v8::BigInt::NewFromUnsigned(m_pIsolate, unEventAddress)).FromMaybe(false)) {
 			return {};
 		}
 
-		if (!LocalEvent->CreateDataProperty(LocalContext, LocalAddressKey, v8::BigInt::NewFromUnsigned(m_pIsolate, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pEvent)))).FromMaybe(false)) {
-			return {};
-		}
-
-		auto SetMethod = [this, LocalContext, LocalCallbackData, LocalEvent](char const* const pszName, v8::FunctionCallback const Callback) -> bool {
-			v8::Local<v8::String> LocalMethodName {};
+		auto SetMethod = [this, LocalContext, LocalCallbackData, LocalEvent]<int nNameLength>(char const (&szName)[nNameLength], v8::FunctionCallback const Callback) -> bool {
+			v8::Local<v8::String> const LocalMethodName = v8::String::NewFromUtf8Literal(m_pIsolate, szName, v8::NewStringType::kInternalized);
 			v8::Local<v8::Function> LocalMethodFunction {};
-			if (!MakeRuntimeString(m_pIsolate, pszName, LocalMethodName)) {
-				return false;
-			}
-
 			if (!v8::Function::New(LocalContext, Callback, LocalCallbackData).ToLocal(&LocalMethodFunction)) {
 				return false;
 			}
@@ -2335,7 +2944,9 @@ namespace SourceJS {
 		}
 
 		std::string strKey {};
-		if ((CallbackInformation.Length() > kKeyArgumentIndex) && !CallbackInformation[kKeyArgumentIndex]->IsUndefined() && !RequireGameEventKeyArgument(CallbackInformation, kKeyArgumentIndex, kOperation, strKey)) {
+		if ((CallbackInformation.Length() > kKeyArgumentIndex) &&
+			!CallbackInformation[kKeyArgumentIndex]->IsUndefined() &&
+			!RequireGameEventKeyArgument(CallbackInformation, kKeyArgumentIndex, kOperation, strKey)) {
 			return;
 		}
 
@@ -2362,12 +2973,14 @@ namespace SourceJS {
 			return;
 		}
 
-		if ((CallbackInformation.Length() > kDefaultValueArgumentIndex) && !CallbackInformation[kDefaultValueArgumentIndex]->IsBoolean()) {
+		const bool bHasDefaultValue = CallbackInformation.Length() > kDefaultValueArgumentIndex;
+		if (bHasDefaultValue && !CallbackInformation[kDefaultValueArgumentIndex]->IsBoolean()) {
 			ThrowRuntimeError(CallbackInformation.GetIsolate(), std::string(kOperation) + " expects a boolean default value.");
 			return;
 		}
 
-		const bool bDefaultValue = (CallbackInformation.Length() > kDefaultValueArgumentIndex) ? CallbackInformation[kDefaultValueArgumentIndex].As<v8::Boolean>()->Value() : false;
+		const bool bDefaultValue = bHasDefaultValue ? CallbackInformation[kDefaultValueArgumentIndex].As<v8::Boolean>()->Value() : false;
+
 		auto* const pEvent = pRuntime->RequireActiveGameEventFromArguments(CallbackInformation, kOperation);
 		if (!pEvent) {
 			return;
@@ -2391,12 +3004,14 @@ namespace SourceJS {
 			return;
 		}
 
-		if ((CallbackInformation.Length() > kDefaultValueArgumentIndex) && !CallbackInformation[kDefaultValueArgumentIndex]->IsInt32()) {
+		const bool bHasDefaultValue = CallbackInformation.Length() > kDefaultValueArgumentIndex;
+		if (bHasDefaultValue && !CallbackInformation[kDefaultValueArgumentIndex]->IsInt32()) {
 			ThrowRuntimeError(CallbackInformation.GetIsolate(), std::string(kOperation) + " expects an int32 default value.");
 			return;
 		}
 
-		const int nDefaultValue = (CallbackInformation.Length() > kDefaultValueArgumentIndex) ? CallbackInformation[kDefaultValueArgumentIndex].As<v8::Int32>()->Value() : 0;
+		const int nDefaultValue = bHasDefaultValue ? CallbackInformation[kDefaultValueArgumentIndex].As<v8::Int32>()->Value() : 0;
+
 		auto* const pEvent = pRuntime->RequireActiveGameEventFromArguments(CallbackInformation, kOperation);
 		if (!pEvent) {
 			return;
@@ -2422,7 +3037,8 @@ namespace SourceJS {
 		}
 
 		std::uint64_t unDefaultValue = 0;
-		if ((CallbackInformation.Length() > kDefaultValueArgumentIndex) && !RequireGameEventUInt64Argument(CallbackInformation, kDefaultValueArgumentIndex, kOperation, unDefaultValue)) {
+		if ((CallbackInformation.Length() > kDefaultValueArgumentIndex) &&
+			!RequireGameEventUInt64Argument(CallbackInformation, kDefaultValueArgumentIndex, kOperation, unDefaultValue)) {
 			return;
 		}
 
@@ -2454,18 +3070,15 @@ namespace SourceJS {
 
 		double dblDefaultValue = 0.0;
 		if (CallbackInformation.Length() > kDefaultValueArgumentIndex) {
-			if (!CallbackInformation[kDefaultValueArgumentIndex]->IsNumber()) {
+			v8::Local<v8::Value> const LocalDefaultValue = CallbackInformation[kDefaultValueArgumentIndex];
+			if (!LocalDefaultValue->IsNumber()) {
 				ThrowRuntimeError(CallbackInformation.GetIsolate(), std::string(kOperation) + " expects a finite float default value.");
 				return;
 			}
 
 			v8::Local<v8::Context> const LocalContext = CallbackInformation.GetIsolate()->GetCurrentContext();
-			if (LocalContext.IsEmpty() || !CallbackInformation[kDefaultValueArgumentIndex]->NumberValue(LocalContext).To(&dblDefaultValue)) {
-				ThrowRuntimeError(CallbackInformation.GetIsolate(), std::string(kOperation) + " expects a finite float default value.");
-				return;
-			}
-
-			if (!std::isfinite(dblDefaultValue) || (dblDefaultValue < kMinimumFloatValue) || (dblDefaultValue > kMaximumFloatValue)) {
+			if (LocalContext.IsEmpty() || !LocalDefaultValue->NumberValue(LocalContext).To(&dblDefaultValue) ||
+				!std::isfinite(dblDefaultValue) || (dblDefaultValue < kMinimumFloatValue) || (dblDefaultValue > kMaximumFloatValue)) {
 				ThrowRuntimeError(CallbackInformation.GetIsolate(), std::string(kOperation) + " expects a finite float default value.");
 				return;
 			}
@@ -2495,7 +3108,8 @@ namespace SourceJS {
 		}
 
 		std::string strDefaultValue {};
-		if ((CallbackInformation.Length() > kDefaultValueArgumentIndex) && !RequireGameEventStringArgument(CallbackInformation, kDefaultValueArgumentIndex, kOperation, strDefaultValue)) {
+		if ((CallbackInformation.Length() > kDefaultValueArgumentIndex) &&
+			!RequireGameEventStringArgument(CallbackInformation, kDefaultValueArgumentIndex, kOperation, strDefaultValue)) {
 			return;
 		}
 
@@ -2541,6 +3155,7 @@ namespace SourceJS {
 
 		const bool bEventValue = CallbackInformation[kValueArgumentIndex].As<v8::Boolean>()->Value();
 		pEvent->SetBool(strKey.c_str(), bEventValue);
+
 		CallbackInformation.GetReturnValue().Set(true);
 	} catch (...) {
 		constexpr char kCallbackExceptionError[] = "SetGameEventBooleanCallback failed with a C++ exception.";
@@ -2572,6 +3187,7 @@ namespace SourceJS {
 
 		const int nEventValue = CallbackInformation[kValueArgumentIndex].As<v8::Int32>()->Value();
 		pEvent->SetInt(strKey.c_str(), nEventValue);
+
 		CallbackInformation.GetReturnValue().Set(true);
 	} catch (...) {
 		constexpr char kCallbackExceptionError[] = "SetGameEventIntegerCallback failed with a C++ exception.";
@@ -2587,11 +3203,11 @@ namespace SourceJS {
 
 		auto* const pRuntime = RequireGameEventRuntimeFromArguments(CallbackInformation, kOperation);
 		std::string strKey {};
-		std::uint64_t unEventValue = 0;
 		if (!pRuntime || !RequireGameEventKeyArgument(CallbackInformation, kKeyArgumentIndex, kOperation, strKey)) {
 			return;
 		}
 
+		std::uint64_t unEventValue = 0;
 		if (!RequireGameEventUInt64Argument(CallbackInformation, kValueArgumentIndex, kOperation, unEventValue)) {
 			return;
 		}
@@ -2602,6 +3218,7 @@ namespace SourceJS {
 		}
 
 		pEvent->SetUint64(strKey.c_str(), unEventValue);
+
 		CallbackInformation.GetReturnValue().Set(true);
 	} catch (...) {
 		constexpr char kCallbackExceptionError[] = "SetGameEventUInt64Callback failed with a C++ exception.";
@@ -2630,12 +3247,8 @@ namespace SourceJS {
 
 		v8::Local<v8::Context> const LocalContext = CallbackInformation.GetIsolate()->GetCurrentContext();
 		double dblEventValue = 0.0;
-		if (LocalContext.IsEmpty() || !CallbackInformation[kValueArgumentIndex]->NumberValue(LocalContext).To(&dblEventValue)) {
-			ThrowRuntimeError(CallbackInformation.GetIsolate(), std::string(kOperation) + " expects a finite float value.");
-			return;
-		}
-
-		if (!std::isfinite(dblEventValue) || (dblEventValue < kMinimumFloatValue) || (dblEventValue > kMaximumFloatValue)) {
+		if (LocalContext.IsEmpty() || !CallbackInformation[kValueArgumentIndex]->NumberValue(LocalContext).To(&dblEventValue) ||
+			!std::isfinite(dblEventValue) || (dblEventValue < kMinimumFloatValue) || (dblEventValue > kMaximumFloatValue)) {
 			ThrowRuntimeError(CallbackInformation.GetIsolate(), std::string(kOperation) + " expects a finite float value.");
 			return;
 		}
@@ -2646,6 +3259,7 @@ namespace SourceJS {
 		}
 
 		pEvent->SetFloat(strKey.c_str(), static_cast<float>(dblEventValue));
+
 		CallbackInformation.GetReturnValue().Set(true);
 	} catch (...) {
 		constexpr char kCallbackExceptionError[] = "SetGameEventFloatCallback failed with a C++ exception.";
@@ -2660,11 +3274,11 @@ namespace SourceJS {
 
 		auto* const pRuntime = RequireGameEventRuntimeFromArguments(CallbackInformation, kOperation);
 		std::string strKey {};
-		std::string strEventValue {};
 		if (!pRuntime || !RequireGameEventKeyArgument(CallbackInformation, kKeyArgumentIndex, kOperation, strKey)) {
 			return;
 		}
 
+		std::string strEventValue {};
 		if (!RequireGameEventStringArgument(CallbackInformation, kValueArgumentIndex, kOperation, strEventValue)) {
 			return;
 		}
@@ -2675,6 +3289,7 @@ namespace SourceJS {
 		}
 
 		pEvent->SetString(strKey.c_str(), strEventValue.c_str());
+
 		CallbackInformation.GetReturnValue().Set(true);
 	} catch (...) {
 		constexpr char kCallbackExceptionError[] = "SetGameEventStringCallback failed with a C++ exception.";
@@ -2690,6 +3305,7 @@ namespace SourceJS {
 		EngineInterfaces& EngineInterfaceSet = g_Application.GetEngineInterfaces();
 		auto itRegisteredCommand = m_mapRegisteredCommands.find(strCommandName);
 		bool bCreatedCommand = false;
+
 		auto RemoveCreatedCommand = [this, &EngineInterfaceSet, &itRegisteredCommand, &bCreatedCommand]() {
 			if (!bCreatedCommand) {
 				return;
@@ -2711,7 +3327,7 @@ namespace SourceJS {
 				ScriptCommandRecord NewCommandRecord {};
 				NewCommandRecord.m_strName = strCommandName;
 
-				std::pair<std::map<std::string, ScriptCommandRecord>::iterator, bool> const CommandInsertResult = m_mapRegisteredCommands.insert(std::make_pair(strCommandName, std::move(NewCommandRecord)));
+				auto const CommandInsertResult = m_mapRegisteredCommands.insert(std::make_pair(strCommandName, std::move(NewCommandRecord)));
 				if (!CommandInsertResult.second) {
 					return false;
 				}
@@ -2770,7 +3386,6 @@ namespace SourceJS {
 			if (!RemoveStoredFunction(m_pIsolate, itCommandCallbacks->second, LocalCallbackFunction)) {
 				return false;
 			}
-
 		} else {
 			ResetStoredFunctions(itCommandCallbacks->second);
 		}
@@ -2813,10 +3428,9 @@ namespace SourceJS {
 		v8::HandleScope HandleScope(m_pIsolate);
 		std::string const strRawArguments = JoinArguments(vecArguments, kFirstArgumentIndex);
 		std::vector<ScriptCallbackSnapshotRecord> const vecCommandCallbacks = SnapshotStoredFunctions(m_pIsolate, itCommandCallbacks->second);
-		for (std::size_t unCommandCallbackIndex = 0; unCommandCallbackIndex < vecCommandCallbacks.size(); ++unCommandCallbackIndex) {
-			ScriptCallbackSnapshotRecord const& CallbackRecord = vecCommandCallbacks[unCommandCallbackIndex];
+		for (auto const& CallbackRecord : vecCommandCallbacks) {
 			bool bBlocksCommand = false;
-			CallCommandCallback(m_pIsolate, CallbackRecord.m_Context, CallbackRecord.m_Function, kCommandKind, strCommandName, strRawArguments, kServerClientIndex, vecArguments, nullptr, nullptr, bBlocksCommand);
+			CallCommandCallback(*this, m_pIsolate, CallbackRecord.m_Context, CallbackRecord.m_Function, kCommandKind, strCommandName, strRawArguments, kServerClientIndex, vecArguments, nullptr, nullptr, bBlocksCommand);
 		}
 	}
 
@@ -2864,7 +3478,6 @@ namespace SourceJS {
 			if (!RemoveStoredFunction(m_pIsolate, itClientCommandCallbacks->second, LocalCallbackFunction)) {
 				return false;
 			}
-
 		} else {
 			ResetStoredFunctions(itClientCommandCallbacks->second);
 		}
@@ -2881,11 +3494,11 @@ namespace SourceJS {
 		}
 
 		ScriptCommandRecord& RegisteredCommandRecord = itRegisteredCommand->second;
-		EngineInterfaces& EngineInterfaceSet = g_Application.GetEngineInterfaces();
 		if (!RegisteredCommandRecord.m_pCommand) {
 			return false;
 		}
 
+		EngineInterfaces& EngineInterfaceSet = g_Application.GetEngineInterfaces();
 		std::unique_ptr<ConCommand> pPreviousCommand = std::move(RegisteredCommandRecord.m_pCommand);
 		EngineInterfaceSet.UnregisterConCommand(pPreviousCommand.get());
 
@@ -2933,7 +3546,8 @@ namespace SourceJS {
 	bool V8Runtime::OwnsRegisteredCommand(std::string const& strCommandName) const {
 		auto const itCommand = m_mapRegisteredCommands.find(strCommandName);
 
-		return (itCommand != m_mapRegisteredCommands.end()) && itCommand->second.m_pCommand && (g_Application.GetEngineInterfaces().FindCommandBase(strCommandName) == itCommand->second.m_pCommand.get());
+		return (itCommand != m_mapRegisteredCommands.end()) && itCommand->second.m_pCommand &&
+			(g_Application.GetEngineInterfaces().FindCommandBase(strCommandName) == itCommand->second.m_pCommand.get());
 	}
 
 	bool V8Runtime::AddClientCommandFilter(v8::Local<v8::Function> const LocalFilterFunction) {
@@ -2954,7 +3568,6 @@ namespace SourceJS {
 
 	bool V8Runtime::DispatchClientCommand(const int nClientIndex, std::vector<std::string> const& vecArguments) {
 		constexpr std::size_t kCommandNameArgumentIndex = 0;
-		constexpr char kCommandKind[] = "client";
 
 		if (!m_bInitialized || !m_pIsolate || vecArguments.empty()) {
 			return false;
@@ -2969,17 +3582,24 @@ namespace SourceJS {
 		v8::HandleScope HandleScope(m_pIsolate);
 		ClientConsoleLogScope ClientLogScope(nClientIndex);
 		std::string const strRawArguments = JoinArguments(vecArguments, kCommandNameArgumentIndex);
-		std::vector<ScriptCallbackSnapshotRecord> const vecClientCommandFilters = SnapshotStoredFunctions(m_pIsolate, m_vecClientCommandFilters);
-		for (std::size_t unClientCommandFilterIndex = 0; unClientCommandFilterIndex < vecClientCommandFilters.size(); ++unClientCommandFilterIndex) {
-			ScriptCallbackSnapshotRecord const& CallbackRecord = vecClientCommandFilters[unClientCommandFilterIndex];
-			bool bBlocksCommand = false;
-			if (!CallCommandCallback(m_pIsolate, CallbackRecord.m_Context, CallbackRecord.m_Function, kCommandKind, strCommandName, strRawArguments, nClientIndex, vecArguments, nullptr, nullptr, bBlocksCommand)) {
-				continue;
+
+		auto DispatchCallbacksUntilBlocked = [this, &strCommandName, &strRawArguments, nClientIndex, &vecArguments](std::vector<ScriptCallbackSnapshotRecord> const& vecCallbacks) -> bool {
+			constexpr char kCommandKind[] = "client";
+
+			for (auto const& CallbackRecord : vecCallbacks) {
+				bool bBlocksCommand = false;
+				if (CallCommandCallback(*this, m_pIsolate, CallbackRecord.m_Context, CallbackRecord.m_Function, kCommandKind, strCommandName, strRawArguments, nClientIndex, vecArguments, nullptr, nullptr, bBlocksCommand) &&
+					bBlocksCommand) {
+					return true;
+				}
 			}
 
-			if (bBlocksCommand) {
-				return true;
-			}
+			return false;
+		};
+
+		std::vector<ScriptCallbackSnapshotRecord> const vecClientCommandFilters = SnapshotStoredFunctions(m_pIsolate, m_vecClientCommandFilters);
+		if (DispatchCallbacksUntilBlocked(vecClientCommandFilters)) {
+			return true;
 		}
 
 		auto itClientCommandCallbacks = m_mapClientCommandCallbacks.find(strCommandName);
@@ -2988,19 +3608,8 @@ namespace SourceJS {
 		}
 
 		std::vector<ScriptCallbackSnapshotRecord> const vecClientCommandCallbacks = SnapshotStoredFunctions(m_pIsolate, itClientCommandCallbacks->second);
-		for (std::size_t unClientCommandCallbackIndex = 0; unClientCommandCallbackIndex < vecClientCommandCallbacks.size(); ++unClientCommandCallbackIndex) {
-			ScriptCallbackSnapshotRecord const& CallbackRecord = vecClientCommandCallbacks[unClientCommandCallbackIndex];
-			bool bBlocksCommand = false;
-			if (!CallCommandCallback(m_pIsolate, CallbackRecord.m_Context, CallbackRecord.m_Function, kCommandKind, strCommandName, strRawArguments, nClientIndex, vecArguments, nullptr, nullptr, bBlocksCommand)) {
-				continue;
-			}
 
-			if (bBlocksCommand) {
-				return true;
-			}
-		}
-
-		return false;
+		return DispatchCallbacksUntilBlocked(vecClientCommandCallbacks);
 	}
 
 	bool V8Runtime::RegisterSayCommand(std::string const& strCommandName, v8::Local<v8::Function> const LocalCallbackFunction) {
@@ -3042,7 +3651,6 @@ namespace SourceJS {
 			if (!RemoveStoredFunction(m_pIsolate, itSayCommandCallbacks->second, LocalCallbackFunction)) {
 				return false;
 			}
-
 		} else {
 			ResetStoredFunctions(itSayCommandCallbacks->second);
 		}
@@ -3074,13 +3682,21 @@ namespace SourceJS {
 
 	bool V8Runtime::DispatchSayCommand(const int nClientIndex, std::string const& strMessageText, const bool bTeamOnly) {
 		constexpr std::size_t kCommandNameArgumentIndex = 0;
-		constexpr char kCommandKind[] = "say";
+		constexpr char kChatWhitespace[] = " \t\r\n";
+		constexpr char kMessageQuote = '"';
 
 		if (!m_bInitialized || !m_pIsolate || strMessageText.empty()) {
 			return false;
 		}
 
-		std::vector<std::string> const vecArguments = SplitCommandText(strMessageText);
+		const std::size_t unFirstCharacter = strMessageText.find_first_not_of(kChatWhitespace);
+		const std::size_t unLastCharacter = strMessageText.find_last_not_of(kChatWhitespace);
+		// Like the engine tokenizer, use the first closing quote to identify a single quoted message.
+		const bool bWholeMessageQuoted = (unFirstCharacter != std::string::npos) && (unLastCharacter > unFirstCharacter) &&
+			(strMessageText[unFirstCharacter] == kMessageQuote) && (strMessageText.find(kMessageQuote, unFirstCharacter + 1) == unLastCharacter);
+		std::vector<std::string> const vecArguments = bWholeMessageQuoted
+			? SplitCommandText(strMessageText.substr(unFirstCharacter + 1, unLastCharacter - unFirstCharacter - 1))
+			: SplitCommandText(strMessageText);
 		std::string const strCommandName = vecArguments.empty() ? "" : vecArguments[kCommandNameArgumentIndex];
 		if (strCommandName.empty() && m_vecEarlySayCommandFilters.empty() && m_vecSayCommandFilters.empty()) {
 			return false;
@@ -3090,16 +3706,24 @@ namespace SourceJS {
 		v8::HandleScope HandleScope(m_pIsolate);
 		ClientConsoleLogScope ClientLogScope(nClientIndex);
 
-		std::vector<ScriptCallbackSnapshotRecord> const vecEarlySayCommandFilters = SnapshotStoredFunctions(m_pIsolate, m_vecEarlySayCommandFilters);
-		std::vector<ScriptCallbackSnapshotRecord> const vecSayCommandFilters = SnapshotStoredFunctions(m_pIsolate, m_vecSayCommandFilters);
+		auto DispatchCallbacksUntilBlocked = [this, &strCommandName, &strMessageText, nClientIndex, &vecArguments, &bTeamOnly](std::vector<ScriptCallbackSnapshotRecord> const& vecCallbacks) -> bool {
+			constexpr char kCommandKind[] = "say";
 
-		for (auto const* const pFilters : { &vecEarlySayCommandFilters, &vecSayCommandFilters }) {
-			for (auto const& CallbackRecord : *pFilters) {
+			for (auto const& CallbackRecord : vecCallbacks) {
 				bool bBlocksCommand = false;
-				if (CallCommandCallback(m_pIsolate, CallbackRecord.m_Context, CallbackRecord.m_Function, kCommandKind, strCommandName, strMessageText, nClientIndex, vecArguments, &strMessageText, &bTeamOnly, bBlocksCommand) && bBlocksCommand) {
+				if (CallCommandCallback(*this, m_pIsolate, CallbackRecord.m_Context, CallbackRecord.m_Function, kCommandKind, strCommandName, strMessageText, nClientIndex, vecArguments, &strMessageText, &bTeamOnly, bBlocksCommand) &&
+					bBlocksCommand) {
 					return true;
 				}
 			}
+
+			return false;
+		};
+
+		std::vector<ScriptCallbackSnapshotRecord> const vecEarlySayCommandFilters = SnapshotStoredFunctions(m_pIsolate, m_vecEarlySayCommandFilters);
+		std::vector<ScriptCallbackSnapshotRecord> const vecSayCommandFilters = SnapshotStoredFunctions(m_pIsolate, m_vecSayCommandFilters);
+		if (DispatchCallbacksUntilBlocked(vecEarlySayCommandFilters) || DispatchCallbacksUntilBlocked(vecSayCommandFilters)) {
+			return true;
 		}
 
 		auto itSayCommandCallbacks = m_mapSayCommandCallbacks.find(strCommandName);
@@ -3108,19 +3732,8 @@ namespace SourceJS {
 		}
 
 		std::vector<ScriptCallbackSnapshotRecord> const vecSayCommandCallbacks = SnapshotStoredFunctions(m_pIsolate, itSayCommandCallbacks->second);
-		for (std::size_t unSayCommandCallbackIndex = 0; unSayCommandCallbackIndex < vecSayCommandCallbacks.size(); ++unSayCommandCallbackIndex) {
-			ScriptCallbackSnapshotRecord const& CallbackRecord = vecSayCommandCallbacks[unSayCommandCallbackIndex];
-			bool bBlocksCommand = false;
-			if (!CallCommandCallback(m_pIsolate, CallbackRecord.m_Context, CallbackRecord.m_Function, kCommandKind, strCommandName, strMessageText, nClientIndex, vecArguments, &strMessageText, &bTeamOnly, bBlocksCommand)) {
-				continue;
-			}
 
-			if (bBlocksCommand) {
-				return true;
-			}
-		}
-
-		return false;
+		return DispatchCallbacksUntilBlocked(vecSayCommandCallbacks);
 	}
 
 	v8::Local<v8::Object> V8Runtime::GetSourceJSObject(v8::Isolate* const pIsolate) const {
@@ -3173,9 +3786,9 @@ namespace SourceJS {
 			return false;
 		}
 
-		for (auto itPluginRuntime = m_mapPluginRuntimes.begin(); itPluginRuntime != m_mapPluginRuntimes.end(); ++itPluginRuntime) {
-			if (!itPluginRuntime->second.m_Context.IsEmpty() && (itPluginRuntime->second.m_Context.Get(pIsolate) == LocalContext)) {
-				strPluginNameOut = itPluginRuntime->first;
+		for (auto const& PluginRuntimeEntry : m_mapPluginRuntimes) {
+			if (!PluginRuntimeEntry.second.m_Context.IsEmpty() && (PluginRuntimeEntry.second.m_Context.Get(pIsolate) == LocalContext)) {
+				strPluginNameOut = PluginRuntimeEntry.first;
 				return true;
 			}
 		}
@@ -3189,12 +3802,31 @@ namespace SourceJS {
 		return true;
 	}
 
+	std::filesystem::path V8Runtime::GetCurrentPluginDirectory(v8::Isolate* const pIsolate) const {
+		if (!pIsolate || (pIsolate != m_pIsolate)) {
+			return {};
+		}
+
+		v8::Local<v8::Context> const LocalContext = pIsolate->GetCurrentContext();
+		if (LocalContext.IsEmpty()) {
+			return {};
+		}
+
+		auto const* const pPluginRuntimeRecord = FindPluginRuntimeRecord(LocalContext);
+		if (!pPluginRuntimeRecord) {
+			return {};
+		}
+
+		return pPluginRuntimeRecord->m_PathDirectory;
+	}
+
 	bool V8Runtime::IsInitialized() const noexcept {
 		return m_bInitialized;
 	}
 
-	bool V8Runtime::QueueAsyncRequest(v8::Local<v8::Function> const LocalCallbackFunction, std::function<AsyncRequestResult()> const& Task, std::function<v8::MaybeLocal<v8::Value>(v8::Isolate*, v8::Local<v8::Context>, std::any const&)> const& ConvertResult) {
-		if (!m_bInitialized || !m_pIsolate || LocalCallbackFunction.IsEmpty() || !Task || !ConvertResult || (m_unNextAsyncRequestID == std::numeric_limits<std::uint64_t>::max())) {
+	bool V8Runtime::QueueAsyncRequest(v8::Local<v8::Function> const LocalCallbackFunction, std::function<AsyncRequestResult()> Task, std::function<v8::MaybeLocal<v8::Value>(v8::Isolate*, v8::Local<v8::Context>, std::any const&)> const& ConvertResult) {
+		if (!m_bInitialized || !m_pIsolate || LocalCallbackFunction.IsEmpty() || !Task || !ConvertResult ||
+			(m_unNextAsyncRequestID == std::numeric_limits<std::uint64_t>::max())) {
 			return false;
 		}
 
@@ -3209,18 +3841,18 @@ namespace SourceJS {
 		}
 
 		const std::uint64_t unRequestID = ++m_unNextAsyncRequestID;
-		AsyncRequestCallbackRecord CallbackRecord {};
 		try {
+			AsyncRequestCallbackRecord CallbackRecord {};
 			CallbackRecord.m_Context.Reset(m_pIsolate, LocalContext);
 			CallbackRecord.m_Function.Reset(m_pIsolate, LocalCallbackFunction);
 			CallbackRecord.m_ConvertResult = ConvertResult;
 
-			std::pair<std::map<std::uint64_t, AsyncRequestCallbackRecord>::iterator, bool> const AsyncCallbackInsertResult = m_mapAsyncRequestCallbacks.emplace(unRequestID, std::move(CallbackRecord));
+			auto const AsyncCallbackInsertResult = m_mapAsyncRequestCallbacks.emplace(unRequestID, std::move(CallbackRecord));
 			if (!AsyncCallbackInsertResult.second) {
 				return false;
 			}
 
-			if (!QueueAsyncRequestRecord(unRequestID, Task)) {
+			if (!QueueAsyncRequestRecord(unRequestID, std::move(Task))) {
 				AsyncCallbackInsertResult.first->second.m_Function.Reset();
 				AsyncCallbackInsertResult.first->second.m_Context.Reset();
 				m_mapAsyncRequestCallbacks.erase(AsyncCallbackInsertResult.first);
@@ -3241,11 +3873,17 @@ namespace SourceJS {
 	}
 
 	bool V8Runtime::QueueAsyncTask(std::function<AsyncRequestResult()> const& Task) {
+		constexpr std::uint64_t kNoCallbackRequestID = 0;
+
 		if (!m_bInitialized || !Task) {
 			return false;
 		}
 
-		return QueueAsyncRequestRecord(0, Task);
+		try {
+			return QueueAsyncRequestRecord(kNoCallbackRequestID, Task);
+		} catch (...) {
+			return false;
+		}
 	}
 
 	bool V8Runtime::RunRequestOnDedicatedThread(std::function<AsyncRequestResult()> const& Task, AsyncRequestResult& ResultOut) {
@@ -3254,7 +3892,7 @@ namespace SourceJS {
 		}
 
 		{
-			std::lock_guard<std::mutex> Lock(m_AsyncRequestMutex);
+			std::lock_guard<std::mutex> AsyncRequestLock(m_AsyncRequestMutex);
 			if (!m_bAcceptAsyncRequests) {
 				return false;
 			}
@@ -3271,6 +3909,7 @@ namespace SourceJS {
 			});
 
 			RequestThread.join();
+
 			if (RequestResult.m_Exception) {
 				try {
 					std::rethrow_exception(RequestResult.m_Exception);
@@ -3303,13 +3942,14 @@ namespace SourceJS {
 			return;
 		}
 
-		m_pRequestRecord->m_bResultConsumed.store(true);
-		m_pRequestRecord->m_bResultConsumed.notify_one();
-		m_pRequestRecord->m_Thread.join();
+		m_pRequestRecord->m_ResultConsumed.Set();
+		// The blocking caller owns the record on its stack; it cannot return before the worker exits.
+		m_pRequestRecord->m_Thread.Join();
 	}
 
 	void V8Runtime::ConsumeAsyncRequestResult(AsyncRequestRecord* const pRequestRecord) {
-		pRequestRecord->m_bResultConsumed.wait(false);
+		pRequestRecord->m_ResultConsumed.Wait();
+
 		pRequestRecord->m_Result = {};
 		pRequestRecord->m_Task = {};
 		pRequestRecord->m_bCleanupComplete.store(true);
@@ -3322,9 +3962,20 @@ namespace SourceJS {
 			pRequestRecord->m_Result.m_Exception = std::current_exception();
 		}
 
-		pRequestRecord->m_bResultReady.store(true);
-		pRequestRecord->m_bResultReady.notify_one();
+		pRequestRecord->m_ResultReady.Set();
+
 		ConsumeAsyncRequestResult(pRequestRecord);
+	}
+
+	void* V8Runtime::RunAsyncRequestThread(void* const pUserData) noexcept {
+		auto* const pRequestRecord = static_cast<AsyncRequestRecord*>(pUserData);
+		if (pRequestRecord->m_pRuntime) {
+			pRequestRecord->m_pRuntime->RunAsyncRequest(pRequestRecord);
+		} else {
+			RunBlockingAsyncRequest(pRequestRecord);
+		}
+
+		return nullptr;
 	}
 
 	void V8Runtime::RetireAsyncRequest(AsyncRequestRecord* const pRequestRecord) {
@@ -3334,12 +3985,11 @@ namespace SourceJS {
 			}
 
 			m_lstRetiredAsyncRequests.splice(m_lstRetiredAsyncRequests.end(), m_lstActiveAsyncRequests, itAsyncRequest);
-			pRequestRecord->m_bResultConsumed.store(true);
-			pRequestRecord->m_bResultConsumed.notify_one();
+			pRequestRecord->m_ResultConsumed.Set();
 
 			// A callback may have stopped the runtime while this node was isolated in the active list.
 			if (!m_bAcceptAsyncRequests) {
-				pRequestRecord->m_Thread.join();
+				pRequestRecord->m_Thread.Join();
 				m_lstRetiredAsyncRequests.erase(itAsyncRequest);
 			}
 
@@ -3349,12 +3999,13 @@ namespace SourceJS {
 
 	void V8Runtime::ReapAsyncRequests() {
 		for (auto itAsyncRequest = m_lstRetiredAsyncRequests.begin(); itAsyncRequest != m_lstRetiredAsyncRequests.end();) {
-			if (!(*itAsyncRequest)->m_bCleanupComplete.load()) {
+			// Native cleanup can finish before the OS thread exits, for example during TLS destruction.
+			AsyncRequestRecord& RequestRecord = **itAsyncRequest;
+			if (!RequestRecord.m_bCleanupComplete.load() || !RequestRecord.m_Thread.TryJoin()) {
 				++itAsyncRequest;
 				continue;
 			}
 
-			(*itAsyncRequest)->m_Thread.join();
 			itAsyncRequest = m_lstRetiredAsyncRequests.erase(itAsyncRequest);
 		}
 	}
@@ -3378,7 +4029,7 @@ namespace SourceJS {
 		}
 
 		{
-			std::lock_guard<std::mutex> Lock(m_AsyncRequestMutex);
+			std::lock_guard<std::mutex> AsyncRequestLock(m_AsyncRequestMutex);
 			if (!m_bAcceptAsyncRequests) {
 				return false;
 			}
@@ -3387,13 +4038,14 @@ namespace SourceJS {
 		AsyncRequestRecord RequestRecord {};
 		try {
 			RequestRecord.m_Task = Task;
-			RequestRecord.m_Thread = std::thread(&V8Runtime::RunBlockingAsyncRequest, &RequestRecord);
+			RequestRecord.m_Thread.Start(&V8Runtime::RunAsyncRequestThread, &RequestRecord);
 		} catch (...) {
 			return false;
 		}
 
-		AsyncRequestCompletionScope CompletionScope(nullptr, &RequestRecord);
-		RequestRecord.m_bResultReady.wait(false);
+		AsyncRequestCompletionScope RequestCompletionScope(nullptr, &RequestRecord);
+		RequestRecord.m_ResultReady.Wait();
+
 		AsyncRequestResult& RequestResult = RequestRecord.m_Result;
 		if (RequestResult.m_Exception) {
 			try {
@@ -3433,38 +4085,38 @@ namespace SourceJS {
 		}
 
 		v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] = { LocalErrorValue, LocalResultValue };
-		v8::Local<v8::Value> LocalCallbackResult {};
-		if (!LocalCallbackFunction->Call(LocalContext, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments).ToLocal(&LocalCallbackResult)) {
-			LogError("RunBlockingRequest failed Stage=Callback Error=\"%s\"", FormatException(CallbackTryCatch).c_str());
+		if (CallProfiledFunction(*this, LocalContext, LocalCallbackFunction, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments, "Blocking request callback").IsEmpty()) {
+			GetExceptionLogger(CallbackTryCatch)("RunBlockingRequest failed Stage=Callback: %s", FormatException(CallbackTryCatch).c_str());
 		}
 
 		return true;
 	}
 
-	bool V8Runtime::QueueAsyncRequestRecord(const std::uint64_t unRequestID, std::function<AsyncRequestResult()> const& Task) {
+	bool V8Runtime::QueueAsyncRequestRecord(const std::uint64_t unRequestID, std::function<AsyncRequestResult()> Task) {
 		if (!Task) {
 			return false;
 		}
 
-		std::unique_ptr<AsyncRequestRecord> RequestRecordOwner {};
+		std::unique_ptr<AsyncRequestRecord> pRequestOwner {};
 		AsyncRequestRecord* pRequestRecord = nullptr;
 		try {
-			RequestRecordOwner = std::make_unique<AsyncRequestRecord>();
-			RequestRecordOwner->m_unID = unRequestID;
-			RequestRecordOwner->m_Task = Task;
-			RequestRecordOwner->m_pNextCompletion = nullptr;
-			pRequestRecord = RequestRecordOwner.get();
+			pRequestOwner = std::make_unique<AsyncRequestRecord>();
+			pRequestOwner->m_unID = unRequestID;
+			pRequestOwner->m_Task = std::move(Task);
+			pRequestOwner->m_pRuntime = this;
+			pRequestRecord = pRequestOwner.get();
 
 			{
-				std::lock_guard<std::mutex> Lock(m_AsyncRequestMutex);
-				if (!m_bAcceptAsyncRequests || ((m_lstAsyncRequests.size() + m_lstActiveAsyncRequests.size() + m_lstRetiredAsyncRequests.size()) >= kMaximumConcurrentAsyncRequests)) {
+				std::lock_guard<std::mutex> AsyncRequestLock(m_AsyncRequestMutex);
+				if (!m_bAcceptAsyncRequests ||
+					((m_lstAsyncRequests.size() + m_lstActiveAsyncRequests.size() + m_lstRetiredAsyncRequests.size()) >= kMaximumConcurrentAsyncRequests)) {
 					return false;
 				}
 
-				m_lstAsyncRequests.push_back(std::move(RequestRecordOwner));
+				m_lstAsyncRequests.push_back(std::move(pRequestOwner));
 			}
 
-			pRequestRecord->m_Thread = std::thread(&V8Runtime::RunAsyncRequest, this, pRequestRecord);
+			pRequestRecord->m_Thread.Start(&V8Runtime::RunAsyncRequestThread, pRequestRecord);
 		} catch (...) {
 			if (pRequestRecord) {
 				for (auto itAsyncRequest = m_lstAsyncRequests.begin(); itAsyncRequest != m_lstAsyncRequests.end(); ++itAsyncRequest) {
@@ -3496,11 +4148,12 @@ namespace SourceJS {
 
 		m_lstActiveAsyncRequests.splice(m_lstActiveAsyncRequests.end(), m_lstAsyncRequests, itAsyncRequest);
 		// Destroy converter/V8 captures before acknowledging native cleanup, including every early exit.
-		AsyncRequestCompletionScope CompletionScope(this, pCompletionRecord);
+		AsyncRequestCompletionScope RequestCompletionScope(this, pCompletionRecord);
 
 		// Take callback ownership before exception formatting can allocate or throw.
 		AsyncRequestCallbackRecord CallbackRecord {};
-		if (pCompletionRecord->m_unID) {
+		const bool bHasCallbackRequestID = pCompletionRecord->m_unID != 0;
+		if (bHasCallbackRequestID) {
 			auto itAsyncCallback = m_mapAsyncRequestCallbacks.find(pCompletionRecord->m_unID);
 			if (itAsyncCallback == m_mapAsyncRequestCallbacks.end()) {
 				return false;
@@ -3510,19 +4163,20 @@ namespace SourceJS {
 			m_mapAsyncRequestCallbacks.erase(itAsyncCallback);
 		}
 
-		if (pCompletionRecord->m_Result.m_Exception) {
+		AsyncRequestResult& RequestResult = pCompletionRecord->m_Result;
+		if (RequestResult.m_Exception) {
 			try {
-				std::rethrow_exception(pCompletionRecord->m_Result.m_Exception);
+				std::rethrow_exception(RequestResult.m_Exception);
 			} catch (std::exception const& Exception) {
-				pCompletionRecord->m_Result.m_strError = Exception.what();
+				RequestResult.m_strError = Exception.what();
 			} catch (...) {
-				pCompletionRecord->m_Result.m_strError = "Unknown asynchronous request failure.";
+				RequestResult.m_strError = "Unknown asynchronous request failure.";
 			}
 		}
 
-		if (!pCompletionRecord->m_unID) {
-			if (!pCompletionRecord->m_Result.m_strError.empty()) {
-				LogError("DeliverAsyncRequest failed Stage=Cleanup Error=\"%s\"", pCompletionRecord->m_Result.m_strError.c_str());
+		if (!bHasCallbackRequestID) {
+			if (!RequestResult.m_strError.empty()) {
+				LogError("DeliverAsyncRequest failed Stage=Cleanup Error=\"%s\"", RequestResult.m_strError.c_str());
 			}
 
 			return false;
@@ -3540,11 +4194,11 @@ namespace SourceJS {
 
 		v8::Context::Scope ContextScope(LocalContext);
 		v8::TryCatch CallbackTryCatch(m_pIsolate);
-		std::string strError = std::move(pCompletionRecord->m_Result.m_strError);
+		std::string strError = std::move(RequestResult.m_strError);
 		v8::Local<v8::Value> LocalResultValue = v8::Undefined(m_pIsolate);
 		if (strError.empty()) {
 			try {
-				const bool bConverted = CallbackRecord.m_ConvertResult(m_pIsolate, LocalContext, pCompletionRecord->m_Result.m_Value).ToLocal(&LocalResultValue);
+				const bool bConverted = CallbackRecord.m_ConvertResult(m_pIsolate, LocalContext, RequestResult.m_Value).ToLocal(&LocalResultValue);
 				if (!bConverted || CallbackTryCatch.HasCaught()) {
 					strError = CallbackTryCatch.HasCaught() ? FormatException(CallbackTryCatch) : kResultConversionErrorMessage;
 				}
@@ -3569,9 +4223,8 @@ namespace SourceJS {
 		}
 
 		v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] = { LocalErrorValue, LocalResultValue };
-		v8::Local<v8::Value> LocalCallbackResult {};
-		if (!LocalCallbackFunction->Call(LocalContext, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments).ToLocal(&LocalCallbackResult)) {
-			LogError("DeliverAsyncRequest failed Stage=Callback Error=\"%s\"", FormatException(CallbackTryCatch).c_str());
+		if (CallProfiledFunction(*this, LocalContext, LocalCallbackFunction, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments, "Async request callback").IsEmpty()) {
+			GetExceptionLogger(CallbackTryCatch)("DeliverAsyncRequest failed Stage=Callback: %s", FormatException(CallbackTryCatch).c_str());
 		}
 
 		CallbackRecord.m_Function.Reset();
@@ -3603,9 +4256,9 @@ namespace SourceJS {
 		}
 
 		AsyncRequestRecord* pSelectedRequest = nullptr;
-		for (auto const& RequestOwner : m_lstAsyncRequests) {
-			if (RequestOwner->m_unID == unRequestID) {
-				pSelectedRequest = RequestOwner.get();
+		for (auto const& pRequestOwner : m_lstAsyncRequests) {
+			if (pRequestOwner->m_unID == unRequestID) {
+				pSelectedRequest = pRequestOwner.get();
 				break;
 			}
 		}
@@ -3615,10 +4268,10 @@ namespace SourceJS {
 		}
 
 		// Wait only for this result; the worker remains alive to clean it up after callback consumption.
-		pSelectedRequest->m_bResultReady.wait(false);
+		pSelectedRequest->m_ResultReady.Wait();
 
 		{
-			std::lock_guard<std::mutex> Lock(m_AsyncRequestMutex);
+			std::lock_guard<std::mutex> AsyncRequestLock(m_AsyncRequestMutex);
 			AsyncRequestRecord* pPreviousCompletion = nullptr;
 			auto* pCompletionRecord = m_pFirstAsyncCompletion;
 			while (pCompletionRecord && (pCompletionRecord != pSelectedRequest)) {
@@ -3632,7 +4285,6 @@ namespace SourceJS {
 
 			if (pPreviousCompletion) {
 				pPreviousCompletion->m_pNextCompletion = pSelectedRequest->m_pNextCompletion;
-
 			} else {
 				m_pFirstAsyncCompletion = pSelectedRequest->m_pNextCompletion;
 			}
@@ -3652,12 +4304,13 @@ namespace SourceJS {
 			return;
 		}
 
+		ProfilerScope AsyncRequestPumpScope({}, "Async request pump");
 		ReapAsyncRequests();
 
 		// Callbacks may enqueue more work; bound this pump to the number already completed.
 		std::size_t unCompletionCount = 0;
 		{
-			std::lock_guard<std::mutex> Lock(m_AsyncRequestMutex);
+			std::lock_guard<std::mutex> AsyncRequestLock(m_AsyncRequestMutex);
 			for (auto* pCompletionRecord = m_pFirstAsyncCompletion; pCompletionRecord; pCompletionRecord = pCompletionRecord->m_pNextCompletion) {
 				++unCompletionCount;
 			}
@@ -3666,7 +4319,7 @@ namespace SourceJS {
 		for (std::size_t unCompletionIndex = 0; unCompletionIndex < unCompletionCount; ++unCompletionIndex) {
 			AsyncRequestRecord* pCompletionRecord = nullptr;
 			{
-				std::lock_guard<std::mutex> Lock(m_AsyncRequestMutex);
+				std::lock_guard<std::mutex> AsyncRequestLock(m_AsyncRequestMutex);
 				pCompletionRecord = m_pFirstAsyncCompletion;
 				if (!pCompletionRecord) {
 					return;
@@ -3699,65 +4352,66 @@ namespace SourceJS {
 
 		// A publication failure cannot leave a request waiting forever or escape the thread entry.
 		try {
-			std::lock_guard<std::mutex> Lock(m_AsyncRequestMutex);
+			std::lock_guard<std::mutex> AsyncRequestLock(m_AsyncRequestMutex);
 			if (m_pLastAsyncCompletion) {
 				m_pLastAsyncCompletion->m_pNextCompletion = pRequestRecord;
-
 			} else {
 				m_pFirstAsyncCompletion = pRequestRecord;
 			}
 
 			m_pLastAsyncCompletion = pRequestRecord;
-			pRequestRecord->m_bResultReady.store(true);
+
+			// Publish first; the waiter releases its signal lock before taking the queue lock.
+			pRequestRecord->m_ResultReady.Set();
 		} catch (...) {
 			LogError("RunAsyncRequest failed Stage=PublishCompletion Reason=\"C++ exception\"");
 			std::terminate();
 		}
 
-		pRequestRecord->m_bResultReady.notify_one();
 		ConsumeAsyncRequestResult(pRequestRecord);
 	}
 
 	void V8Runtime::StopAsyncRequests() {
 		{
-			std::lock_guard<std::mutex> Lock(m_AsyncRequestMutex);
+			std::lock_guard<std::mutex> AsyncRequestLock(m_AsyncRequestMutex);
 			m_bAcceptAsyncRequests = false;
 		}
 
 		if (m_pIsolate) {
 			v8::Isolate::Scope IsolateScope(m_pIsolate);
 			v8::HandleScope HandleScope(m_pIsolate);
-			for (auto itAsyncCallback = m_mapAsyncRequestCallbacks.begin(); itAsyncCallback != m_mapAsyncRequestCallbacks.end(); ++itAsyncCallback) {
-				itAsyncCallback->second.m_Function.Reset();
-				itAsyncCallback->second.m_Context.Reset();
+			for (auto& CallbackEntry : m_mapAsyncRequestCallbacks) {
+				CallbackEntry.second.m_Function.Reset();
+				CallbackEntry.second.m_Context.Reset();
 			}
 		}
 
 		m_mapAsyncRequestCallbacks.clear();
-		for (auto const& RequestOwner : m_lstAsyncRequests) {
-			RequestOwner->m_bResultConsumed.store(true);
-			RequestOwner->m_bResultConsumed.notify_one();
+
+		for (auto const& pRequestOwner : m_lstAsyncRequests) {
+			pRequestOwner->m_ResultConsumed.Set();
 		}
 
-		for (auto const& RequestOwner : m_lstRetiredAsyncRequests) {
-			RequestOwner->m_bResultConsumed.store(true);
-			RequestOwner->m_bResultConsumed.notify_one();
+		for (auto const& pRequestOwner : m_lstRetiredAsyncRequests) {
+			pRequestOwner->m_ResultConsumed.Set();
 		}
 
-		for (auto const& RequestOwner : m_lstAsyncRequests) {
-			RequestOwner->m_Thread.join();
+		for (auto const& pRequestOwner : m_lstAsyncRequests) {
+			pRequestOwner->m_Thread.Join();
 		}
 
-		for (auto const& RequestOwner : m_lstRetiredAsyncRequests) {
-			RequestOwner->m_Thread.join();
+		for (auto const& pRequestOwner : m_lstRetiredAsyncRequests) {
+			pRequestOwner->m_Thread.Join();
+		}
+
+		{
+			std::lock_guard<std::mutex> AsyncRequestLock(m_AsyncRequestMutex);
+			m_pFirstAsyncCompletion = nullptr;
+			m_pLastAsyncCompletion = nullptr;
 		}
 
 		m_lstAsyncRequests.clear();
 		m_lstRetiredAsyncRequests.clear();
-
-		std::lock_guard<std::mutex> Lock(m_AsyncRequestMutex);
-		m_pFirstAsyncCompletion = nullptr;
-		m_pLastAsyncCompletion = nullptr;
 	}
 
 	void V8Runtime::RemoveAsyncRequestsForContext(v8::Local<v8::Context> const LocalContext) {
@@ -3766,13 +4420,14 @@ namespace SourceJS {
 		}
 
 		for (auto itAsyncCallback = m_mapAsyncRequestCallbacks.begin(); itAsyncCallback != m_mapAsyncRequestCallbacks.end();) {
-			if (itAsyncCallback->second.m_Context.IsEmpty() || (itAsyncCallback->second.m_Context.Get(m_pIsolate) != LocalContext)) {
+			AsyncRequestCallbackRecord& CallbackRecord = itAsyncCallback->second;
+			if (CallbackRecord.m_Context.IsEmpty() || (CallbackRecord.m_Context.Get(m_pIsolate) != LocalContext)) {
 				++itAsyncCallback;
 				continue;
 			}
 
-			itAsyncCallback->second.m_Function.Reset();
-			itAsyncCallback->second.m_Context.Reset();
+			CallbackRecord.m_Function.Reset();
+			CallbackRecord.m_Context.Reset();
 			itAsyncCallback = m_mapAsyncRequestCallbacks.erase(itAsyncCallback);
 		}
 	}
@@ -3788,25 +4443,24 @@ namespace SourceJS {
 			return false;
 		}
 
+		if (!InstallConsoleObject(m_pIsolate, LocalContext, LocalGlobalObject)) {
+			return false;
+		}
+
 		if (!InstallSourceJSModules(*this, *m_pRuntimePaths, m_pIsolate, LocalContext, LocalSourceJS)) {
 			return false;
 		}
 
-		v8::Local<v8::String> LocalSourceJSName {};
-		if (!v8::String::NewFromUtf8(m_pIsolate, "sourcejs", v8::NewStringType::kNormal).ToLocal(&LocalSourceJSName)) {
-			return false;
-		}
+		auto InstallGlobalAlias = [this, LocalContext, LocalGlobalObject, LocalSourceJS](char const* const pszAliasName) -> bool {
+			v8::Local<v8::String> LocalAliasName {};
+			if (!v8::String::NewFromUtf8(m_pIsolate, pszAliasName, v8::NewStringType::kNormal).ToLocal(&LocalAliasName)) {
+				return false;
+			}
 
-		if (!LocalGlobalObject->Set(LocalContext, LocalSourceJSName, LocalSourceJS).FromMaybe(false)) {
-			return false;
-		}
+			return LocalGlobalObject->Set(LocalContext, LocalAliasName, LocalSourceJS).FromMaybe(false);
+		};
 
-		v8::Local<v8::String> LocalSourceAliasName {};
-		if (!v8::String::NewFromUtf8(m_pIsolate, "source", v8::NewStringType::kNormal).ToLocal(&LocalSourceAliasName)) {
-			return false;
-		}
-
-		if (!LocalGlobalObject->Set(LocalContext, LocalSourceAliasName, LocalSourceJS).FromMaybe(false)) {
+		if (!InstallGlobalAlias("sourcejs") || !InstallGlobalAlias("source")) {
 			return false;
 		}
 
@@ -3824,9 +4478,9 @@ namespace SourceJS {
 			return nullptr;
 		}
 
-		for (auto itPluginRuntime = m_mapPluginRuntimes.begin(); itPluginRuntime != m_mapPluginRuntimes.end(); ++itPluginRuntime) {
-			if (!itPluginRuntime->second.m_Context.IsEmpty() && (itPluginRuntime->second.m_Context.Get(m_pIsolate) == LocalContext)) {
-				return &itPluginRuntime->second;
+		for (auto& PluginRuntimeEntry : m_mapPluginRuntimes) {
+			if (PluginRuntimeEntry.second.m_Context == LocalContext) {
+				return &PluginRuntimeEntry.second;
 			}
 		}
 
@@ -3838,9 +4492,9 @@ namespace SourceJS {
 			return nullptr;
 		}
 
-		for (auto itPluginRuntime = m_mapPluginRuntimes.begin(); itPluginRuntime != m_mapPluginRuntimes.end(); ++itPluginRuntime) {
-			if (!itPluginRuntime->second.m_Context.IsEmpty() && (itPluginRuntime->second.m_Context.Get(m_pIsolate) == LocalContext)) {
-				return &itPluginRuntime->second;
+		for (auto const& PluginRuntimeEntry : m_mapPluginRuntimes) {
+			if (PluginRuntimeEntry.second.m_Context == LocalContext) {
+				return &PluginRuntimeEntry.second;
 			}
 		}
 
@@ -3854,34 +4508,29 @@ namespace SourceJS {
 			return;
 		}
 
-		for (auto itEventCallbacks = m_mapEventCallbacks.begin(); itEventCallbacks != m_mapEventCallbacks.end();) {
-			RemoveStoredFunctionsForContext(m_pIsolate, itEventCallbacks->second, LocalContext);
+		auto RemoveContextCallbacks = [this, LocalContext](auto& CallbackEntries) -> bool {
+			bool bRemovedEntry = false;
+			for (auto itCallbackEntry = CallbackEntries.begin(); itCallbackEntry != CallbackEntries.end();) {
+				RemoveStoredFunctionsForContext(m_pIsolate, itCallbackEntry->second, LocalContext);
 
-			if (itEventCallbacks->second.empty()) {
-				itEventCallbacks = m_mapEventCallbacks.erase(itEventCallbacks);
-
-			} else {
-				++itEventCallbacks;
+				if (itCallbackEntry->second.empty()) {
+					itCallbackEntry = CallbackEntries.erase(itCallbackEntry);
+					bRemovedEntry = true;
+				} else {
+					++itCallbackEntry;
+				}
 			}
-		}
+
+			return bRemovedEntry;
+		};
+
+		RemoveContextCallbacks(m_umapEventCallbacks);
 
 		if (!HasEventCallbacks(kServerOutputEventName)) {
 			g_Application.SetServerOutputHookEnabled(false);
 		}
 
-		bool bGameEventListenersChanged = false;
-		for (auto itGameEventCallbacks = m_mapGameEventCallbacks.begin(); itGameEventCallbacks != m_mapGameEventCallbacks.end();) {
-			RemoveStoredFunctionsForContext(m_pIsolate, itGameEventCallbacks->second, LocalContext);
-
-			if (itGameEventCallbacks->second.empty()) {
-				itGameEventCallbacks = m_mapGameEventCallbacks.erase(itGameEventCallbacks);
-				bGameEventListenersChanged = true;
-
-			} else {
-				++itGameEventCallbacks;
-			}
-		}
-
+		const bool bGameEventListenersChanged = RemoveContextCallbacks(m_mapGameEventCallbacks);
 		if (bGameEventListenersChanged && !RebuildGameEventListeners()) {
 			LogError("RemoveCallbacksForContext failed Stage=RebuildGameEventListeners");
 		}
@@ -3906,31 +4555,13 @@ namespace SourceJS {
 			itCommandCallbacks = m_mapCommandCallbacks.erase(itCommandCallbacks);
 		}
 
-		for (auto itClientCommandCallbacks = m_mapClientCommandCallbacks.begin(); itClientCommandCallbacks != m_mapClientCommandCallbacks.end();) {
-			RemoveStoredFunctionsForContext(m_pIsolate, itClientCommandCallbacks->second, LocalContext);
-
-			if (itClientCommandCallbacks->second.empty()) {
-				itClientCommandCallbacks = m_mapClientCommandCallbacks.erase(itClientCommandCallbacks);
-
-			} else {
-				++itClientCommandCallbacks;
-			}
-		}
-
-		for (auto itSayCommandCallbacks = m_mapSayCommandCallbacks.begin(); itSayCommandCallbacks != m_mapSayCommandCallbacks.end();) {
-			RemoveStoredFunctionsForContext(m_pIsolate, itSayCommandCallbacks->second, LocalContext);
-
-			if (itSayCommandCallbacks->second.empty()) {
-				itSayCommandCallbacks = m_mapSayCommandCallbacks.erase(itSayCommandCallbacks);
-
-			} else {
-				++itSayCommandCallbacks;
-			}
-		}
+		RemoveContextCallbacks(m_mapClientCommandCallbacks);
+		RemoveContextCallbacks(m_mapSayCommandCallbacks);
 
 		RemoveStoredFunctionsForContext(m_pIsolate, m_vecClientCommandFilters, LocalContext);
 		RemoveStoredFunctionsForContext(m_pIsolate, m_vecEarlySayCommandFilters, LocalContext);
 		RemoveStoredFunctionsForContext(m_pIsolate, m_vecSayCommandFilters, LocalContext);
+
 		RemoveAsyncRequestsForContext(LocalContext);
 	}
 
@@ -3941,7 +4572,7 @@ namespace SourceJS {
 			return false;
 		}
 
-		std::ifstream InputFile { PathScript, std::ios::binary };
+		std::ifstream InputFile(PathScript, std::ios::binary);
 		if (!InputFile) {
 			return false;
 		}
@@ -3966,28 +4597,25 @@ namespace SourceJS {
 	}
 
 	std::string V8Runtime::FormatException(v8::TryCatch const& ExceptionTryCatch) const {
-		constexpr char kExceptionPrefix[] = "V8 exception: ";
-		constexpr char kUnknownException[] = "unknown V8 exception";
-
-		if (!m_pIsolate) {
-			return std::string(kExceptionPrefix) + kUnknownException;
+		if (!m_pIsolate || !ExceptionTryCatch.HasCaught()) {
+			return "V8 returned no result or exception details.";
 		}
 
-		v8::Local<v8::Value> const LocalException = ExceptionTryCatch.Exception();
-		if (LocalException.IsEmpty()) {
-			return std::string(kExceptionPrefix) + kUnknownException;
+		std::string strPluginName {};
+		GetCurrentPluginName(m_pIsolate, strPluginName);
+		std::string strDetails = FormatJavaScriptException(m_pIsolate, ExceptionTryCatch.Message(), ExceptionTryCatch.Exception());
+		if (strPluginName.empty()) {
+			return strDetails;
 		}
 
-		v8::String::Utf8Value const ExceptionUTF8Value = v8::String::Utf8Value(m_pIsolate, LocalException);
-		char const* const pszExceptionMessage = *ExceptionUTF8Value ? *ExceptionUTF8Value : kUnknownException;
-
-		return std::string(kExceptionPrefix) + pszExceptionMessage;
+		return "Plugin=\"" + strPluginName + "\" " + strDetails;
 	}
 
 	void V8Runtime::UnregisterAllCommands() {
-		for (auto itRegisteredCommand = m_mapRegisteredCommands.begin(); itRegisteredCommand != m_mapRegisteredCommands.end(); ++itRegisteredCommand) {
-			if (itRegisteredCommand->second.m_pCommand && itRegisteredCommand->second.m_pCommand->IsRegistered()) {
-				g_Application.GetEngineInterfaces().UnregisterConCommand(itRegisteredCommand->second.m_pCommand.get());
+		for (auto const& RegisteredCommandEntry : m_mapRegisteredCommands) {
+			std::unique_ptr<ConCommand> const& pCommand = RegisteredCommandEntry.second.m_pCommand;
+			if (pCommand && pCommand->IsRegistered()) {
+				g_Application.GetEngineInterfaces().UnregisterConCommand(pCommand.get());
 			}
 		}
 

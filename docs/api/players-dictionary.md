@@ -1,13 +1,15 @@
 # `require("players/dictionary")`
 
-> AI processing note: this page separates the native live roster from plugin-local `PlayerDictionary` caches. Read the lifecycle section before storing resources in a dictionary value.
+> AI navigation: read Native roster API for live lookups and Lifecycle before
+> storing resources in a `PlayerDictionary` value.
 
-The `players/dictionary` module has two deliberately different layers:
+Use the native roster functions to query connected players through
+`IPlayerInfoManager`. `PlayerDictionary` is a plugin-local `Map` that creates
+values on demand and drops entries when their networked entity is deleted.
 
-- direct native functions enumerate the currently connected roster through `IPlayerInfoManager`;
-- `PlayerDictionary` is a plugin-local lazy `Map` cache that creates values on first access and automatically removes them when the corresponding networked entity is deleted.
-
-The implementation lives in [`packages/sourcejs/players/dictionary.js`](../../packages/sourcejs/players/dictionary.js) and extends [`EntityDictionary`](entities-dictionary.md). Its default factory is the decorated [`Player`](players.md) factory.
+`PlayerDictionary` extends [`EntityDictionary`](entities-dictionary.md) and
+uses the decorated [`Player`](players.md) factory by default. The facade is in
+[`packages/sourcejs/players/dictionary.js`](../../packages/sourcejs/players/dictionary.js).
 
 ## Contents
 
@@ -58,12 +60,13 @@ if ((typeof PlayerDictionary !== "function") || !(PLAYER_DICTIONARY instanceof P
 module.exports = { PLAYER_DICTIONARY, PlayerDictionary, NativeFunctions: g_NativeFunctions };
 ```
 
-The nine exports above are the stock public module surface. The module does not re-export `Player`. The `PLAYER_DICTIONARY` and `PlayerDictionary` additions are ordinary editable properties on the exact native runtime
-object.
+Import the `Player` factory from `players` when you need it directly.
+`PLAYER_DICTIONARY` and `PlayerDictionary` are writable properties added by
+the facade to the native module object.
 
 ## Native roster API
 
-These functions do not read `PLAYER_DICTIONARY` and do not retain JavaScript wrappers between calls.
+Each call reads the live roster and builds native player wrappers as needed.
 
 | Export | Result | Purpose |
 | --- | --- | --- |
@@ -73,11 +76,17 @@ These functions do not read `PLAYER_DICTIONARY` and do not retain JavaScript wra
 | `GetKeys()` | number array | Return current connected-player indexes. |
 | `GetValues()` | native player array | Return current connected-player wrappers. |
 | `GetEntries()` | `[unPlayerIndex, Player][]` | Return current connected-player entries. |
-| `GetPlayer(nEntityIndex)` | native player or `null` | Use the common native player factory; unlike `Get()`, this may return a player-info slot that is not currently connected. |
+| `GetPlayer(nEntityIndex)` | native player or `null` | Use the common native player factory, which can resolve a disconnected player-info slot. |
 
-`GetAll()`, `GetKeys()`, `GetValues()`, and `GetEntries()` omit free edicts and disconnected players. Their returned records and array entries are own data properties, not assignments through inherited setters. Wrapper or result-construction failures abort instead of returning a partially built roster. `Get()` and `Has()` also accept an index-bearing object; a throwing `Index` getter propagates its original exception without a later player lookup.
+`GetAll()`, `GetKeys()`, `GetValues()`, and `GetEntries()` skip free edicts
+and disconnected players. The binding publishes the complete roster on
+success and defines its fields and array entries as own data properties.
+`Get()` and `Has()` also accept objects with an `Index` property. A throwing
+getter propagates its exception before player lookup.
 
-Read and validate roster shapes on the game thread while player interfaces are available and no reentrant code changes the roster. These are separate live calls, not an atomic snapshot; a mismatch is a failed consistency check, not proof that the server supplied one frozen roster:
+Use the game thread while the player interfaces are connected. The example
+compares results from separate reads and requires a stable roster during the
+comparison.
 
 ```js
 const {
@@ -109,31 +118,36 @@ function ReadRosterViews() {
 	}
 
 	const setPlayerIndexes = new Set();
-	for (const unIndex of vecPlayerIndexes) {
-		if (!Number.isSafeInteger(unIndex) || (unIndex <= 0) || setPlayerIndexes.has(unIndex) || !Has(unIndex)) {
-			throw new Error(`Invalid connected-player index: ${unIndex}.`);
+	for (const unPlayerIndex of vecPlayerIndexes) {
+		if (!Number.isSafeInteger(unPlayerIndex) || (unPlayerIndex <= 0) || setPlayerIndexes.has(unPlayerIndex) || !Has(unPlayerIndex)) {
+			throw new Error(`Invalid connected-player index: ${unPlayerIndex}.`);
 		}
 
-		setPlayerIndexes.add(unIndex);
+		setPlayerIndexes.add(unPlayerIndex);
 
-		const ConnectedPlayer = Get(unIndex);
-		const FactoryPlayer = GetPlayer(unIndex);
-		if ((ConnectedPlayer === null) || (ConnectedPlayer.Index !== unIndex) || (FactoryPlayer === null) || (FactoryPlayer.Index !== unIndex)) {
-			throw new Error(`Unable to resolve connected player ${unIndex}.`);
+		const ConnectedPlayer = Get(unPlayerIndex);
+		const FactoryPlayer = GetPlayer(unPlayerIndex);
+		if ((ConnectedPlayer === null) || (ConnectedPlayer.Index !== unPlayerIndex) || (FactoryPlayer === null) || (FactoryPlayer.Index !== unPlayerIndex)) {
+			throw new Error(`Unable to resolve connected player ${unPlayerIndex}.`);
 		}
 
-		if (!Object.hasOwn(Roster, String(unIndex)) || (Roster[unIndex].Index !== unIndex)) {
-			throw new Error(`GetAll() omitted connected player ${unIndex}.`);
+		if (!Object.hasOwn(Roster, String(unPlayerIndex)) || (Roster[unPlayerIndex]?.Index !== unPlayerIndex)) {
+			throw new Error(`GetAll() omitted connected player ${unPlayerIndex}.`);
 		}
 	}
 
 	const setEntryIndexes = new Set();
-	for (const vecEntry of vecRosterEntries) {
-		if (!Array.isArray(vecEntry) || (vecEntry.length !== 2) || !setPlayerIndexes.has(vecEntry[0]) || setEntryIndexes.has(vecEntry[0]) || (vecEntry[1] === null) || (typeof vecEntry[1] !== "object") || Array.isArray(vecEntry[1]) || (vecEntry[1].Index !== vecEntry[0])) {
+	for (const vecRosterEntry of vecRosterEntries) {
+		if (
+			!Array.isArray(vecRosterEntry) || (vecRosterEntry.length !== 2)
+			|| !setPlayerIndexes.has(vecRosterEntry[0]) || setEntryIndexes.has(vecRosterEntry[0])
+			|| (vecRosterEntry[1] === null) || (typeof vecRosterEntry[1] !== "object") || Array.isArray(vecRosterEntry[1])
+			|| (vecRosterEntry[1].Index !== vecRosterEntry[0])
+		) {
 			throw new TypeError("GetEntries() returned an invalid player entry.");
 		}
 
-		setEntryIndexes.add(vecEntry[0]);
+		setEntryIndexes.add(vecRosterEntry[0]);
 	}
 
 	const setValueIndexes = new Set();
@@ -157,34 +171,46 @@ ReadRosterViews();
 module.exports = { ReadRosterViews };
 ```
 
-Roster collection calls create new containers and wrappers; `Get()` and `GetPlayer()` create a wrapper when resolution succeeds, while `Has()` returns only a boolean. Do not compare wrapper JavaScript identity across native calls. Accessors such as `Name`, `Team`, `Health`, and `Origin` query the current engine state for the saved index: a retained wrapper can observe a replacement occupant after slot reuse. Save primitive identity before a later lookup, reacquire and validate the current player on the game thread, and do not carry borrowed wrappers across disconnection, map changes, deferred work, or context teardown.
+Collection calls create fresh containers and wrappers. `Get()` and
+`GetPlayer()` also create a fresh wrapper on success. Use a primitive identity
+value when comparing later results. Accessors such as `Name`, `Team`,
+`Health`, and `Origin` read the saved index, where a different player can
+appear after slot reuse. Before deferred work, save the player's identity and
+then reacquire and validate the current player on the game thread.
 
 ## PlayerDictionary
 
-Create an instance with `new PlayerDictionary(Factory, ...vecFactoryArguments)`. Omitting `Factory` selects the decorated `Player` factory; `null` creates a cache-only dictionary whose misses throw. Cache lookup validates a non-negative safe-integer entity index but does not itself establish a connected player or make arbitrary `set()` keys valid.
+Create an instance with `new PlayerDictionary(Factory, ...vecFactoryArguments)`.
+The decorated `Player` factory is the default. Pass `null` for a cache whose
+misses throw without invoking a factory.
 
-`PlayerDictionary` extends `EntityDictionary`, which extends `Map`. Construction immediately registers a networked-entity-deleted listener.
+`PlayerDictionary` extends `EntityDictionary` and registers a networked
+entity deletion listener during construction. Methods taking
+`EntityReference` accept a nonnegative safe-integer entity index or an object
+with that `Index` value. Use native `Has()` to check current connectivity.
 
 | Member | Result | Behavior |
 | --- | --- | --- |
-| `get(EntityReference)` | cached value | Return an existing value or call `Factory(unEntityIndex, ...vecFactoryArguments)` and cache the non-null result unless its `IsEntityMarkedForDeletion()` predicate returns `true`; such a result is returned but not retained. |
+| `get(EntityReference)` | existing or new value | Return a cached value or call `Factory(unEntityIndex, ...vecFactoryArguments)`. Skip caching a new value when its `IsEntityMarkedForDeletion()` returns `true`. |
 | `FromUserID(unUserID)` | cached value | Resolve the current entity index through `players/helpers.GetIndexFromUserID()` and call `get()`. |
 | `FromIntegerHandle(unEntityHandle)` | cached value | Resolve an entity index through `entities/helpers.GetEntityIndexFromIntegerHandle()` and call `get()`. |
-| `has(EntityReference)` | `boolean` | Test cache membership only; this is not native connected-player `Has()`. |
+| `has(EntityReference)` | `boolean` | Test cache membership. |
 | `keys()` | Map iterator | Return a live iterator over cached indexes; use `[...Dictionary.keys()]` for an array copy. |
 | `values()` | Map iterator | Return a live iterator over cached values; use `[...Dictionary.values()]` for an array copy. |
 | `entries()` | Map iterator | Return a live iterator over cached `[unEntityIndex, Value]` pairs; use `[...Dictionary.entries()]` for an array copy. |
 | `delete(EntityReference)` | `boolean` | Remove one cached value without calling `OnAutomaticallyRemoved()`. |
 | `clear()` | `undefined` | Remove every cached value without calling `OnAutomaticallyRemoved()`. |
-| `set(unEntityIndex, Value)` | this dictionary | Use inherited `Map.set()` directly. It bypasses entity-index validation, so callers must supply a valid numeric index. |
+| `set(unEntityIndex, Value)` | this dictionary | Insert through inherited `Map.set()`. Supply a valid numeric entity index. |
 | `size` | number | Read the current cache size. |
 | `forEach()` / iteration | Map behavior | Traverse cached entries. `[...Dictionary]` yields `[unEntityIndex, Value]` pairs. |
 | `CreateMissingEntity(unEntityIndex)` | value | Invoke the lazy factory. This extension point wraps factory errors and rejects `null`/`undefined`. |
 | `OnAutomaticallyRemoved(unEntityIndex)` | `undefined` | Override to clean one value immediately before automatic entity-deletion removal. The parent deletes the entry in `finally`, even if this hook throws; keep failed resource cleanup reachable outside that entry. |
 | `OnNetworkedEntityDeleted(EntityReference)` | `boolean` | Listener entry point; remove a cached entity and report whether it existed. |
-| `Unload()` | `boolean` | Unregister the deletion listener. The first call returns `true`; later calls return `false`. |
+| `Unload()` | `boolean` | Return `true` after unregistering the deletion listener. Return `false` when it is already unregistered. |
 
-The default factory returns decorated live players and preserves one identity per retained cache entry. This does not protect against stale slots if an engine deletion event is missed:
+The default factory produces a decorated live player. A cache entry keeps the
+same JavaScript object until removal. A missed deletion event can leave a
+stale entry after the engine reuses the slot.
 
 ```js
 const { PlayerDictionary } = require("players/dictionary");
@@ -193,7 +219,7 @@ const { GetAllPlayers } = require("players");
 const g_mapPlayers = new PlayerDictionary();
 let g_CachedIdentity = null;
 let g_bOperationFailed = false;
-let g_OperationError;
+let g_OperationError = null;
 
 try {
 	const CurrentPlayer = GetAllPlayers()[0];
@@ -219,6 +245,7 @@ try {
 	g_OperationError = ErrorValue;
 } finally {
 	const vecCleanupErrors = [];
+
 	try {
 		g_mapPlayers.clear();
 	} catch (ErrorValue) {
@@ -247,7 +274,8 @@ module.exports = { CachedIdentity: g_CachedIdentity };
 
 ## Shared dictionary
 
-`PLAYER_DICTIONARY` is the module-owned default instance. It is useful when several files in one plugin need the same decorated player identity.
+`PLAYER_DICTIONARY` is the module-owned default instance. Use it when several
+files in one plugin need the same cached player object.
 
 ```js
 const { PLAYER_DICTIONARY } = require("players/dictionary");
@@ -257,28 +285,29 @@ const g_CurrentPlayer = GetAllPlayers()[0];
 let g_SharedCacheEntry = null;
 
 if (g_CurrentPlayer) {
-	const unIndex = g_CurrentPlayer.Index;
-	const bExistedBefore = PLAYER_DICTIONARY.has(unIndex);
-	const unSizeBefore = PLAYER_DICTIONARY.size;
+	const unPlayerIndex = g_CurrentPlayer.Index;
+	const bExistedBefore = PLAYER_DICTIONARY.has(unPlayerIndex);
+	const unPreviousCacheSize = PLAYER_DICTIONARY.size;
 	let CachedPlayer = null;
 	let bInsertedHere = false;
 	let bOperationFailed = false;
-	let OperationError;
+	let OperationError = null;
 
 	try {
-		CachedPlayer = PLAYER_DICTIONARY.get(unIndex);
-		bInsertedHere = !bExistedBefore && Map.prototype.has.call(PLAYER_DICTIONARY, unIndex) && (Map.prototype.get.call(PLAYER_DICTIONARY, unIndex) === CachedPlayer);
-		if (!PLAYER_DICTIONARY.has(unIndex) || (CachedPlayer.Index !== unIndex)) {
+		CachedPlayer = PLAYER_DICTIONARY.get(unPlayerIndex);
+		bInsertedHere = !bExistedBefore && Map.prototype.has.call(PLAYER_DICTIONARY, unPlayerIndex) && (Map.prototype.get.call(PLAYER_DICTIONARY, unPlayerIndex) === CachedPlayer);
+
+		if (!PLAYER_DICTIONARY.has(unPlayerIndex) || (CachedPlayer.Index !== unPlayerIndex)) {
 			throw new Error("The shared dictionary did not cache the selected player.");
 		}
 
 		g_SharedCacheEntry = {
 			ExistedBefore: bExistedBefore,
-			Index: unIndex,
+			Index: unPlayerIndex,
 			Size: PLAYER_DICTIONARY.size,
 		};
 
-		if (bExistedBefore && (PLAYER_DICTIONARY.size !== unSizeBefore)) {
+		if (bExistedBefore && (PLAYER_DICTIONARY.size !== unPreviousCacheSize)) {
 			throw new Error("Reading a cached player changed the shared dictionary size.");
 		}
 	} catch (ErrorValue) {
@@ -286,9 +315,10 @@ if (g_CurrentPlayer) {
 		OperationError = ErrorValue;
 	} finally {
 		const vecCleanupErrors = [];
+
 		if (bInsertedHere) {
 			try {
-				if ((Map.prototype.get.call(PLAYER_DICTIONARY, unIndex) !== CachedPlayer) || !PLAYER_DICTIONARY.delete(unIndex) || (PLAYER_DICTIONARY.size !== unSizeBefore)) {
+				if ((Map.prototype.get.call(PLAYER_DICTIONARY, unPlayerIndex) !== CachedPlayer) || !PLAYER_DICTIONARY.delete(unPlayerIndex) || (PLAYER_DICTIONARY.size !== unPreviousCacheSize)) {
 					throw new Error("Unable to restore this example's shared dictionary entry.");
 				}
 			} catch (ErrorValue) {
@@ -309,49 +339,55 @@ if (g_CurrentPlayer) {
 module.exports = { SharedCacheEntry: g_SharedCacheEntry };
 ```
 
-Do not call `PLAYER_DICTIONARY.Unload()` from an ordinary feature module. The feature does not own the singleton's complete lifecycle. Run the example without reentrant cache mutation. It removes only the exact entry that it inserted itself, including when later checks fail; it never unloads the shared instance or deletes a replaced value belonging to another feature.
+The owning module manages `PLAYER_DICTIONARY.Unload()`. Run the example
+without reentrant cache mutation. Cleanup checks the cached object's identity
+before removing the entry it inserted, including when later checks fail.
 
 ## Custom cached values
 
-The factory may create plugin-owned state instead of player wrappers. Additional constructor arguments are forwarded on every cache miss:
+Use a custom factory to cache plugin-owned state. On each miss the dictionary
+passes the entity index followed by the additional constructor arguments.
 
 ```js
 const { PlayerDictionary } = require("players/dictionary");
 
 class PlayerSession {
-	constructor(unIndex, strRole) {
-		this.Index = unIndex;
+	constructor(unPlayerIndex, strRole) {
+		this.Index = unPlayerIndex;
 		this.Role = strRole;
 		this.RoundScore = 0;
 	}
 }
 
-const g_mapSessions = new PlayerDictionary((unIndex, strRole) => new PlayerSession(unIndex, strRole), "guest");
+const g_unPlayerIndex = 1;
+const g_strSessionRole = "guest";
+const g_unRoundScoreIncrement = 5;
+const g_mapSessions = new PlayerDictionary((unPlayerIndex, strRole) => new PlayerSession(unPlayerIndex, strRole), g_strSessionRole);
 let g_SessionResult = null;
 let g_bOperationFailed = false;
-let g_OperationError;
+let g_OperationError = null;
 
 try {
-	const FirstSession = g_mapSessions.get(1);
-	const SecondSession = g_mapSessions.get(1);
-	FirstSession.RoundScore += 5;
+	const FirstSession = g_mapSessions.get(g_unPlayerIndex);
+	const SecondSession = g_mapSessions.get(g_unPlayerIndex);
+	FirstSession.RoundScore += g_unRoundScoreIncrement;
 
-	if ((FirstSession !== SecondSession) || (FirstSession.Role !== "guest") || (FirstSession.RoundScore !== 5)) {
+	if ((FirstSession !== SecondSession) || (FirstSession.Role !== g_strSessionRole) || (FirstSession.RoundScore !== g_unRoundScoreIncrement)) {
 		throw new Error("The custom session cache is inconsistent.");
 	}
 
 	const vecSessionKeys = [...g_mapSessions.keys()];
 	const vecSessionValues = [...g_mapSessions.values()];
 	const vecSessionEntries = [...g_mapSessions.entries()];
-	if ((vecSessionKeys[0] !== 1) || (vecSessionValues[0] !== FirstSession) || (vecSessionEntries[0][1] !== FirstSession)) {
+	if ((vecSessionKeys[0] !== g_unPlayerIndex) || (vecSessionValues[0] !== FirstSession) || (vecSessionEntries[0]?.[1] !== FirstSession)) {
 		throw new Error("PlayerDictionary collection views omitted the cached session.");
 	}
 
-	if (!g_mapSessions.delete(1) || g_mapSessions.has(1)) {
+	if (!g_mapSessions.delete(g_unPlayerIndex) || g_mapSessions.has(g_unPlayerIndex)) {
 		throw new Error("Unable to delete the cached session.");
 	}
 
-	const ReplacementSession = g_mapSessions.get(1);
+	const ReplacementSession = g_mapSessions.get(g_unPlayerIndex);
 	if ((ReplacementSession === FirstSession) || (ReplacementSession.RoundScore !== 0)) {
 		throw new Error("A cache miss did not create a fresh session.");
 	}
@@ -365,6 +401,7 @@ try {
 	g_OperationError = ErrorValue;
 } finally {
 	const vecCleanupErrors = [];
+
 	try {
 		g_mapSessions.clear();
 	} catch (ErrorValue) {
@@ -391,27 +428,36 @@ try {
 module.exports = { SessionResult: g_SessionResult };
 ```
 
-If the factory throws, `CreateMissingEntity()` throws a new `Error` and preserves the original exception as `cause`. Its normal diagnostic includes the entity index; if converting the failure details also throws, it uses a generic fallback message without that index. A `null` or `undefined` factory result also throws and is never cached.
+If the factory throws, `CreateMissingEntity()` preserves the original value
+as the `cause` of a new `Error`. The diagnostic includes the entity index
+when it can format the failure details. A `null` or `undefined` result also
+throws before the dictionary inserts an entry.
 
 ## Automatic removal
 
-Override `OnAutomaticallyRemoved(unEntityIndex)` when a cached value owns subscriptions or other resources. The hook runs immediately before the parent deletes the cached entry, even if cleanup throws. This controlled example keeps all subscriptions reachable in a dictionary-owned set, attempts every disposal, and retains failed handles there for a later retry; successful handles are removed. Do not use raw `delete()` or `clear()` as resource disposal, and do not create new watches reentrantly during cleanup. The runtime calls the exact `Unload` export, independently of the dictionary's `Unload()` method:
+Override `OnAutomaticallyRemoved(unEntityIndex)` to release resources owned
+by a cached value before entity deletion removes the entry. The parent
+deletes the entry even if the hook throws. The example keeps pending
+subscriptions in a dictionary-owned set so it can retry failed disposals.
+Release resources before `delete()` or `clear()`, and register new watches
+outside cleanup. The runtime invokes the plugin's `Unload` export, which
+calls the dictionary's `Unload()` method.
 
 ```js
-const { RegisterButtonStateChangedListener } = require("listeners");
+const { RegisterPlayerRunCommandListener } = require("listeners");
 const { PlayerDictionary } = require("players/dictionary");
 
 class SessionDictionary extends PlayerDictionary {
 	constructor() {
-		super((unIndex) => ({ Active: true, ButtonChanges: 0, Index: unIndex, Subscriptions: new Set() }));
+		super((unPlayerIndex) => ({ Active: true, ButtonChanges: 0, Index: unPlayerIndex, Subscriptions: new Set() }));
 		this.RemovedIndexes = [];
 		this.Subscriptions = new Set();
 	}
 
-	WatchButtons(unIndex) {
-		const Session = this.get(unIndex);
-		const Subscription = RegisterButtonStateChangedListener((Player) => {
-			if (Session.Active && (Player.Index === unIndex)) {
+	WatchButtons(unPlayerIndex) {
+		const Session = this.get(unPlayerIndex);
+		const Subscription = RegisterPlayerRunCommandListener((Player) => {
+			if (Session.Active && (Player.Index === unPlayerIndex)) {
 				Session.ButtonChanges += 1;
 			}
 		});
@@ -424,6 +470,7 @@ class SessionDictionary extends PlayerDictionary {
 
 	ReleaseSubscriptions(setSubscriptions) {
 		const vecCleanupErrors = [];
+
 		for (const Subscription of [...setSubscriptions]) {
 			try {
 				if (!Subscription.DisposeListener()) {
@@ -444,8 +491,8 @@ class SessionDictionary extends PlayerDictionary {
 		return true;
 	}
 
-	ReleaseSession(unIndex) {
-		const Session = Map.prototype.get.call(this, unIndex);
+	ReleaseSession(unPlayerIndex) {
+		const Session = Map.prototype.get.call(this, unPlayerIndex);
 		if (!Session) {
 			return false;
 		}
@@ -455,12 +502,12 @@ class SessionDictionary extends PlayerDictionary {
 		return this.ReleaseSubscriptions(Session.Subscriptions);
 	}
 
-	OnAutomaticallyRemoved(unIndex) {
-		if (!this.ReleaseSession(unIndex)) {
-			throw new Error(`Missing session for automatically removed player ${unIndex}.`);
+	OnAutomaticallyRemoved(unEntityIndex) {
+		if (!this.ReleaseSession(unEntityIndex)) {
+			throw new Error(`Missing session for automatically removed player ${unEntityIndex}.`);
 		}
 
-		this.RemovedIndexes.push(unIndex);
+		this.RemovedIndexes.push(unEntityIndex);
 	}
 
 	Unload() {
@@ -513,35 +560,62 @@ function Unload() {
 module.exports = { Sessions: g_mapSessions, Unload };
 ```
 
-The engine listener invokes `OnNetworkedEntityDeleted()` automatically. Plugin code should release resources directly before `delete(unEntityIndex)`, rather than fabricating an engine-deletion notification. Keep this example's mutable session records intact; do not replace them through inherited `Map.set()` or freeze them. The example deactivates session callbacks before disposal, attempts all pending subscriptions, cache clearing, and listener removal independently, and reports failures together. Failed handles remain in `Subscriptions` even when automatic removal or `clear()` drops the session record; retry `Unload()` before the plugin context is destroyed. This override returns `true` when a successful call released existing ownership and `false` when it was already empty and unregistered; it never retries an already released subscription.
+The engine listener calls `OnNetworkedEntityDeleted()`. For explicit removal,
+release the session's resources before calling `delete(unEntityIndex)`. Keep
+the factory-created session records mutable so cleanup can mark them inactive.
+
+`Unload()` deactivates callbacks first. It then attempts pending subscription
+disposal, cache clearing, and listener removal independently. Failures are
+reported together, and failed handles remain in `Subscriptions` for a retry
+before the plugin context ends. A successful call returns `true` when there
+was ownership to release and `false` when the dictionary was already empty
+and unregistered.
 
 ## Errors
 
-- Native `Get(nEntityIndex)`, `Has(nEntityIndex)`, and `GetPlayer(nEntityIndex)` throw when the argument is missing. `Get()` and `Has()` also require live player lookup interfaces.
-- Native `GetAll()`, `GetKeys()`, `GetValues()`, and `GetEntries()` require `IPlayerInfoManager`, `CGlobalVars`, and `IVEngineServer` edict access.
-- Native dictionary callbacks translate C++ exceptions into JavaScript errors while retaining an existing selector getter exception. Failed construction does not publish partial dictionaries, arrays or entry pairs. Existing nullable results remain unchanged; these guards neither keep player sessions alive nor guarantee allocator/OOM recovery.
-- `get()`, `has()`, `delete()`, and helper-based lookups require non-negative safe-integer indexes. Invalid values throw `TypeError` before cache access. Inherited `Map.set()` bypasses that validation.
-- `FromUserID()` and `FromIntegerHandle()` propagate errors from their native helper and from the lazy factory.
-- A default `PlayerDictionary` throws when the requested index cannot produce a live decorated player. A custom factory may cache values for any valid non-negative index.
-- Calling the inherited `PlayerDictionary.Unload()` again returns `false`; it does not silently register a new listener. Resource-owning overrides must document their retry and result policy, as this example does.
+- Native `Get(nEntityIndex)`, `Has(nEntityIndex)`, and
+  `GetPlayer(nEntityIndex)` throw when the index argument is missing.
+  `Get()` and `Has()` also require the live player lookup interfaces.
+- `GetAll()`, `GetKeys()`, `GetValues()`, and `GetEntries()` require
+  `IPlayerInfoManager`, `CGlobalVars`, and `IVEngineServer` edict access.
+  Reported construction failures abort publication of the roster.
+- Native callbacks translate C++ exceptions into JavaScript errors. An
+  exception already thrown by a selector's `Index` getter propagates intact.
+- The cache rejects invalid resolved indexes with `TypeError` before lookup
+  or deletion. Callers using inherited `Map.set()` validate the index
+  themselves.
+- `FromUserID()` and `FromIntegerHandle()` propagate helper and factory
+  errors. A default cache miss throws if the index cannot produce a live
+  decorated player. A custom factory can supply a value for any valid entity
+  index.
 
 ## Lifecycle
 
-Native roster collection calls create new containers, not one atomic snapshot shared between calls. Wrapper accessors query the current player at their saved index; they are not copied player state or proof of stable player identity. Use them on the game thread, save only needed primitive identity, and resolve and validate the current player after disconnects, map transitions, or deferred work.
+Read native wrappers on the game thread while their player is live. Save
+primitive identity for later use and resolve the current player again after
+disconnects, map transitions, or deferred work.
 
-`PlayerDictionary` caches by numeric entity index until `delete()`, `clear()`, or an observed networked-entity deletion removes an entry. Slot reuse after a missed deletion can therefore expose stale plugin-owned state.
+`PlayerDictionary` caches by numeric entity index. Entries leave through
+`delete()`, `clear()`, or a networked entity deletion event. A missed event
+can expose stale plugin state after slot reuse.
 
-`OnAutomaticallyRemoved()` runs only for the entity-deletion listener path. Direct `delete()` and `clear()` use inherited `Map` behavior and do not call it.
+`OnAutomaticallyRemoved()` runs on the entity deletion path. Before an
+explicit `delete()` or `clear()`, release resources owned by the entries.
 
-The inherited `PlayerDictionary.Unload()` unregisters only the dictionary's deletion listener. It does not clear entries and does not call `OnAutomaticallyRemoved()`. A dictionary whose values own resources must release them before `delete()`/`clear()`, or override `Unload()` as shown above.
-
-Keep `PLAYER_DICTIONARY` loaded for the lifetime of the module context. Custom dictionaries are owned by their creator. Unregister each deletion listener once, release every owned resource, and do not equate listener removal with completed resource cleanup. The example may be retried while failed cleanup remains reachable; no retry can recover a destroyed plugin context or expired native resource.
+Keep `PLAYER_DICTIONARY` loaded for the lifetime of the plugin context. The
+creator of a custom dictionary owns its cleanup. Call the inherited
+`Unload()` to unregister the deletion listener. Release and clear cached
+values explicitly or in an override. Retry failed cleanup while the context
+and its resources are still live.
 
 ## Related modules
 
-- [`entities/dictionary`](entities-dictionary.md) defines the inherited cache, handle lookup, automatic-removal, and listener lifecycle behavior.
+- [`entities/dictionary`](entities-dictionary.md) defines the inherited cache,
+  handle lookup, automatic removal, and deletion listener lifecycle.
 - [`players`](players.md) provides the decorated `Player` factory and current roster helpers.
-- [`players/entity`](players-entity.md) documents the live decorated player behavior returned by the default factory.
+- [`players/entity`](players-entity.md) documents the live player objects
+  produced by the default factory.
 - [`players/helpers`](players-helpers.md) resolves user IDs used by `FromUserID()`.
 - [`entities/helpers`](entities-helpers.md) resolves integer handles used by `FromIntegerHandle()`.
-- [`listeners`](listeners.md) supplies the networked-entity lifecycle and button subscriptions with `DisposeListener()` used by the dictionary.
+- [`listeners`](listeners.md) supplies networked entity deletion and
+  run-command subscriptions.

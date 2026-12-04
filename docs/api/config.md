@@ -22,17 +22,17 @@ The native `Root` path is converted to UTF-8 before JavaScript string creation, 
 ## Import
 
 ```js
-const g_ConfigurationAPI = require("config");
-console.log(g_ConfigurationAPI.ConfigManager, g_ConfigurationAPI.ResolveConfigPath, g_ConfigurationAPI.WriteTextFile);
+const { ConfigManager, ResolveConfigPath, WriteTextFile } = require("config");
+console.log(ConfigManager, ResolveConfigPath, WriteTextFile);
 ```
 
 ## Exports
 
 | Export | Kind | Signature |
 | --- | --- | --- |
-| `Root` | Property | Default directory formed from the game root plus `cfg/sourcejs`. |
+| `Root` | Property | The add-on root's `configs` directory, normally `addons/sourcejs/configs` under the game root. |
 | `DoesFileExist` | Function | `DoesFileExist(strFilePath)`; checks local existence, then the engine filesystem. A local directory also satisfies the first check. |
-| `ReadTextFile` | Function | `ReadTextFile(strFilePath)`; reads a local file, returning text or null when opening fails; does not use the engine filesystem fallback. |
+| `ReadTextFile` | Function | `ReadTextFile(strFilePath)` returns local file text or `null` if opening or reading fails. It uses the local filesystem. |
 | `WriteTextFile` | Function | `WriteTextFile(strFilePath, strText)`; creates parent directories, truncates/writes a local file, and returns a boolean stream-status result. UTF-8 text conversion uses an explicit byte length and preserves embedded NUL characters. Not an atomic replacement or durability guarantee. |
 | `EnsureDirectoryExists` | Function | `EnsureDirectoryExists(strDirectoryPath)`; creates local directories recursively and reports whether the resulting path is a directory. |
 | [`CommandConfigEntry`](#commandconfigentry) | Class | `new CommandConfigEntry(NameOrText, DescriptionOrLines = "", Options = {})` |
@@ -70,26 +70,26 @@ Use the named imports from `config` for these statements. The file examples targ
 
 ## `ConfigManager`
 
-`ConfigManager` owns entries and the resolved file path. The public workflow is:
+`ConfigManager` owns entries and the resolved file path.
 
 ```js
 const { ConfigManager, ResolveConfigPath } = require("config");
 
-const g_strConfigurationPath = ResolveConfigPath("gameplay.cfg");
-const g_ConfigurationManager = new ConfigManager("gameplay.cfg", { PreserveUnused: false, MaxLineLength: 48 });
-g_ConfigurationManager.SetHeaderLines(["SourceJS gameplay configuration."]);
-g_ConfigurationManager.AddConfigSection("Movement");
-g_ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.", { ValueMinimum: 100, ValueMaximum: 2000 });
-g_ConfigurationManager.AddCommandConfigEntry("exec", "Load the rotation.", { Arguments: ["sourcejs/rotation.cfg"] });
+const strConfigurationPath = ResolveConfigPath("gameplay.cfg");
+const ConfigurationManager = new ConfigManager("gameplay.cfg", { PreserveUnused: false, MaxLineLength: 48 });
+ConfigurationManager.SetHeaderLines(["SourceJS gameplay configuration."]);
+ConfigurationManager.AddConfigSection("Movement");
+ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.", { ValueMinimum: 100, ValueMaximum: 2000 });
+ConfigurationManager.AddCommandConfigEntry("exec", "Load the rotation.", { Arguments: ["sourcejs/rotation.cfg"] });
 
-const g_strRenderedConfiguration = g_ConfigurationManager.RenderConfig();
-console.log(`Configuration ${g_strConfigurationPath} preview: ${g_strRenderedConfiguration.length} UTF-16 code units.`);
+const strRenderedConfiguration = ConfigurationManager.RenderConfig();
+console.log(`Configuration ${strConfigurationPath} preview: ${strRenderedConfiguration.length} UTF-16 code units.`);
 
-const g_strWrittenPath = g_ConfigurationManager.WriteConfig();
-console.log(`Wrote ${g_strWrittenPath}`);
+const strWrittenPath = ConfigurationManager.WriteConfig();
+console.log(`Wrote ${strWrittenPath}`);
 
-const g_vecExecutionResults = g_ConfigurationManager.ExecuteConfig();
-for (const ExecutionResult of g_vecExecutionResults) {
+const vecExecutionResults = ConfigurationManager.ExecuteConfig();
+for (const ExecutionResult of vecExecutionResults) {
 	console.log(`${ExecutionResult.Kind} ${ExecutionResult.Name}: ${ExecutionResult.Success ? "ok" : "failed"}`);
 }
 ```
@@ -131,10 +131,10 @@ const {
 	ResolveConfigText,
 } = require("config");
 
-const g_ParsedConfigurationLine = ParseConfigLine("sv_gravity \"600\" // existing value");
-const g_ParsedConfiguration = ParseConfigText("sv_gravity \"600\"\nexec \"sourcejs/rotation.cfg\"");
-const g_vecUnusedConfigurationEntries = GetUnusedConfigEntries(g_ParsedConfiguration.Entries, new Set(["sv_gravity"]));
-console.log(g_ParsedConfigurationLine, g_ParsedConfiguration, g_vecUnusedConfigurationEntries);
+const ParsedConfigurationLine = ParseConfigLine("sv_gravity \"600\" // existing value");
+const ParsedConfiguration = ParseConfigText("sv_gravity \"600\"\nexec \"sourcejs/rotation.cfg\"");
+const vecUnusedConfigurationEntries = GetUnusedConfigEntries(ParsedConfiguration.Entries, new Set(["sv_gravity"]));
+console.log(ParsedConfigurationLine, ParsedConfiguration, vecUnusedConfigurationEntries);
 
 console.log(FormatConfigValue(true));
 console.log(QuoteConfigValue("Ren's server"));
@@ -156,16 +156,16 @@ const {
 	CVarConfigListManager,
 } = require("config");
 
-const g_CommandEntry = new CommandConfigEntry("exec", "Load a config.", { Arguments: ["sourcejs/rotation.cfg"] });
-const g_CVarEntry = new CVarConfigEntry("sv_gravity", 800, "World gravity.", { ValueMinimum: 100, ValueMaximum: 2000 });
-g_CVarEntry.CreateHelpList("Example gravity values").ExtendListItems(["800", "600"]);
+const CommandEntry = new CommandConfigEntry("exec", "Load a config.", { Arguments: ["sourcejs/rotation.cfg"] });
+const CVarEntry = new CVarConfigEntry("sv_gravity", 800, "World gravity.", { ValueMinimum: 100, ValueMaximum: 2000 });
+CVarEntry.CreateHelpList("Example gravity values").ExtendListItems(["800", "600"]);
 
-const g_ListManager = new CVarConfigListManager("Accepted values");
-g_ListManager.ExtendListItems(["0 - disabled", "1 - enabled"]);
+const ListManager = new CVarConfigListManager("Accepted values");
+ListManager.ExtendListItems(["0 - disabled", "1 - enabled"]);
 
-const g_Section = new ConfigSectionManager("Movement", { Width: 48 });
-const g_TextEntry = new ConfigTextEntry(["// managed by SourceJS"]);
-console.log(g_CommandEntry, g_CVarEntry, g_ListManager, g_Section, g_TextEntry);
+const Section = new ConfigSectionManager("Movement", { Width: 48 });
+const TextEntry = new ConfigTextEntry(["// managed by SourceJS"]);
+console.log(CommandEntry, CVarEntry, ListManager, Section, TextEntry);
 ```
 
 ### `CommandConfigEntry`
@@ -239,7 +239,7 @@ Resolve paths deliberately and keep contents trusted. `ResolveConfigPath` accept
 
 `RenderConfig()` reads current file contents; inspection does not freeze that state. `WriteConfig()` renders again and `ExecuteConfig()` reads again, so a preview is not a transaction or guarantee that the same values will be used. Do not print existing/rendered configuration or execution payloads when they can contain secrets. Quoting escapes backslashes and double quotes, but does not reject embedded newlines.
 
-File existence and readability are different: `DoesFileExist()` can find local directories or engine-filesystem entries that `ReadTextFile()` cannot open. A null read result means opening failed, not necessarily that the file is absent. The current reader does not separately report stream errors after opening. The writer explicitly closes its stream before checking its boolean status, but does not request durable storage synchronization; neither return value proves complete durable I/O.
+`DoesFileExist()` can find local directories and entries in the engine filesystem. `ReadTextFile()` reads local files and returns `null` on open or stream failure, so an existence check can succeed before a failed read. `WriteTextFile()` closes its stream before reporting stream status. Its success result gives no durability guarantee.
 
 ## Related files
 

@@ -22,7 +22,7 @@ failure.
 
 ## Location and purpose
 
-The implementation lives in [`packages/sourcejs/auth/backends/flatfile.js`](../../packages/sourcejs/auth/backends/flatfile.js), while the packaged authorization files live under [`packaging/runtime/cfg/sourcejs/auth/`](../../packaging/runtime/cfg/sourcejs/auth/). Use this backend when player and parent authorization records should remain in the native flat-file store instead of a database. [`src/sourcejs/modules/ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp) owns parsing, record construction, mutation, and file saves; the JavaScript class owns manager synchronization and lifecycle state.
+The implementation lives in [`packages/sourcejs/auth/backends/flatfile.js`](../../packages/sourcejs/auth/backends/flatfile.js), while the packaged authorization files live under [`packaging/runtime/addons/sourcejs/configs/auth/`](../../packaging/runtime/addons/sourcejs/configs/auth/). Use this backend when player and parent authorization records should remain in the native flat-file store instead of a database. [`src/sourcejs/modules/ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp) owns parsing, record construction, mutation, and file saves; the JavaScript class owns manager synchronization and lifecycle state.
 
 ## Import and exports
 
@@ -64,8 +64,8 @@ These checks use the named imports above and do not read authorization files:
 ```js
 const { AuthManager } = require("auth/manager");
 
-const g_mapManager = new AuthManager();
-g_mapManager.FindAndAddAvailableBackends();
+const Manager = new AuthManager();
+Manager.FindAndAddAvailableBackends();
 
 function RunAuthOperation(CallbackAction) {
 	return new Promise((Resolve, Reject) => {
@@ -81,12 +81,12 @@ function RunAuthOperation(CallbackAction) {
 }
 
 async function RunFlatFileExample() {
-	await RunAuthOperation((Callback) => g_mapManager.SetActiveBackend("flatfile", {}, Callback));
+	await RunAuthOperation((Callback) => Manager.SetActiveBackend("flatfile", {}, Callback));
 
 	try {
-		console.log(g_mapManager.Parents.size, g_mapManager.Players.size);
+		console.log(Manager.Parents.size, Manager.Players.size);
 	} finally {
-		await RunAuthOperation((Callback) => g_mapManager.Unload({}, Callback));
+		await RunAuthOperation((Callback) => Manager.Unload({}, Callback));
 	}
 }
 
@@ -103,9 +103,9 @@ RunFlatFileExample().catch(console.error);
 - Use the runtime's PascalCase state keys `Parents` and `Players` and record keys `Name`, `Permissions`, and `Parents`; the package preserves these public names.
 - Native records and their dictionaries use own data properties. Names containing null characters remain distinct, and a record named `__proto__` does not replace the dictionary's prototype. Use `Object.hasOwn()` or own-key enumeration when testing dictionary membership.
 - Player nodes are identified by a non-empty string `SteamID64`; otherwise, parent nodes require a non-empty string `Name`. A callback rejects values that provide neither identity.
-- Mutation callbacks call one of `AddPlayerPermission`, `RemovePlayerPermission`, `AddPlayerParent`, `RemovePlayerParent`, `AddParentPermission`, `RemoveParentPermission`, `AddParentParent`, or `RemoveParentParent`. Each native operation owns the required load/mutate/save work and returns a boolean through the error-first callback; the backend does not call `Save()` again.
+- Mutation callbacks call one of `AddPlayerPermission`, `RemovePlayerPermission`, `AddPlayerParent`, `RemovePlayerParent`, `AddParentPermission`, `RemoveParentPermission`, `AddParentParent`, or `RemoveParentParent`. The native operation modifies a copy of the loaded snapshot and publishes it after both file writes succeed. The backend forwards the boolean result through the error-first callback.
 - Saves write player and parent records separately, without a transaction spanning both files. A `false` result can therefore leave one file updated; do not interpret failure as a rollback.
-- A failed native file load or invalid JSON syntax stops query, mutation, and save operations before they consume or persist partial state. `FlatFileBackend` passes the native exception to its error-first callback. This does not make the subsequent two-file save atomic.
+- A failed native `Reload()`, including one caused by invalid JSON, leaves the last loaded snapshot in memory. `FlatFileBackend` reports the error through the callback for `Load()` or `Synchronize()`. Native queries continue to use the cached records. Native mutation and save operations require a successfully loaded snapshot.
 - Native flat-file reload, query, permission/parent mutation, and `Save` callbacks preserve JavaScript conversion errors and translate C++ failures into JavaScript errors. Parent permission traversal retains depth-first order and cycle detection without recursive calls; direct player permissions, the `guest` fallback, and simple-administrator grants are unchanged.
 - `PermissionAdded` and `PermissionRemoved` require `nServerID` to be an integer or `null`, but native flat-file mutation operations do not accept a server-ID argument. These values are not represented in this backend's file format.
 - `FlatFileBackend.Unload(Options, Callback)` clears only the backend's JavaScript loaded flag; it does not clear manager stores or delete authorization files. `AuthManager.Unload(Options, Callback)` clears its stores after unloading the active backend.
@@ -115,5 +115,5 @@ RunFlatFileExample().catch(console.error);
 - [`packages/sourcejs/auth/backends/flatfile.js`](../../packages/sourcejs/auth/backends/flatfile.js) defines the class and singleton.
 - [`packages/sourcejs/auth/manager.js`](../../packages/sourcejs/auth/manager.js) creates a manager-bound built-in instance and coordinates its lifecycle.
 - [`packages/sourcejs/auth.js`](../../packages/sourcejs/auth.js) exposes the same native authorization object to package consumers.
-- [`packaging/runtime/cfg/sourcejs/auth/`](../../packaging/runtime/cfg/sourcejs/auth/) contains the packaged flat-file templates.
+- [`packaging/runtime/addons/sourcejs/configs/auth/`](../../packaging/runtime/addons/sourcejs/configs/auth/) contains the packaged flat-file templates.
 - [`src/sourcejs/modules/ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp) installs all native reload, query, mutation, and save operations used by the backend.

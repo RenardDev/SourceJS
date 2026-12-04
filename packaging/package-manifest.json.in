@@ -1,6 +1,7 @@
 {
 	"Name": "SourceJS",
 	"Version": "@PROJECT_VERSION@",
+	"Author": "RenardDev",
 	"SDKBranch": "@SOURCEJS_SDK_BRANCH@",
 	"Platform": "@SOURCEJS_PLATFORM@",
 	"Architecture": "@SOURCEJS_ARCH@",

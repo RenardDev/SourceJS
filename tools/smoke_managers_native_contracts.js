@@ -79,12 +79,12 @@ const g_vecBoundaries = [
 	{ Name: "CloseSocketCallback", Failure: "SocketResultFailure", Guards: 2, Isolate: "pResultIsolate", Indent: 4, ErrorMessage: "kSocketCloseInvalidResultErrorMessage" },
 	{ Name: "SendSocketCallback", Failure: "SocketFailure", Guards: 20, ErrorMessage: "kSocketSendUnknownFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
 	{ Name: "ReceiveSocketCallback", Failure: "SocketFailure", Guards: 8, ErrorMessage: "kSocketReceiveUnknownFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
-	{ Name: "AcquireRedisClientFromCallbackInformation", Failure: "RedisFailure", Guards: 5, Result: "{}" },
+	{ Name: "AcquireRedisClientFromCallbackInformation", Failure: "RedisFailure", Guards: 5, Result: "{}", ErrorMessage: "kRedisClientLookupErrorMessage" },
 	{ Name: "ParseRedisRequestExecutionMode", Failure: "RedisFailure", Guards: 7, Result: "false", ErrorMessage: "pszCallbackErrorMessage" },
-	{ Name: "RunRedisRequest", Failure: "RedisFailure", Guards: 4, Result: "false" },
+	{ Name: "RunRedisRequest", Failure: "RedisFailure", Guards: 4, Result: "false", ErrorMessage: "kRedisRequestDispatchErrorMessage" },
 	{ Name: "RunRedisRequest", Failure: "ResultFailure", Guards: 3, Isolate: "pResultIsolate", Indent: 4, ErrorMessage: "pszInvalidResultErrorMessage" },
-	{ Name: "ParseRedisCommandArguments", Failure: "RedisFailure", Guards: 9, Result: "false" },
-	{ Name: "MakeRedisReplyValue", Failure: "RedisFailure", Guards: 10, Result: "{}" },
+	{ Name: "ParseRedisCommandArguments", Failure: "RedisFailure", Guards: 9, Result: "false", ErrorMessage: "kRedisCommandParsingErrorMessage" },
+	{ Name: "MakeRedisReplyValue", Failure: "RedisFailure", Guards: 10, Result: "{}", ErrorMessage: "kRedisReplyConversionErrorMessage" },
 	{ Name: "ParseExternalStringVectorFromValue", Failure: "ExternalFailure", Guards: 6, Result: "false", ErrorMessage: "pszExternalStringVectorErrorMessage" },
 	{ Name: "ParseExternalStringMapFromValue", Failure: "ExternalFailure", Guards: 8, Result: "false", ErrorMessage: "pszExternalStringMapContainerErrorMessage" },
 	{ Name: "ConnectRedisCallback", Failure: "RedisFailure", Guards: 7, ErrorMessage: "kUnknownRedisConnectFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
@@ -125,14 +125,14 @@ const g_vecBoundaries = [
 	{ Name: "ParseOptionalExternalStringMapProperty", Failure: "ExternalStringMapFailure", Guards: 4, ErrorMessage: "kUnknownExternalStringMapPropertyFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
 	{ Name: "ParseOptionalHTTPRequestBodyProperty", Failure: "HTTPFailure", Guards: 4, ErrorMessage: "kUnknownHTTPRequestBodyFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
 	{ Name: "ParseOptionalHTTPAuthenticationProperty", Failure: "HTTPFailure", Guards: 12, ErrorMessage: "kUnknownHTTPAuthenticationFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
-	{ Name: "ParseHTTPRequestOptions", Failure: "HTTPFailure", Guards: 22, ErrorMessage: "kUnknownHTTPRequestOptionsFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
+	{ Name: "ParseHTTPRequestOptions", Failure: "HTTPFailure", Guards: 23, ErrorMessage: "kUnknownHTTPRequestOptionsFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
 	{ Name: "MakeCPRResponseObject", Failure: "CPRResponseFailure", Guards: 20, ErrorMessage: "kUnknownCPRResponseFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
 	{ Name: "QueueCPRRequest", Failure: "CPRFailure", Guards: 8, ErrorMessage: "kUnknownRequestFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
 	{ Name: "QueueCPRRequest", Failure: "CPRResultFailure", Guards: 2, Isolate: "pResultIsolate", Indent: 4, ErrorMessage: "kInvalidResponseErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
 	{ Name: "InstallPathConstants", Failure: "PathConstantsFailure", Guards: 4, ErrorMessage: "kPathConstantsFailureErrorMessage", StandardException: "Exception", StandardErrorMessage: "Exception.what()" },
 ];
 const g_vecLifecycleOperations = [
-	{ Name: "LoadPluginCallback", Parse: "!ParsePluginNameArgument(CallbackInformation, strPluginName)", Invoke: "const bool bPluginLoaded = g_Application.GetPluginManager().Load(strPluginName);", Result: "bPluginLoaded" },
+	{ Name: "LoadPluginCallback", Parse: "!ParsePluginNameArgument(CallbackInformation, kInvalidNameErrorMessage, strPluginName)", Invoke: "const bool bPluginLoaded = g_Application.GetPluginManager().Load(strPluginName);", Result: "bPluginLoaded", Diagnostic: "plugins.LoadPlugin(strPluginName) expects a non-empty plugin name string." },
 	{ Name: "UnloadPluginCallback", Parse: "!ParsePluginSelectorArgument(CallbackInformation, kInvalidPluginUnloadSelectorErrorMessage, strPluginSelector)", Invoke: "const bool bPluginUnloaded = g_Application.GetPluginManager().Unload(strPluginSelector);", Result: "bPluginUnloaded", Diagnostic: "plugins.UnloadPlugin(PluginSelector) expects a non-empty plugin name or positive one-based index." },
 	{ Name: "ReloadPluginCallback", Parse: "!ParsePluginSelectorArgument(CallbackInformation, kInvalidPluginReloadSelectorErrorMessage, strPluginSelector)", Invoke: "const bool bPluginReloaded = g_Application.GetPluginManager().Reload(strPluginSelector);", Result: "bPluginReloaded", Diagnostic: "plugins.ReloadPlugin(PluginSelector) expects a non-empty plugin name or positive one-based index." },
 	{ Name: "UnloadAllPluginsCallback", Invoke: "g_Application.GetPluginManager().UnloadAll();", Result: "true" },
@@ -162,9 +162,15 @@ const g_vecChecks = [
 	},
 	{
 		Name: "ParsePluginNameArgument",
-		Fragments: ["kPluginNameArgumentIndex = 0;", "kPluginNameRequiredArgumentCount = 1;", 'kInvalidPluginNameErrorMessage = "plugins.LoadPlugin(strPluginName) expects a non-empty plugin name string.";', "if (CallbackInformation.Length() < kPluginNameRequiredArgumentCount) {\n\t\t\t\tRethrowV8InstallationFailure(pIsolate, ManagerFailure, kInvalidPluginNameErrorMessage);\n\t\t\t\treturn false;", "if (!LocalPluginNameValue->IsString()) {\n\t\t\t\tRethrowV8InstallationFailure(pIsolate, ManagerFailure, kInvalidPluginNameErrorMessage);\n\t\t\t\treturn false;", "if (strPluginName.empty()) {\n\t\t\t\tRethrowV8InstallationFailure(pIsolate, ManagerFailure, kInvalidPluginNameErrorMessage);\n\t\t\t\treturn false;"],
+		Fragments: ["kPluginNameArgumentIndex = 0;", "kPluginNameRequiredArgumentCount = 1;", "if (CallbackInformation.Length() < kPluginNameRequiredArgumentCount) {\n\t\t\t\tRethrowV8InstallationFailure(pIsolate, ManagerFailure, pszInvalidPluginNameErrorMessage);\n\t\t\t\treturn false;", "if (!LocalPluginNameValue->IsString()) {\n\t\t\t\tRethrowV8InstallationFailure(pIsolate, ManagerFailure, pszInvalidPluginNameErrorMessage);\n\t\t\t\treturn false;", "if (strPluginName.empty()) {\n\t\t\t\tRethrowV8InstallationFailure(pIsolate, ManagerFailure, pszInvalidPluginNameErrorMessage);\n\t\t\t\treturn false;"],
 		Order: ["if (ManagerFailure.HasCaught()", "if (CallbackInformation.Length() < kPluginNameRequiredArgumentCount)", "if (LocalPluginNameValue.IsEmpty() || ManagerFailure.HasCaught()", "if (!LocalPluginNameValue->IsString())", "ValueToString(pIsolate, LocalPluginNameValue);\n\t\t\tif (ManagerFailure.HasCaught()", "if (strPluginName.empty())", "strPluginNameOut = std::move(strPluginName);", "return true;"],
 		Forbidden: ["->ToString(", "strPluginNameOut.clear("],
+	},
+	{
+		Name: "ReadPluginStateCallback",
+		Fragments: ['"plugins.ReadPluginState(strPluginName) expects a non-empty plugin name string."'],
+		Order: ["!ParsePluginNameArgument(CallbackInformation, kInvalidNameErrorMessage, strPluginName)", "g_Application.GetPluginManager().ReadState(strPluginName, strState)", "v8::JSON::Parse(LocalContext, LocalStateText).ToLocal(&LocalState)", "CallbackInformation.GetReturnValue().Set(LocalState);"],
+		Forbidden: ["->ToString("],
 	},
 	{
 		Name: "ParsePluginSelectorArgument",
@@ -241,25 +247,32 @@ const g_vecChecks = [
 	{
 		Name: "ParseOptionalExternalStringProperty",
 		Fragments: ["if (IsValueNullish(LocalExternalStringPropertyValue)) {\n\t\t\t\treturn true;"],
-		Order: ["if (ExternalFailure.HasCaught()", "MakeString(pIsolate, pszExternalStringPropertyName);", "if (LocalExternalStringPropertyName.IsEmpty() || ExternalFailure.HasCaught()", "!LocalExternalObject->Get(LocalContext, LocalExternalStringPropertyName).ToLocal(&LocalExternalStringPropertyValue) || LocalExternalStringPropertyValue.IsEmpty() || ExternalFailure.HasCaught()", "if (IsValueNullish(LocalExternalStringPropertyValue))", "std::string strExternalString {};", "ParseExternalStringFromValue(pIsolate, LocalExternalStringPropertyValue, pszInvalidExternalStringValueErrorMessage, bAllowEmptyExternalString, strExternalString);\n\t\t\tif (ExternalFailure.HasCaught()", "if (!bStringParsed)", "strExternalStringOut = std::move(strExternalString);", "\n\t\t\treturn true;"],
+		Order: ["if (ExternalFailure.HasCaught()", "MakeString(pIsolate, pszExternalStringPropertyName, v8::NewStringType::kInternalized);", "if (LocalExternalStringPropertyName.IsEmpty() || ExternalFailure.HasCaught()", "!LocalExternalObject->Get(LocalContext, LocalExternalStringPropertyName).ToLocal(&LocalExternalStringPropertyValue) || LocalExternalStringPropertyValue.IsEmpty() || ExternalFailure.HasCaught()", "if (IsValueNullish(LocalExternalStringPropertyValue))", "std::string strExternalString {};", "ParseExternalStringFromValue(pIsolate, LocalExternalStringPropertyValue, pszInvalidExternalStringValueErrorMessage, bAllowEmptyExternalString, strExternalString);\n\t\t\tif (ExternalFailure.HasCaught()", "if (!bStringParsed)", "strExternalStringOut = std::move(strExternalString);", "\n\t\t\treturn true;"],
 		Forbidden: ["strExternalStringOut.clear(", "bAllowEmptyExternalString, strExternalStringOut)", "return ParseExternalStringFromValue("],
 	},
 	{
 		Name: "ParseOptionalExternalBooleanProperty",
 		Fragments: ["if (IsValueNullish(LocalExternalBooleanPropertyValue)) {\n\t\t\t\treturn true;", "if (!LocalExternalBooleanPropertyValue->IsBoolean()) {\n\t\t\t\tRethrowV8InstallationFailure(pIsolate, ExternalFailure, pszInvalidExternalBooleanValueErrorMessage);"],
-		Order: ["if (ExternalFailure.HasCaught()", "MakeString(pIsolate, pszExternalBooleanPropertyName);", "if (LocalExternalBooleanPropertyName.IsEmpty() || ExternalFailure.HasCaught()", "!LocalExternalObject->Get(LocalContext, LocalExternalBooleanPropertyName).ToLocal(&LocalExternalBooleanPropertyValue) || LocalExternalBooleanPropertyValue.IsEmpty() || ExternalFailure.HasCaught()", "if (IsValueNullish(LocalExternalBooleanPropertyValue))", "if (!LocalExternalBooleanPropertyValue->IsBoolean())", "LocalExternalBooleanPropertyValue->BooleanValue(pIsolate);\n\t\t\tif (ExternalFailure.HasCaught()", "bExternalBooleanOut = bExternalBoolean;", "\n\t\t\treturn true;"],
+		Order: ["if (ExternalFailure.HasCaught()", "MakeString(pIsolate, pszExternalBooleanPropertyName, v8::NewStringType::kInternalized);", "if (LocalExternalBooleanPropertyName.IsEmpty() || ExternalFailure.HasCaught()", "!LocalExternalObject->Get(LocalContext, LocalExternalBooleanPropertyName).ToLocal(&LocalExternalBooleanPropertyValue) || LocalExternalBooleanPropertyValue.IsEmpty() || ExternalFailure.HasCaught()", "if (IsValueNullish(LocalExternalBooleanPropertyValue))", "if (!LocalExternalBooleanPropertyValue->IsBoolean())", "LocalExternalBooleanPropertyValue->BooleanValue(pIsolate);\n\t\t\tif (ExternalFailure.HasCaught()", "bExternalBooleanOut = bExternalBoolean;", "\n\t\t\treturn true;"],
 		Forbidden: ["bExternalBooleanOut = false;", "bExternalBooleanOut = LocalExternalBooleanPropertyValue"],
 	},
 	{
 		Name: "ParseExternalInt32FromValue",
-		Fragments: ["if (IsValueNullish(LocalExternalInt32Value)) {\n\t\t\t\tRethrowV8InstallationFailure(pIsolate, ExternalFailure, pszInvalidExternalInt32ValueErrorMessage);", "if (!std::isfinite(dblExternalInt32Value) || (std::floor(dblExternalInt32Value) != dblExternalInt32Value) || (dblExternalInt32Value < static_cast<double>(std::numeric_limits<int>::min())) || (dblExternalInt32Value > static_cast<double>(std::numeric_limits<int>::max())) || ExternalFailure.HasCaught()"],
+		Fragments: [
+			"if (IsValueNullish(LocalExternalInt32Value)) {\n\t\t\t\tRethrowV8InstallationFailure(pIsolate, ExternalFailure, pszInvalidExternalInt32ValueErrorMessage);",
+			"constexpr double kMinimumExternalInt32Value = static_cast<double>(std::numeric_limits<int>::min());",
+			"constexpr double kMaximumExternalInt32Value = static_cast<double>(std::numeric_limits<int>::max());",
+			"static_assert(std::numeric_limits<int>::digits == std::numeric_limits<std::int32_t>::digits);",
+			"static_assert(std::numeric_limits<int>::digits <= std::numeric_limits<double>::digits);",
+			"if (!std::isfinite(dblExternalInt32Value) || (std::floor(dblExternalInt32Value) != dblExternalInt32Value) ||\n\t\t\t\t(dblExternalInt32Value < kMinimumExternalInt32Value) || (dblExternalInt32Value > kMaximumExternalInt32Value) ||\n\t\t\t\tExternalFailure.HasCaught()",
+		],
 		Order: ["if (ExternalFailure.HasCaught()", "if (LocalExternalInt32Value.IsEmpty() || ExternalFailure.HasCaught()", "if (IsValueNullish(LocalExternalInt32Value))", "if (!LocalExternalInt32Value->IsNumber())", "LocalExternalInt32Value.As<v8::Number>();", "if (LocalExternalInt32Number.IsEmpty() || ExternalFailure.HasCaught()", "LocalExternalInt32Number->Value();", "if (!std::isfinite(dblExternalInt32Value)", "nExternalInt32Out = static_cast<int>(dblExternalInt32Value);", "return true;"],
 		Forbidden: ["->Int32Value(", "nExternalInt32Out = 0;"],
 	},
 	{
 		Name: "ParseOptionalExternalInt32Property",
 		Fragments: ["if (IsValueNullish(LocalExternalInt32PropertyValue)) {\n\t\t\t\treturn true;"],
-		Order: ["if (ExternalFailure.HasCaught()", "MakeString(pIsolate, pszExternalInt32PropertyName);", "if (LocalExternalInt32PropertyName.IsEmpty() || ExternalFailure.HasCaught()", "!LocalExternalObject->Get(LocalContext, LocalExternalInt32PropertyName).ToLocal(&LocalExternalInt32PropertyValue) || LocalExternalInt32PropertyValue.IsEmpty() || ExternalFailure.HasCaught()", "if (IsValueNullish(LocalExternalInt32PropertyValue))", "int nExternalInt32 = 0;", "ParseExternalInt32FromValue(pIsolate, LocalExternalInt32PropertyValue, pszInvalidExternalInt32ValueErrorMessage, nExternalInt32);\n\t\t\tif (ExternalFailure.HasCaught()", "if (!bIntegerParsed)", "nExternalInt32Out = nExternalInt32;", "\n\t\t\treturn true;"],
+		Order: ["if (ExternalFailure.HasCaught()", "MakeString(pIsolate, pszExternalInt32PropertyName, v8::NewStringType::kInternalized);", "if (LocalExternalInt32PropertyName.IsEmpty() || ExternalFailure.HasCaught()", "!LocalExternalObject->Get(LocalContext, LocalExternalInt32PropertyName).ToLocal(&LocalExternalInt32PropertyValue) || LocalExternalInt32PropertyValue.IsEmpty() || ExternalFailure.HasCaught()", "if (IsValueNullish(LocalExternalInt32PropertyValue))", "int nExternalInt32 = 0;", "ParseExternalInt32FromValue(pIsolate, LocalExternalInt32PropertyValue, pszInvalidExternalInt32ValueErrorMessage, nExternalInt32);\n\t\t\tif (ExternalFailure.HasCaught()", "if (!bIntegerParsed)", "nExternalInt32Out = nExternalInt32;", "\n\t\t\treturn true;"],
 		Forbidden: ["nExternalInt32Out = 0;", "pszInvalidExternalInt32ValueErrorMessage, nExternalInt32Out)", "return ParseExternalInt32FromValue("],
 	},
 	{
@@ -289,7 +302,7 @@ const g_vecChecks = [
 	{
 		Name: "RunAsyncRequest",
 		Fragments: ["auto Task = [Operation = std::move(Operation)]() mutable -> AsyncRequestResult {", "RequestResult.m_Value = Operation();", "auto ConvertResult = [pszInvalidResultErrorMessage, Converter]", "if (!pResultIsolate || LocalResultContext.IsEmpty())", "auto* const pResult = std::any_cast<TResult>(&ResultValue);", "v8::MaybeLocal<v8::Value> const MaybeResultValue = Converter(pResultIsolate, LocalResultContext, *pResult);"],
-		Order: ["if (AsyncFailure.HasCaught()", "!pRuntime->GetCurrentPluginName(pIsolate, strPluginName) || AsyncFailure.HasCaught()", "auto Task =", "auto ConvertResult =", "std::any_cast<TResult>(&ResultValue);", "if (!pResult || ResultFailure.HasCaught()", "MaybeResultValue = Converter(", "if (!MaybeResultValue.ToLocal(&LocalResultValue) || LocalResultValue.IsEmpty() || ResultFailure.HasCaught()", "return LocalResultValue;", "if (ExecutionMode.m_bBlocking)", "pRuntime->RunBlockingRequest(ExecutionMode.m_CallbackFunction, Task, ConvertResult);", "if (!bRequestRan || AsyncFailure.HasCaught()", "pRuntime->QueueAsyncRequest(ExecutionMode.m_CallbackFunction, Task, ConvertResult);", "if (!bRequestQueued || AsyncFailure.HasCaught()"],
+		Order: ["if (AsyncFailure.HasCaught()", "!pRuntime->GetCurrentPluginName(pIsolate, strPluginName) || AsyncFailure.HasCaught()", "auto Task =", "auto ConvertResult =", "std::any_cast<TResult>(&ResultValue);", "if (!pResult || ResultFailure.HasCaught()", "MaybeResultValue = Converter(", "if (!MaybeResultValue.ToLocal(&LocalResultValue) || LocalResultValue.IsEmpty() || ResultFailure.HasCaught()", "return LocalResultValue;", "if (ExecutionMode.m_bBlocking)", "pRuntime->RunBlockingRequest(ExecutionMode.m_CallbackFunction, Task, ConvertResult);", "if (!bRequestRan || AsyncFailure.HasCaught()", "pRuntime->QueueAsyncRequest(ExecutionMode.m_CallbackFunction, std::move(Task), ConvertResult);", "if (!bRequestQueued || AsyncFailure.HasCaught()"],
 		Forbidden: ["ThrowError(", "TResult const* const pResult", "return Converter("],
 	},
 	{
@@ -312,8 +325,8 @@ const g_vecChecks = [
 	},
 	{
 		Name: "MakeSOCIRowObject",
-		Fragments: ["for (auto const& SOCIColumn : vecSOCIQueryColumns)", "LocalSOCIRowObject->CreateDataProperty(LocalContext, LocalSOCIColumnName, LocalSOCIColumnValue);"],
-		Order: ["if (SOCIFailure.HasCaught()", "v8::Object::New(pIsolate);", "if (LocalSOCIRowObject.IsEmpty() || SOCIFailure.HasCaught()", "for (auto const& SOCIColumn", "MakeSOCIQueryValue(pIsolate, SOCIColumn.m_Value);", "if (LocalSOCIColumnValue.IsEmpty() || SOCIFailure.HasCaught()", "MakeString(pIsolate, SOCIColumn.m_strName);", "if (LocalSOCIColumnName.IsEmpty() || SOCIFailure.HasCaught()", "LocalSOCIRowObject->CreateDataProperty(", "if (!MaybeCreationResult.FromMaybe(false) || SOCIFailure.HasCaught()", "return LocalSOCIRowObject;"],
+		Fragments: ["assert(vecCachedColumnNames.size() == spnColumnLayout.size());", "(unColumnIndex < spnColumnLayout.size()) && (spnColumnLayout[unColumnIndex].m_strName == SOCIColumn.m_strName)", "LocalSOCIRowObject->CreateDataProperty(LocalContext, LocalSOCIColumnName, LocalSOCIColumnValue);"],
+		Order: ["if (SOCIFailure.HasCaught()", "v8::Object::New(pIsolate);", "if (LocalSOCIRowObject.IsEmpty() || SOCIFailure.HasCaught()", "unColumnIndex < vecSOCIQueryColumns.size()", "MakeSOCIQueryValue(pIsolate, SOCIColumn.m_Value);", "if (LocalSOCIColumnValue.IsEmpty() || SOCIFailure.HasCaught()", "bMatchingName ? vecCachedColumnNames[unColumnIndex].Get(pIsolate)", "LocalCachedColumnName.IsEmpty() ? MakeString(pIsolate, SOCIColumn.m_strName) : LocalCachedColumnName;", "if (LocalSOCIColumnName.IsEmpty() || SOCIFailure.HasCaught()", "vecCachedColumnNames[unColumnIndex].Reset(pIsolate, LocalSOCIColumnName);", "LocalSOCIRowObject->CreateDataProperty(", "if (!MaybeCreationResult.FromMaybe(false) || SOCIFailure.HasCaught()", "return LocalSOCIRowObject;"],
 		Forbidden: ["SetValue(", "->Set(", "m_strName.c_str("],
 	},
 	{
@@ -352,21 +365,27 @@ const g_vecChecks = [
 	{
 		Name: "QuerySOCICallback",
 		Fragments: ["constexpr std::size_t kMaximumSOCIRowCount = std::numeric_limits<std::uint32_t>::max();", "SOCIStatement.exchange(soci::into(SOCIRow));", "for (auto const& vecSOCIQueryColumns : vecSOCIRows)"],
-		Order: ["auto ConvertResult =", "if (vecSOCIRows.size() > kMaximumSOCIRowCount)", "v8::Array::New(pResultIsolate);", "if (LocalSOCIRowsArray.IsEmpty() || SOCIResultFailure.HasCaught()", "std::uint32_t unSOCIRowIndex = 0;", "MakeSOCIRowObject(pResultIsolate, LocalResultContext, vecSOCIQueryColumns);", "if (LocalSOCIRowObject.IsEmpty() || SOCIResultFailure.HasCaught()", "LocalSOCIRowsArray->CreateDataProperty(LocalResultContext, unSOCIRowIndex, LocalSOCIRowObject);", "if (!MaybeCreationResult.FromMaybe(false) || SOCIResultFailure.HasCaught()", "++unSOCIRowIndex;", "return LocalSOCIRowsArray;"],
+		Order: ["auto ConvertResult =", "if (vecSOCIRows.size() > kMaximumSOCIRowCount)", "v8::Array::New(pResultIsolate);", "if (LocalSOCIRowsArray.IsEmpty() || SOCIResultFailure.HasCaught()", "spnColumnLayout = (vecSOCIRows.size() > 1) ? std::span<SOCIQueryColumn const>(vecSOCIRows.front()) : std::span<SOCIQueryColumn const> {};", "std::vector<v8::Global<v8::String>> vecCachedColumnNames(spnColumnLayout.size());", "std::uint32_t unSOCIRowIndex = 0;", "MakeSOCIRowObject(pResultIsolate, LocalResultContext, vecSOCIQueryColumns, spnColumnLayout, vecCachedColumnNames);", "if (LocalSOCIRowObject.IsEmpty() || SOCIResultFailure.HasCaught()", "LocalSOCIRowsArray->CreateDataProperty(LocalResultContext, unSOCIRowIndex, LocalSOCIRowObject);", "if (!MaybeCreationResult.FromMaybe(false) || SOCIResultFailure.HasCaught()", "++unSOCIRowIndex;", "return LocalSOCIRowsArray;"],
 		Forbidden: ["LocalSOCIRowsArray->Set("],
 	},
 	...[
-		{ Name: "GetSOCIBackendNameCallback", Role: "BackendName", Export: "GetBackendName", ArgumentCount: 1, ResultType: "std::string", Capture: "SOCISessionRecordOwner", Invoke: "return SOCISessionRecordOwner->m_pSession->get_backend_name();", Result: "return LocalSOCIBackendName;" },
-		{ Name: "GetSOCILastInsertIDCallback", Role: "LastInsertID", Export: "LastInsertId", ArgumentCount: 2, ResultType: "std::int64_t", Capture: "SOCISessionRecordOwner, strSOCITableName", Parse: "!ParseRequiredExternalStringArgument(CallbackInformation, kSOCILastInsertIDTableNameArgumentIndex, kSOCILastInsertIDInvalidTableNameErrorMessage, kSOCILastInsertIDAllowEmptyTableName, strSOCITableName)", Invoke: "if (!SOCISessionRecordOwner->m_pSession->get_last_insert_id(strSOCITableName, nSOCILastInsertID))", Result: "return MakeExternalInt64Value(pResultIsolate, nSOCILastInsertID);" },
-		{ Name: "GetSOCINextSequenceValueCallback", Role: "NextSequenceValue", Export: "GetNextSequenceValue", ArgumentCount: 2, ResultType: "std::int64_t", Capture: "SOCISessionRecordOwner, strSOCISequenceName", Parse: "!ParseRequiredExternalStringArgument(CallbackInformation, kSOCINextSequenceValueNameArgumentIndex, kSOCINextSequenceValueInvalidNameErrorMessage, kSOCINextSequenceValueAllowEmptyName, strSOCISequenceName)", Invoke: "if (!SOCISessionRecordOwner->m_pSession->get_next_sequence_value(strSOCISequenceName, nSOCINextSequenceValue))", Result: "return MakeExternalInt64Value(pResultIsolate, nSOCINextSequenceValue);" },
-		{ Name: "BeginSOCICallback", Role: "Transaction", Export: "Begin", ArgumentCount: 1, ResultType: "bool", Capture: "SOCISessionRecordOwner", Invoke: "SOCISessionRecordOwner->m_pSession->begin();", Result: "return v8::Boolean::New(pResultIsolate, bSucceeded);" },
-		{ Name: "CommitSOCICallback", Role: "Commit", Export: "Commit", ArgumentCount: 1, ResultType: "bool", Capture: "SOCISessionRecordOwner", Invoke: "SOCISessionRecordOwner->m_pSession->commit();", Result: "return v8::Boolean::New(pResultIsolate, bSucceeded);" },
-		{ Name: "RollbackSOCICallback", Role: "Rollback", Export: "Rollback", ArgumentCount: 1, ResultType: "bool", Capture: "SOCISessionRecordOwner", Invoke: "SOCISessionRecordOwner->m_pSession->rollback();", Result: "return v8::Boolean::New(pResultIsolate, bSucceeded);" },
-		{ Name: "ReconnectSOCICallback", Role: "Reconnect", Export: "Reconnect", ArgumentCount: 1, ResultType: "bool", Capture: "SOCISessionRecordOwner", Invoke: "SOCISessionRecordOwner->m_pSession->reconnect();", Result: "return v8::Boolean::New(pResultIsolate, bSucceeded);" },
-		{ Name: "IsSOCIConnectedCallback", Role: "Connected", Export: "IsConnected", ArgumentCount: 1, ResultType: "bool", Capture: "SOCISessionRecordOwner", Invoke: "return SOCISessionRecordOwner->m_pSession->is_connected();", Result: "return v8::Boolean::New(pResultIsolate, bConnected);" },
+		{ Name: "GetSOCIBackendNameCallback", Role: "BackendName", Export: "GetBackendName", ArgumentCount: 1, OptionalArgumentCountName: "kSOCIBackendNameOptionalArgumentCount", ResultType: "std::string", Capture: "SOCISessionRecordOwner", Invoke: "return SOCISessionRecordOwner->m_pSession->get_backend_name();", Result: "return LocalSOCIBackendName;" },
+		{ Name: "GetSOCILastInsertIDCallback", Role: "LastInsertID", Export: "LastInsertId", ArgumentCount: 2, OptionalArgumentCountName: "kSOCILastInsertIDOptionalArgumentCount", ResultType: "std::int64_t", Capture: "SOCISessionRecordOwner, strSOCITableName", Parse: "!ParseRequiredExternalStringArgument(CallbackInformation, kSOCILastInsertIDTableNameArgumentIndex, kSOCILastInsertIDInvalidTableNameErrorMessage, kSOCILastInsertIDAllowEmptyTableName, strSOCITableName)", Invoke: "if (!SOCISessionRecordOwner->m_pSession->get_last_insert_id(strSOCITableName, nSOCILastInsertID))", Result: "return MakeExternalInt64Value(pResultIsolate, nSOCILastInsertID);" },
+		{ Name: "GetSOCINextSequenceValueCallback", Role: "NextSequenceValue", Export: "GetNextSequenceValue", ArgumentCount: 2, OptionalArgumentCountName: "kSOCINextSequenceValueOptionalArgumentCount", ResultType: "std::int64_t", Capture: "SOCISessionRecordOwner, strSOCISequenceName", Parse: "!ParseRequiredExternalStringArgument(CallbackInformation, kSOCINextSequenceValueNameArgumentIndex, kSOCINextSequenceValueInvalidNameErrorMessage, kSOCINextSequenceValueAllowEmptyName, strSOCISequenceName)", Invoke: "if (!SOCISessionRecordOwner->m_pSession->get_next_sequence_value(strSOCISequenceName, nSOCINextSequenceValue))", Result: "return MakeExternalInt64Value(pResultIsolate, nSOCINextSequenceValue);" },
+		{ Name: "BeginSOCICallback", Role: "Transaction", Export: "Begin", ArgumentCount: 1, OptionalArgumentCountName: "kSOCITransactionOptionalArgumentCount", ResultType: "bool", Capture: "SOCISessionRecordOwner", Invoke: "SOCISessionRecordOwner->m_pSession->begin();", Result: "return v8::Boolean::New(pResultIsolate, bSucceeded);" },
+		{ Name: "CommitSOCICallback", Role: "Commit", Export: "Commit", ArgumentCount: 1, OptionalArgumentCountName: "kSOCICommitOptionalArgumentCount", ResultType: "bool", Capture: "SOCISessionRecordOwner", Invoke: "SOCISessionRecordOwner->m_pSession->commit();", Result: "return v8::Boolean::New(pResultIsolate, bSucceeded);" },
+		{ Name: "RollbackSOCICallback", Role: "Rollback", Export: "Rollback", ArgumentCount: 1, OptionalArgumentCountName: "kSOCIRollbackOptionalArgumentCount", ResultType: "bool", Capture: "SOCISessionRecordOwner", Invoke: "SOCISessionRecordOwner->m_pSession->rollback();", Result: "return v8::Boolean::New(pResultIsolate, bSucceeded);" },
+		{ Name: "ReconnectSOCICallback", Role: "Reconnect", Export: "Reconnect", ArgumentCount: 1, OptionalArgumentCountName: "kSOCIReconnectOptionalArgumentCount", ResultType: "bool", Capture: "SOCISessionRecordOwner", Invoke: "SOCISessionRecordOwner->m_pSession->reconnect();", Result: "return v8::Boolean::New(pResultIsolate, bSucceeded);" },
+		{ Name: "IsSOCIConnectedCallback", Role: "Connected", Export: "IsConnected", ArgumentCount: 1, OptionalArgumentCountName: "kSOCIConnectedOptionalArgumentCount", ResultType: "bool", Capture: "SOCISessionRecordOwner", Invoke: "return SOCISessionRecordOwner->m_pSession->is_connected();", Result: "return v8::Boolean::New(pResultIsolate, bConnected);" },
 	].map(Request => ({
 		Name: Request.Name,
-		Fragments: ["kSOCI" + Request.Role + "RequiredArgumentCount = " + Request.ArgumentCount + ";", "kSOCI" + Request.Role + "RequiredArgumentCount, 0, kSOCI" + Request.Role + "InvalidArgumentsErrorMessage, kSOCI" + Request.Role + "BlockingOptionErrorMessage, ExecutionMode)", "if (!pResultIsolate || LocalResultContext.IsEmpty()) {\n\t\t\t\t\treturn {};", "// Session IO is serialized on workers; callbacks run after this lock is released."],
+		Fragments: [
+			"kSOCI" + Request.Role + "RequiredArgumentCount = " + Request.ArgumentCount + ";",
+			...(Request.OptionalArgumentCountName ? [Request.OptionalArgumentCountName + " = 0;"] : []),
+			"kSOCI" + Request.Role + "RequiredArgumentCount, " + (Request.OptionalArgumentCountName ?? "0") + ", kSOCI" + Request.Role + "InvalidArgumentsErrorMessage, kSOCI" + Request.Role + "BlockingOptionErrorMessage, ExecutionMode)",
+			"if (!pResultIsolate || LocalResultContext.IsEmpty()) {\n\t\t\t\t\treturn {};",
+			"// Session IO is serialized on workers; callbacks run after this lock is released.",
+		],
 		Order: ["v8::TryCatch SOCIFailure(pIsolate);", "GetRuntimeFromCallbackInformation(CallbackInformation);", "!ParseAsyncRequestExecutionMode(", "RequireSOCISessionRecordFromCallbackInformation(CallbackInformation);", "if (!SOCISessionRecordOwner || SOCIFailure.HasCaught()", ...(Request.Parse ? [Request.Parse + " || SOCIFailure.HasCaught()"] : []), "auto Operation = [" + Request.Capture + "]() -> " + Request.ResultType + " {", "std::lock_guard<std::mutex> Lock(SOCISessionRecordOwner->m_Mutex);", "if (!SOCISessionRecordOwner->m_pSession)", 'throw std::runtime_error("soci.' + Request.Export + ' cannot use a closed session.");', Request.Invoke, "auto ConvertResult =", Request.Result, "!RunAsyncRequest<" + Request.ResultType + ">("],
 		Forbidden: ["ThrowError("],
 	})),
@@ -393,13 +412,38 @@ const g_vecChecks = [
 	].map(Request => ({
 		Name: Request.Name + "SocketCallback",
 		Fragments: ["kSocket" + Request.Name + "RequiredArgumentCount = " + Request.Count + ";", "kSocket" + Request.Name + "OptionalArgumentCount = 0;", "if (!pResultIsolate || LocalResultContext.IsEmpty()) {\n\t\t\t\t\treturn {};"],
-		Order: ["v8::TryCatch SocketFailure(pIsolate);", "!ParseAsyncRequestExecutionMode(", "GetRuntimeFromCallbackInformation(CallbackInformation);", "if (!pRuntime || SocketFailure.HasCaught()", "auto Operation =", "auto ConvertResult =", "!RunAsyncRequest<" + Request.Result + ">("],
+		Order: ["v8::TryCatch SocketFailure(pIsolate);", "!ParseAsyncRequestExecutionMode(", "GetRuntimeFromCallbackInformation(CallbackInformation);", "if (!pRuntime || SocketFailure.HasCaught()", "auto Operation =", "auto ConvertResult =", "!RunSocketRequest<" + Request.Result + ">(CallbackInformation, pRuntime, pIsolate, ExecutionMode, "],
 		Forbidden: ["ThrowError("],
 	})),
 	{
 		Name: "ConnectSocketCallback",
-		Fragments: ["kMinimumSocketPort = 1;", "kMaximumSocketPort = 65535;", "if (strHost.find('\\0') != std::string::npos)", "if (!bConnected || (SocketConnectionRecordOwner->m_hSocket == kInvalidNativeSocketHandle))", "if (!bConnectionRegistered)"],
-		Order: ["!ParseRequiredExternalStringArgument(", "if (LocalContext.IsEmpty() || SocketFailure.HasCaught()", "if (LocalPortValue.IsEmpty() || SocketFailure.HasCaught()", "!GetIntegerFromValue(LocalContext, LocalPortValue, nPort)", "!RequireExternalPluginName(", "AllocateExternalHandle();", "std::make_shared<SocketConnectionRecord>();", "auto Operation =", "ConnectNativeSocket(*SocketConnectionRecordOwner, strHost, nPort);", "auto ConvertResult =", "v8::Integer::New(pResultIsolate, nSocketConnectionHandle);", "if (LocalConnectionHandle.IsEmpty() || SocketResultFailure.HasCaught()", "GetSocketConnections().emplace(nSocketConnectionHandle, SocketConnectionRecordOwner).second;", "if (!bConnectionRegistered)", "return LocalConnectionHandle;"],
+		Fragments: [
+			"kSocketConnectAllowEmptyHost = false;",
+			"kMinimumSocketPort = 1;",
+			"kMaximumSocketPort = 65535;",
+			"kSocketConnectInvalidHostErrorMessage, kSocketConnectAllowEmptyHost, strHost)",
+			"if (strHost.find('\\0') != std::string::npos)",
+		],
+		Order: [
+			"!ParseRequiredExternalStringArgument(",
+			"if (LocalContext.IsEmpty() || SocketFailure.HasCaught()",
+			"if (LocalPortValue.IsEmpty() || SocketFailure.HasCaught()",
+			"!GetIntegerFromValue(LocalContext, LocalPortValue, nPort)",
+			"!RequireExternalPluginName(",
+			"AllocateExternalHandle();",
+			"std::make_shared<SocketConnectionRecord>();",
+			"auto Operation =",
+			"ConnectNativeSocket(*SocketConnectionRecordOwner, strHost, nPort, Request);",
+			"auto ConvertResult =",
+			"std::lock_guard<std::mutex> ConnectionStateLock(SocketConnectionRecordOwner->m_Mutex);",
+			"bSocketOpen = !SocketConnectionRecordOwner->m_bClosing && (SocketConnectionRecordOwner->m_hSocket != kInvalidNativeSocketHandle);",
+			"if (!bConnected || !bSocketOpen)",
+			"v8::Integer::New(pResultIsolate, nSocketConnectionHandle);",
+			"if (LocalConnectionHandle.IsEmpty() || SocketResultFailure.HasCaught()",
+			"GetSocketConnections().emplace(nSocketConnectionHandle, SocketConnectionRecordOwner).second;",
+			"if (!bConnectionRegistered)",
+			"return LocalConnectionHandle;",
+		],
 		Forbidden: ["GetSocketConnections()[", "return v8::Integer::New("],
 	},
 	{
@@ -410,14 +454,14 @@ const g_vecChecks = [
 	},
 	{
 		Name: "SendSocketCallback",
-		Fragments: ["if (!LocalByteValue->IsNumber())", "if (!std::isfinite(dblByteValue) || (std::floor(dblByteValue) != dblByteValue) || (dblByteValue < kMinimumSocketByteValue) || (dblByteValue > kMaximumSocketByteValue) || SocketFailure.HasCaught()", "if (strCurrentPluginName != SocketConnectionRecordOwner->m_strPluginName)", "// Same-direction IO is serialized on workers; callbacks run after this lock is released.", "if (vecDataBytes.empty()) {\n\t\t\t\t\treturn 0;"],
-		Order: ["RequireSocketConnectionFromCallbackInformation(", "if (LocalContext.IsEmpty() || SocketFailure.HasCaught()", "if (LocalDataValue.IsEmpty() || SocketFailure.HasCaught()", "if (LocalDataArray.IsEmpty() || SocketFailure.HasCaught()", "if ((static_cast<std::size_t>(unDataArrayElementCount) > kMaximumSocketTransferByteCount) || SocketFailure.HasCaught()", "!LocalDataArray->Get(LocalContext, unByteIndex).ToLocal(&LocalByteValue) || LocalByteValue.IsEmpty() || SocketFailure.HasCaught()", "if (!LocalByteValue->IsNumber())", "if (LocalByteNumber.IsEmpty() || SocketFailure.HasCaught()", "vecDataBytes.push_back(static_cast<std::uint8_t>(dblByteValue));", "if (LocalArrayBufferView.IsEmpty() || SocketFailure.HasCaught()", "LocalArrayBufferView->ByteLength();", "LocalArrayBufferView->CopyContents(vecDataBytes.data(), unDataByteCount)", "if (LocalArrayBuffer.IsEmpty() || SocketFailure.HasCaught()", "if (!BackingStore || SocketFailure.HasCaught()", "BackingStore->ByteLength();", "if (!pSourceBytes || SocketFailure.HasCaught()", "std::memcpy(vecDataBytes.data(), pSourceBytes, unDataByteCount);", "!RequireExternalPluginName(CallbackInformation, strCurrentPluginName) || SocketFailure.HasCaught()", "if (strCurrentPluginName !=", "auto Operation = [SocketConnectionRecordOwner, vecDataBytes = std::move(vecDataBytes)]", "SocketConnectionOperation SocketOperation = *SocketConnectionRecordOwner;", "std::lock_guard<std::mutex> SendLock(SocketConnectionRecordOwner->m_SendMutex);", "if (vecDataBytes.empty())", "auto ConvertResult =", "return v8::Number::New(pResultIsolate, static_cast<double>(unSentByteCount));"],
+		Fragments: ["if (!LocalByteValue->IsNumber())", "if (!std::isfinite(dblByteValue) || (std::floor(dblByteValue) != dblByteValue) ||\n\t\t\t\t\t\t(dblByteValue < kMinimumSocketByteValue) || (dblByteValue > kMaximumSocketByteValue) ||\n\t\t\t\t\t\tSocketFailure.HasCaught()", "if (strCurrentPluginName != SocketConnectionRecordOwner->m_strPluginName)", "// Same-direction IO is serialized on workers; callbacks run after this lock is released.", "if (vecDataBytes.empty()) {\n\t\t\t\t\treturn 0;"],
+		Order: ["RequireSocketConnectionFromCallbackInformation(", "if (LocalContext.IsEmpty() || SocketFailure.HasCaught()", "if (LocalDataValue.IsEmpty() || SocketFailure.HasCaught()", "if (LocalDataArray.IsEmpty() || SocketFailure.HasCaught()", "if ((static_cast<std::size_t>(unDataArrayElementCount) > kMaximumSocketTransferByteCount) || SocketFailure.HasCaught()", "!LocalDataArray->Get(LocalContext, unByteIndex).ToLocal(&LocalByteValue) || LocalByteValue.IsEmpty() || SocketFailure.HasCaught()", "if (!LocalByteValue->IsNumber())", "if (LocalByteNumber.IsEmpty() || SocketFailure.HasCaught()", "vecDataBytes.push_back(static_cast<std::uint8_t>(dblByteValue));", "if (LocalArrayBufferView.IsEmpty() || SocketFailure.HasCaught()", "LocalArrayBufferView->ByteLength();", "LocalArrayBufferView->CopyContents(vecDataBytes.data(), unDataByteCount)", "if (LocalArrayBuffer.IsEmpty() || SocketFailure.HasCaught()", "if (!BackingStore || SocketFailure.HasCaught()", "BackingStore->ByteLength();", "if (!pSourceBytes || SocketFailure.HasCaught()", "std::memcpy(vecDataBytes.data(), pSourceBytes, unDataByteCount);", "!RequireExternalPluginName(CallbackInformation, strCurrentPluginName) || SocketFailure.HasCaught()", "if (strCurrentPluginName !=", "auto Operation = [SocketConnectionRecordOwner, vecDataBytes = std::move(vecDataBytes)]", "SocketConnectionOperation SocketOperation = *SocketConnectionRecordOwner;", "std::unique_lock<std::timed_mutex> SendLock = LockSocketDirection(SocketConnectionRecordOwner->m_SendMutex, Request);", "if (vecDataBytes.empty())", "auto ConvertResult =", "return v8::Number::New(pResultIsolate, static_cast<double>(unSentByteCount));"],
 		Forbidden: ["ByteTryCatch", "bByteValueRead"],
 	},
 	{
 		Name: "ReceiveSocketCallback",
-		Fragments: ["(nMaximumByteCount < kMinimumSocketReceiveByteCount) || (static_cast<std::size_t>(nMaximumByteCount) > kMaximumSocketTransferByteCount) || SocketFailure.HasCaught()", "// Same-direction IO is serialized on workers; callbacks run after this lock is released."],
-		Order: ["RequireSocketConnectionFromCallbackInformation(", "if (LocalContext.IsEmpty() || SocketFailure.HasCaught()", "if (LocalMaximumByteCountValue.IsEmpty() || SocketFailure.HasCaught()", "!GetIntegerFromValue(LocalContext, LocalMaximumByteCountValue, nMaximumByteCount)", "auto Operation =", "SocketConnectionOperation SocketOperation = *SocketConnectionRecordOwner;", "std::lock_guard<std::mutex> ReceiveLock(SocketConnectionRecordOwner->m_ReceiveMutex);", "std::vector<char> vecReceivedBytes(unMaximumByteCount);", "return vecReceivedBytes;", "auto ConvertResult =", "return MakeFilesystemByteArrayValue(pResultIsolate, vecReceivedBytes.data(), vecReceivedBytes.size());"],
+		Fragments: ["(nMaximumByteCount < kMinimumSocketReceiveByteCount) || (static_cast<std::size_t>(nMaximumByteCount) > kMaximumSocketTransferByteCount) ||\n\t\t\t\tSocketFailure.HasCaught()", "// Same-direction IO is serialized on workers; callbacks run after this lock is released."],
+		Order: ["RequireSocketConnectionFromCallbackInformation(", "if (LocalContext.IsEmpty() || SocketFailure.HasCaught()", "if (LocalMaximumByteCountValue.IsEmpty() || SocketFailure.HasCaught()", "!GetIntegerFromValue(LocalContext, LocalMaximumByteCountValue, nMaximumByteCount)", "auto Operation =", "SocketConnectionOperation SocketOperation = *SocketConnectionRecordOwner;", "std::unique_lock<std::timed_mutex> ReceiveLock = LockSocketDirection(SocketConnectionRecordOwner->m_ReceiveMutex, Request);", "std::vector<char> vecReceivedBytes(unMaximumByteCount);", "return vecReceivedBytes;", "auto ConvertResult =", "return MakeFilesystemByteArrayValue(pResultIsolate, vecReceivedBytes.data(), vecReceivedBytes.size());"],
 		Forbidden: ["return MakeString("],
 	},
 	{
@@ -428,14 +472,14 @@ const g_vecChecks = [
 	},
 	{
 		Name: "ParseRedisRequestExecutionMode",
-		Fragments: ["constexpr int kControlArgumentCount = 2;", "((nCallbackArgumentCount - 1) < nRequiredArgumentCount)", "((nArgumentCount - nRequiredValueArgumentCount) > nOptionalArgumentCount)", "LocalOptionsValue->IsArray()"],
+		Fragments: ["constexpr int kControlArgumentCount = 2;", "((nCallbackArgumentCount - 1) < nRequiredArgumentCount)", "((nValueArgumentCount - nRequiredValueArgumentCount) > nOptionalArgumentCount)", "LocalOptionsValue->IsArray()"],
 		Order: ["if (RedisFailure.HasCaught()", "nCallbackArgumentCount < kControlArgumentCount", "LocalCallbackValue = CallbackInformation[", "if (LocalCallbackValue.IsEmpty() || !LocalCallbackValue->IsFunction() || RedisFailure.HasCaught()", "LocalOptionsValue = CallbackInformation[", "if (LocalOptionsValue.IsEmpty() || !LocalOptionsValue->IsObject()", "const int nRequiredValueArgumentCount = nRequiredArgumentCount - 1;", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "LocalOptionsValue.As<v8::Object>();", "if (LocalOptionsObject.IsEmpty() || RedisFailure.HasCaught()", "!ParseOptionalExternalBooleanProperty(", "LocalCallbackValue.As<v8::Function>();", "if (LocalCallbackFunction.IsEmpty() || RedisFailure.HasCaught()", "ExecutionModeOut.m_bBlocking = bBlocking;", "ExecutionModeOut.m_CallbackFunction = LocalCallbackFunction;"],
 		Forbidden: ["nRequiredArgumentCount + 1", "nRequiredValueArgumentCount + nOptionalArgumentCount"],
 	},
 	{
 		Name: "RunRedisRequest",
 		Fragments: ["ExecutionMode.m_CallbackFunction.IsEmpty()", "auto* const pResult = std::any_cast<TResult>(&ResultValue);", "RequestResult.m_Value = Operation();"],
-		Order: ["if (RedisFailure.HasCaught()", "!pRuntime->GetCurrentPluginName(pIsolate, strPluginName) || RedisFailure.HasCaught()", "auto Task =", "auto ConvertResult =", "std::any_cast<TResult>(&ResultValue);", "if (!pResult || ResultFailure.HasCaught()", "MaybeResultValue = Converter(", "if (!MaybeResultValue.ToLocal(&LocalResultValue) || LocalResultValue.IsEmpty() || ResultFailure.HasCaught()", "return LocalResultValue;", "if (ExecutionMode.m_bBlocking)", "pRuntime->RunBlockingRequest(ExecutionMode.m_CallbackFunction, Task, ConvertResult);", "if (!bRequestRan || RedisFailure.HasCaught()", "pRuntime->QueueAsyncRequest(ExecutionMode.m_CallbackFunction, Task, ConvertResult);", "if (!bRequestQueued || RedisFailure.HasCaught()"],
+		Order: ["if (RedisFailure.HasCaught()", "!pRuntime->GetCurrentPluginName(pIsolate, strPluginName) || RedisFailure.HasCaught()", "auto Task =", "auto ConvertResult =", "std::any_cast<TResult>(&ResultValue);", "if (!pResult || ResultFailure.HasCaught()", "MaybeResultValue = Converter(", "if (!MaybeResultValue.ToLocal(&LocalResultValue) || LocalResultValue.IsEmpty() || ResultFailure.HasCaught()", "return LocalResultValue;", "if (ExecutionMode.m_bBlocking)", "pRuntime->RunBlockingRequest(ExecutionMode.m_CallbackFunction, Task, ConvertResult);", "if (!bRequestRan || RedisFailure.HasCaught()", "pRuntime->QueueAsyncRequest(ExecutionMode.m_CallbackFunction, std::move(Task), ConvertResult);", "if (!bRequestQueued || RedisFailure.HasCaught()"],
 		Forbidden: ["return Converter("],
 	},
 	{
@@ -482,7 +526,13 @@ const g_vecChecks = [
 	},
 	{
 		Name: "ExecuteRedisCommandCallback",
-		Fragments: ["nRedisCommandOptionalArgumentCount = RedisCommandCallbackInformation.Length() - (kRedisCommandRequiredArgumentCount + 1);", "std::shared_ptr<sw::redis::Redis> const pRedisClient", "nCommandArgumentEndExclusive = RedisCommandCallbackInformation.Length() - 2;"],
+		Fragments: [
+			"constexpr int kRedisCommandOptionsArgumentCount = 1;",
+			"nRedisCommandOptionalArgumentCount = RedisCommandCallbackInformation.Length() - (kRedisCommandRequiredArgumentCount + kRedisCommandOptionsArgumentCount);",
+			"std::shared_ptr<sw::redis::Redis> const pRedisClient",
+			"constexpr int kRedisCommandTrailingArgumentCount = 2;",
+			"nCommandArgumentEndExclusive = RedisCommandCallbackInformation.Length() - kRedisCommandTrailingArgumentCount;",
+		],
 		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRedisCommandArguments(", "auto Operation =", "pRedisClient->command(vecRedisCommandParts.begin(), vecRedisCommandParts.end());", "std::shared_ptr<redisReply> pRedisCommandReply = std::move(RedisCommandReply);", "auto ConvertResult =", "if (!pResultIsolate || LocalResultContext.IsEmpty())", "if (!pRedisCommandReply || RedisResultFailure.HasCaught()", "MakeRedisReplyValue(pResultIsolate, LocalResultContext, pRedisCommandReply.get());", "if (LocalRedisCommandReply.IsEmpty() || RedisResultFailure.HasCaught()", "return LocalRedisCommandReply;", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::shared_ptr<redisReply>>("],
 		Forbidden: ["v8::Number::New("],
 	},
@@ -501,31 +551,37 @@ const g_vecChecks = [
 	{
 		Name: "SetRedisValueCallback",
 		Fragments: ["constexpr bool kAllowEmptyRedisKey = false;", "constexpr bool kAllowEmptyRedisValue = true;", "std::shared_ptr<sw::redis::Redis> const pRedisClient"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(RedisSetCallbackInformation, kRedisSetKeyArgumentIndex", "!ParseRequiredExternalStringArgument(RedisSetCallbackInformation, kRedisSetValueArgumentIndex", "auto Operation =", "pRedisClient->set(strRedisKey, strRedisValue);", "return true;", "auto ConvertResult =", "v8::Boolean::New(pResultIsolate, bRedisSetResult);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<bool>("],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(RedisSetCallbackInformation, kRedisSetKeyArgumentIndex", "!ParseRequiredExternalStringArgument(RedisSetCallbackInformation, kRedisSetValueArgumentIndex", "auto Operation =", "pRedisClient->set(strRedisKey, strRedisValue);", "return true;", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<bool>(", "std::move(Operation), MakeRedisBooleanValue)"],
 		Forbidden: ["return false;"],
+	},
+	{
+		Name: "MakeRedisInt64Value",
+		Fragments: ["std::int64_t const& nValue"],
+		Order: ["if (!pIsolate || LocalContext.IsEmpty())", "return {};", "return MakeExternalInt64Value(pIsolate, nValue);"],
+		Forbidden: ["v8::Number::New("],
 	},
 	{
 		Name: "DeleteRedisKeyCallback",
 		Fragments: ["constexpr bool kAllowEmptyRedisKey = false;", "std::shared_ptr<sw::redis::Redis> const pRedisClient", "static_assert(std::numeric_limits<long long>::digits <= std::numeric_limits<std::int64_t>::digits"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "const long long nDeletedRedisKeyCount = pRedisClient->del(strRedisKey);", "return static_cast<std::int64_t>(nDeletedRedisKeyCount);", "auto ConvertResult =", "MakeExternalInt64Value(pResultIsolate, nDeletedRedisKeyCount);", "if (LocalDeletedRedisKeyCount.IsEmpty())", "return LocalDeletedRedisKeyCount;", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>("],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "const long long nDeletedRedisKeyCount = pRedisClient->del(strRedisKey);", "return static_cast<std::int64_t>(nDeletedRedisKeyCount);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>(", "std::move(Operation), MakeRedisInt64Value)"],
 		Forbidden: ["v8::Number::New("],
 	},
 	{
 		Name: "DoesRedisKeyExistCallback",
 		Fragments: ["constexpr bool kAllowEmptyRedisKey = false;", "std::shared_ptr<sw::redis::Redis> const pRedisClient"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "return pRedisClient->exists(strRedisKey) > 0;", "auto ConvertResult =", "v8::Boolean::New(pResultIsolate, bRedisKeyExists);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<bool>("],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "return pRedisClient->exists(strRedisKey) > 0;", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<bool>(", "std::move(Operation), MakeRedisBooleanValue)"],
 		Forbidden: ["pRedisClient->exists(strRedisKey) >= 0"],
 	},
 	{
 		Name: "IncrementRedisValueCallback",
 		Fragments: ["constexpr bool kAllowEmptyRedisKey = false;", "std::shared_ptr<sw::redis::Redis> const pRedisClient", "static_assert(std::numeric_limits<long long>::digits <= std::numeric_limits<std::int64_t>::digits"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "const long long nIncrementedRedisValue = pRedisClient->incr(strRedisKey);", "return static_cast<std::int64_t>(nIncrementedRedisValue);", "auto ConvertResult =", "MakeExternalInt64Value(pResultIsolate, nIncrementedRedisValue);", "if (LocalIncrementedRedisValue.IsEmpty())", "return LocalIncrementedRedisValue;", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>("],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "const long long nIncrementedRedisValue = pRedisClient->incr(strRedisKey);", "return static_cast<std::int64_t>(nIncrementedRedisValue);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>(", "std::move(Operation), MakeRedisInt64Value)"],
 		Forbidden: ["v8::Number::New("],
 	},
 	{
 		Name: "ExpireRedisKeyCallback",
 		Fragments: ["constexpr bool kAllowEmptyRedisKey = false;", "std::shared_ptr<sw::redis::Redis> const pRedisClient"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "LocalRedisExpirationSecondsValue = RedisExpireCallbackInformation[", "if (LocalRedisExpirationSecondsValue.IsEmpty() || RedisFailure.HasCaught()", "int nRedisExpirationSeconds = 0;", "!ParseExternalInt32FromValue(pIsolate, LocalRedisExpirationSecondsValue, kInvalidRedisExpirationSecondsErrorMessage, nRedisExpirationSeconds)", "auto Operation =", "pRedisClient->expire(strRedisKey, nRedisExpirationSeconds);", "auto ConvertResult =", "v8::Boolean::New(pResultIsolate, bRedisExpirationSet);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<bool>("],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "LocalRedisExpirationSecondsValue = RedisExpireCallbackInformation[", "if (LocalRedisExpirationSecondsValue.IsEmpty() || RedisFailure.HasCaught()", "int nRedisExpirationSeconds = 0;", "!ParseExternalInt32FromValue(pIsolate, LocalRedisExpirationSecondsValue, kInvalidRedisExpirationSecondsErrorMessage, nRedisExpirationSeconds)", "auto Operation =", "pRedisClient->expire(strRedisKey, nRedisExpirationSeconds);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<bool>(", "std::move(Operation), MakeRedisBooleanValue)"],
 		Forbidden: ["->IntegerValue("],
 	},
 	{
@@ -537,19 +593,19 @@ const g_vecChecks = [
 	{
 		Name: "SetRedisHashFieldCallback",
 		Fragments: ["constexpr bool kAllowEmptyRedisKey = false;", "constexpr bool kAllowEmptyRedisHashField = false;", "constexpr bool kAllowEmptyRedisHashValue = true;", "std::shared_ptr<sw::redis::Redis> const pRedisClient", "static_assert(std::numeric_limits<long long>::digits <= std::numeric_limits<std::int64_t>::digits"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(RedisHashSetCallbackInformation, kRedisHashSetKeyArgumentIndex", "!ParseRequiredExternalStringArgument(RedisHashSetCallbackInformation, kRedisHashSetFieldArgumentIndex", "!ParseRequiredExternalStringArgument(RedisHashSetCallbackInformation, kRedisHashSetValueArgumentIndex", "auto Operation =", "const long long nAddedRedisHashFieldCount = pRedisClient->hset(strRedisKey, strRedisHashField, strRedisHashValue);", "return static_cast<std::int64_t>(nAddedRedisHashFieldCount);", "auto ConvertResult =", "return MakeExternalInt64Value(pResultIsolate, nAddedRedisHashFieldCount);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>("],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(RedisHashSetCallbackInformation, kRedisHashSetKeyArgumentIndex", "!ParseRequiredExternalStringArgument(RedisHashSetCallbackInformation, kRedisHashSetFieldArgumentIndex", "!ParseRequiredExternalStringArgument(RedisHashSetCallbackInformation, kRedisHashSetValueArgumentIndex", "auto Operation =", "const long long nAddedRedisHashFieldCount = pRedisClient->hset(strRedisKey, strRedisHashField, strRedisHashValue);", "return static_cast<std::int64_t>(nAddedRedisHashFieldCount);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>(", "std::move(Operation), MakeRedisInt64Value)"],
 		Forbidden: ["v8::Number::New("],
 	},
 	{
 		Name: "GetRedisDatabaseSizeCallback",
 		Fragments: ["std::shared_ptr<sw::redis::Redis> const pRedisClient", "static_assert(std::numeric_limits<long long>::digits <= std::numeric_limits<std::int64_t>::digits"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "auto Operation =", "const long long nRedisDatabaseKeyCount = pRedisClient->dbsize();", "return static_cast<std::int64_t>(nRedisDatabaseKeyCount);", "auto ConvertResult =", "if (!pResultIsolate || LocalResultContext.IsEmpty())", "return MakeExternalInt64Value(pResultIsolate, nRedisDatabaseKeyCount);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>("],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "auto Operation =", "const long long nRedisDatabaseKeyCount = pRedisClient->dbsize();", "return static_cast<std::int64_t>(nRedisDatabaseKeyCount);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>(", "std::move(Operation), MakeRedisInt64Value)"],
 		Forbidden: ["v8::Number::New("],
 	},
 	{
 		Name: "GetRedisKeysCallback",
 		Fragments: ["constexpr bool kAllowEmptyRedisKeyPattern = false;", "std::shared_ptr<sw::redis::Redis> const pRedisClient"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "std::vector<std::string> vecRedisKeys {};", "pRedisClient->keys(strRedisKeyPattern, std::back_inserter(vecRedisKeys));", "return vecRedisKeys;", "auto ConvertResult =", "if (!pResultIsolate || LocalResultContext.IsEmpty())", "return MakeStringArray(pResultIsolate, LocalResultContext, vecRedisKeys);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::vector<std::string>>("],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "std::vector<std::string> vecRedisKeys {};", "pRedisClient->keys(strRedisKeyPattern, std::back_inserter(vecRedisKeys));", "return vecRedisKeys;", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::vector<std::string>>(", "std::move(Operation), MakeStringArray)"],
 		Forbidden: ["vecRedisKeys.front()"],
 	},
 	{
@@ -573,7 +629,7 @@ const g_vecChecks = [
 	{
 		Name: "PersistRedisKeyCallback",
 		Fragments: ["constexpr bool kAllowEmptyRedisKey = false;", "std::shared_ptr<sw::redis::Redis> const pRedisClient"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "return pRedisClient->persist(strRedisKey);", "auto ConvertResult =", "if (!pResultIsolate || LocalResultContext.IsEmpty())", "return v8::Boolean::New(pResultIsolate, bRedisExpirationRemoved);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<bool>("],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "return pRedisClient->persist(strRedisKey);", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<bool>(", "std::move(Operation), MakeRedisBooleanValue)"],
 		Forbidden: ["v8::Integer::New("],
 	},
 	{
@@ -591,8 +647,39 @@ const g_vecChecks = [
 	{
 		Name: "GetMultipleRedisValuesCallback",
 		Fragments: ["constexpr std::size_t kMaximumRedisValueCount = static_cast<std::size_t>(std::numeric_limits<int>::max());", "constexpr bool kAllowSingleRedisKey = false;", "constexpr bool kAllowEmptyRedisKeyStrings = false;", "std::shared_ptr<sw::redis::Redis> const pRedisClient"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "AcquireRedisClientFromCallbackInformation(", "LocalRedisKeysValue = RedisMultipleGetCallbackInformation[", "if (LocalRedisKeysValue.IsEmpty() || RedisFailure.HasCaught()", "!ParseExternalStringVectorFromValue(pIsolate, LocalContext, LocalRedisKeysValue, kInvalidRedisKeysErrorMessage, kAllowSingleRedisKey, kAllowEmptyRedisKeyStrings, vecRedisKeys)", "auto Operation =", "pRedisClient->mget(vecRedisKeys.begin(), vecRedisKeys.end(), std::back_inserter(vecOptionalRedisStringValues));", "for (auto& OptionalRedisStringValue : vecOptionalRedisStringValues)", "if (!OptionalRedisStringValue)", "vecRedisStringValues.emplace_back(false, std::string {});", "vecRedisStringValues.emplace_back(true, std::move(OptionalRedisStringValue.value()));", "return vecRedisStringValues;", "auto ConvertResult =", "if (RedisResultFailure.HasCaught()", "unRedisValueCount > kMaximumRedisValueCount", "v8::Array::New(pResultIsolate, static_cast<int>(unRedisValueCount));", "if (LocalRedisValuesArray.IsEmpty() || RedisResultFailure.HasCaught()", "unRedisValueIndex < unRedisValueCount", "if (!RedisStringValue.first)", "LocalRedisValue = v8::Null(pResultIsolate);", "LocalRedisValue = MakeString(pResultIsolate, RedisStringValue.second);", "if (LocalRedisValue.IsEmpty() || RedisResultFailure.HasCaught()", "LocalRedisValuesArray->CreateDataProperty(", "if (!bRedisValueSet || RedisResultFailure.HasCaught()", "return LocalRedisValuesArray;", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::vector<std::pair<bool, std::string>>>("],
-		Forbidden: ["LocalRedisValuesArray->Set(", "RedisStringValue.second.empty()"],
+		Order: [
+			"if (RedisFailure.HasCaught()",
+			"!ParseRedisRequestExecutionMode(",
+			"if (LocalContext.IsEmpty() || RedisFailure.HasCaught()",
+			"AcquireRedisClientFromCallbackInformation(",
+			"LocalRedisKeysValue = RedisMultipleGetCallbackInformation[",
+			"if (LocalRedisKeysValue.IsEmpty() || RedisFailure.HasCaught()",
+			"!ParseExternalStringVectorFromValue(pIsolate, LocalContext, LocalRedisKeysValue, kInvalidRedisKeysErrorMessage, kAllowSingleRedisKey, kAllowEmptyRedisKeyStrings, vecRedisKeys)",
+			"auto Operation =",
+			"pRedisClient->mget(vecRedisKeys.begin(), vecRedisKeys.end(), std::back_inserter(vecOptionalRedisStringValues));",
+			"std::vector<std::optional<std::string>> vecRedisStringValues {};",
+			"vecRedisStringValues.reserve(vecOptionalRedisStringValues.size());",
+			"for (auto& OptionalRedisStringValue : vecOptionalRedisStringValues)",
+			"vecRedisStringValues.emplace_back(std::move(OptionalRedisStringValue.value()));",
+			"vecRedisStringValues.emplace_back(std::nullopt);",
+			"return vecRedisStringValues;",
+			"auto ConvertResult =",
+			"if (RedisResultFailure.HasCaught()",
+			"unRedisValueCount > kMaximumRedisValueCount",
+			"v8::Array::New(pResultIsolate, static_cast<int>(unRedisValueCount));",
+			"if (LocalRedisValuesArray.IsEmpty() || RedisResultFailure.HasCaught()",
+			"unRedisValueIndex < unRedisValueCount",
+			"vecRedisStringValues[unRedisValueIndex]",
+			"if (OptionalRedisStringValue) {\n\t\t\t\t\t\t\tLocalRedisValue = MakeString(pResultIsolate, OptionalRedisStringValue.value());",
+			"LocalRedisValue = v8::Null(pResultIsolate);",
+			"if (LocalRedisValue.IsEmpty() || RedisResultFailure.HasCaught()",
+			"LocalRedisValuesArray->CreateDataProperty(",
+			"if (!bRedisValueSet || RedisResultFailure.HasCaught()",
+			"return LocalRedisValuesArray;",
+			"GetRuntimeFromCallbackInformation(",
+			"!RunRedisRequest<std::vector<std::optional<std::string>>>(",
+		],
+		Forbidden: ["LocalRedisValuesArray->Set(", "std::vector<std::pair<bool, std::string>>", "!RunRedisRequest<std::vector<sw::redis::OptionalString>>("],
 	},
 	{
 		Name: "MakeRedisBooleanValue",
@@ -626,14 +713,14 @@ const g_vecChecks = [
 	},
 	{
 		Name: "GetAllRedisHashFieldsCallback",
-		Fragments: ["constexpr bool kAllowEmptyRedisKey = false;", "std::shared_ptr<sw::redis::Redis> const pRedisClient", "[kRedisHashGetAllResultObjectErrorMessage, kInvalidRedisHashGetAllResultErrorMessage]"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "pRedisClient->hgetall(strRedisKey, std::inserter(umapRedisHashFields, umapRedisHashFields.end()));", "return umapRedisHashFields;", "auto ConvertResult =", "if (RedisResultFailure.HasCaught()", "v8::Object::New(pResultIsolate);", "if (LocalRedisHashFieldsObject.IsEmpty() || RedisResultFailure.HasCaught()", "LocalNullPrototype = v8::Null(pResultIsolate);", "if (LocalNullPrototype.IsEmpty() || RedisResultFailure.HasCaught()", "SetPrototypeV2(LocalResultContext, LocalNullPrototype).FromMaybe(false);", "if (!bNullPrototypeSet || RedisResultFailure.HasCaught()", "for (auto itRedisHashField =", "MakeString(pResultIsolate, itRedisHashField->first);", "if (LocalRedisHashFieldName.IsEmpty() || RedisResultFailure.HasCaught()", "MakeString(pResultIsolate, itRedisHashField->second);", "if (LocalRedisHashFieldValue.IsEmpty() || RedisResultFailure.HasCaught()", "CreateDataProperty(LocalResultContext, LocalRedisHashFieldName, LocalRedisHashFieldValue).FromMaybe(false);", "if (!bRedisHashFieldSet || RedisResultFailure.HasCaught()", "return LocalRedisHashFieldsObject;", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::unordered_map<std::string, std::string>>("],
+		Fragments: ["constexpr bool kAllowEmptyRedisKey = false;", "std::shared_ptr<sw::redis::Redis> const pRedisClient", "[kInvalidRedisHashGetAllResultErrorMessage, kRedisHashGetAllResultObjectErrorMessage]"],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "auto Operation =", "pRedisClient->hgetall(strRedisKey, std::inserter(umapRedisHashFields, umapRedisHashFields.end()));", "return umapRedisHashFields;", "auto ConvertResult =", "if (RedisResultFailure.HasCaught()", "v8::Object::New(pResultIsolate);", "if (LocalRedisHashFieldsObject.IsEmpty() || RedisResultFailure.HasCaught()", "LocalNullPrototype = v8::Null(pResultIsolate);", "if (LocalNullPrototype.IsEmpty() || RedisResultFailure.HasCaught()", "SetPrototypeV2(LocalResultContext, LocalNullPrototype).FromMaybe(false);", "if (!bNullPrototypeSet || RedisResultFailure.HasCaught()", "for (auto const& RedisHashField : umapRedisHashFields)", "MakeString(pResultIsolate, RedisHashField.first);", "if (LocalRedisHashFieldName.IsEmpty() || RedisResultFailure.HasCaught()", "MakeString(pResultIsolate, RedisHashField.second);", "if (LocalRedisHashFieldValue.IsEmpty() || RedisResultFailure.HasCaught()", "CreateDataProperty(LocalResultContext, LocalRedisHashFieldName, LocalRedisHashFieldValue).FromMaybe(false);", "if (!bRedisHashFieldSet || RedisResultFailure.HasCaught()", "return LocalRedisHashFieldsObject;", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::unordered_map<std::string, std::string>>("],
 		Forbidden: ["LocalRedisHashFieldsObject->Set(", "v8::Undefined(pResultIsolate)", "if (!pResultIsolate->HasPendingException())"],
 	},
 	{
 		Name: "PushRedisListValues",
 		Fragments: ["constexpr bool kAllowEmptyRedisListKey = false;", "constexpr bool kAllowSingleRedisListValue = true;", "constexpr bool kAllowEmptyRedisListValueStrings = true;", "std::shared_ptr<sw::redis::Redis> const pRedisClient", "static_assert(std::numeric_limits<long long>::digits <= std::numeric_limits<std::int64_t>::digits"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "if (LocalRedisListPushValuesValue.IsEmpty() || RedisFailure.HasCaught()", "kAllowSingleRedisListValue, kAllowEmptyRedisListValueStrings, vecRedisListValues)", "auto Operation =", "const long long nRedisListLength = bPushToRedisListLeft ? pRedisClient->lpush(strRedisKey, vecRedisListValues.begin(), vecRedisListValues.end()) : pRedisClient->rpush(strRedisKey, vecRedisListValues.begin(), vecRedisListValues.end());", "return static_cast<std::int64_t>(nRedisListLength);", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>(", "std::move(Operation), MakeRedisInt64Value)"],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "if (LocalRedisListPushValuesValue.IsEmpty() || RedisFailure.HasCaught()", "kAllowSingleRedisListValue, kAllowEmptyRedisListValueStrings, vecRedisListValues)", "auto Operation =", "const long long nRedisListLength = bPushToRedisListLeft ?", "pRedisClient->lpush(strRedisKey, vecRedisListValues.begin(), vecRedisListValues.end()) :", "pRedisClient->rpush(strRedisKey, vecRedisListValues.begin(), vecRedisListValues.end());", "return static_cast<std::int64_t>(nRedisListLength);", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>(", "std::move(Operation), MakeRedisInt64Value)"],
 		Forbidden: ["v8::Number::New("],
 	},
 	{
@@ -675,7 +762,7 @@ const g_vecChecks = [
 	{
 		Name: "AddOrRemoveRedisSetMembers",
 		Fragments: ["constexpr bool kAllowEmptyRedisSetKey = false;", "constexpr bool kAllowSingleRedisSetMember = true;", "constexpr bool kAllowEmptyRedisSetMemberStrings = true;", "std::shared_ptr<sw::redis::Redis> const pRedisClient", "static_assert(std::numeric_limits<long long>::digits <= std::numeric_limits<std::int64_t>::digits"],
-		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "if (LocalRedisSetMembersValue.IsEmpty() || RedisFailure.HasCaught()", "kAllowSingleRedisSetMember, kAllowEmptyRedisSetMemberStrings, vecRedisSetMembers)", "auto Operation =", "const long long nChangedRedisSetMemberCount = bAddRedisSetMembers ? pRedisClient->sadd(strRedisKey, vecRedisSetMembers.begin(), vecRedisSetMembers.end()) : pRedisClient->srem(strRedisKey, vecRedisSetMembers.begin(), vecRedisSetMembers.end());", "return static_cast<std::int64_t>(nChangedRedisSetMemberCount);", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>(", "std::move(Operation), MakeRedisInt64Value)"],
+		Order: ["if (RedisFailure.HasCaught()", "!ParseRedisRequestExecutionMode(", "if (LocalContext.IsEmpty() || RedisFailure.HasCaught()", "AcquireRedisClientFromCallbackInformation(", "!ParseRequiredExternalStringArgument(", "if (LocalRedisSetMembersValue.IsEmpty() || RedisFailure.HasCaught()", "kAllowSingleRedisSetMember, kAllowEmptyRedisSetMemberStrings, vecRedisSetMembers)", "auto Operation =", "const long long nChangedRedisSetMemberCount = bAddRedisSetMembers ?", "pRedisClient->sadd(strRedisKey, vecRedisSetMembers.begin(), vecRedisSetMembers.end()) :", "pRedisClient->srem(strRedisKey, vecRedisSetMembers.begin(), vecRedisSetMembers.end());", "return static_cast<std::int64_t>(nChangedRedisSetMemberCount);", "GetRuntimeFromCallbackInformation(", "!RunRedisRequest<std::int64_t>(", "std::move(Operation), MakeRedisInt64Value)"],
 		Forbidden: ["v8::Number::New("],
 	},
 	{
@@ -704,8 +791,19 @@ const g_vecChecks = [
 	},
 	{
 		Name: "ParseOptionalExternalStringMapProperty",
-		Fragments: ["constexpr bool kAllowEmptyExternalStringMapKeys = true;", "if (!pIsolate || LocalExternalStringMapPropertyContext.IsEmpty() || LocalExternalStringMapPropertyOwnerObject.IsEmpty() || !pszExternalStringMapPropertyName || !pszExternalStringMapContainerErrorMessage || !pszExternalStringMapEntryErrorMessage)"],
-		Order: ["if (ExternalStringMapFailure.HasCaught()", "if (LocalExternalStringMapPropertyName.IsEmpty() || ExternalStringMapFailure.HasCaught()", "LocalExternalStringMapPropertyOwnerObject->Get(LocalExternalStringMapPropertyContext, LocalExternalStringMapPropertyName).ToLocal(&LocalExternalStringMapPropertyValue)", "LocalExternalStringMapPropertyValue.IsEmpty() || ExternalStringMapFailure.HasCaught()", "if (IsValueNullish(LocalExternalStringMapPropertyValue)) {\n\t\t\t\treturn true;\n\t\t\t}", "!ParseExternalStringMapFromValue(pIsolate, LocalExternalStringMapPropertyContext, LocalExternalStringMapPropertyValue, pszExternalStringMapContainerErrorMessage, pszExternalStringMapEntryErrorMessage, kAllowEmptyExternalStringMapKeys, mapExternalStringValuesOut)", "\n\n\t\t\treturn true;\n\t\t} catch"],
+		Fragments: [
+			"constexpr bool kAllowEmptyExternalStringMapKeys = true;",
+			"if (!pIsolate || LocalExternalStringMapPropertyContext.IsEmpty() || LocalExternalStringMapPropertyOwnerObject.IsEmpty() ||\n\t\t\t!pszExternalStringMapPropertyName || !pszExternalStringMapContainerErrorMessage || !pszExternalStringMapEntryErrorMessage)",
+		],
+		Order: [
+			"if (ExternalStringMapFailure.HasCaught()",
+			"if (LocalExternalStringMapPropertyName.IsEmpty() || ExternalStringMapFailure.HasCaught()",
+			"LocalExternalStringMapPropertyOwnerObject->Get(LocalExternalStringMapPropertyContext, LocalExternalStringMapPropertyName).ToLocal(&LocalExternalStringMapPropertyValue)",
+			"LocalExternalStringMapPropertyValue.IsEmpty() || ExternalStringMapFailure.HasCaught()",
+			"if (IsValueNullish(LocalExternalStringMapPropertyValue)) {\n\t\t\t\treturn true;\n\t\t\t}",
+			"!ParseExternalStringMapFromValue(pIsolate, LocalExternalStringMapPropertyContext, LocalExternalStringMapPropertyValue, pszExternalStringMapContainerErrorMessage, pszExternalStringMapEntryErrorMessage, kAllowEmptyExternalStringMapKeys, mapExternalStringValuesOut)",
+			"\n\n\t\t\treturn true;\n\t\t} catch",
+		],
 		Forbidden: ["mapExternalStringValuesOut.clear()"],
 	},
 	{
@@ -749,7 +847,7 @@ const g_vecChecks = [
 		Fragments: [
 			"kHTTPRequestArgumentIndex = 0;", "kHTTPRequestRequiredArgumentCount = 1;", "kMinimumHTTPRedirectCount = -1;",
 			"kAllowEmptyHTTPRequestMethod = false;", "kAllowEmptyHTTPRequestURL = false;", "kAllowEmptyHTTPUserAgent = true;", "kAllowEmptyHTTPBearerToken = false;",
-			...["Method", "URL", "UserAgent", "BearerToken", "Timeout", "ConnectionTimeout", "MaximumRedirects", "VerifySSL", "FollowRedirects", "Blocking", "Headers", "Parameters", "Cookies"].map(strName => '= "' + strName + '";'),
+			...["Method", "URL", "UserAgent", "BearerToken", "Timeout", "ConnectionTimeout", "MaximumRedirects", "VerifySSL", "FollowRedirects", "NoProxy", "Blocking", "Headers", "Parameters", "Cookies"].map(strName => '= "' + strName + '";'),
 			"if ((ParsedHTTPRequestOptions.m_nRequestTimeoutMilliseconds < 0) || (ParsedHTTPRequestOptions.m_nConnectionTimeoutMilliseconds < 0))",
 			"if (ParsedHTTPRequestOptions.m_nMaximumRedirectCount < kMinimumHTTPRedirectCount)",
 			"if (ParsedHTTPRequestOptions.m_bHasAuthentication && !ParsedHTTPRequestOptions.m_strBearerToken.empty())",
@@ -759,10 +857,10 @@ const g_vecChecks = [
 		],
 		Order: [
 			"if (HTTPFailure.HasCaught()", "if (LocalHTTPRequestOptionsContext.IsEmpty() || HTTPFailure.HasCaught()", "if (HTTPRequestOptionsCallbackInformation.Length() < kHTTPRequestRequiredArgumentCount)", "if (LocalHTTPRequestValue.IsEmpty() || HTTPFailure.HasCaught()", "if (!LocalHTTPRequestValue->IsObject() || LocalHTTPRequestValue->IsArray())", "if (LocalHTTPRequestOptionsObject.IsEmpty() || HTTPFailure.HasCaught()", "HTTPRequestOptions ParsedHTTPRequestOptions {};", "InitializeHTTPRequestOptions(ParsedHTTPRequestOptions, pszFixedHTTPMethod);",
-			"if (!pszFixedHTTPMethod)", "kAllowEmptyHTTPRequestMethod, ParsedHTTPRequestOptions.m_strMethod)", "if (LocalHTTPRequestMethodPropertyName.IsEmpty() || HTTPFailure.HasCaught()", "LocalHTTPRequestOptionsObject->Get(LocalHTTPRequestOptionsContext, LocalHTTPRequestMethodPropertyName).ToLocal(&LocalHTTPRequestMethodValue) || LocalHTTPRequestMethodValue.IsEmpty() || HTTPFailure.HasCaught()", "if (!IsValueNullish(LocalHTTPRequestMethodValue))",
+			"if (!pszFixedHTTPMethod)", "kAllowEmptyHTTPRequestMethod, ParsedHTTPRequestOptions.m_strMethod)", "if (LocalHTTPRequestMethodPropertyName.IsEmpty() || HTTPFailure.HasCaught()", "LocalHTTPRequestOptionsObject->Get(LocalHTTPRequestOptionsContext, LocalHTTPRequestMethodPropertyName).ToLocal(&LocalHTTPRequestMethodValue) ||\n\t\t\t\t\tLocalHTTPRequestMethodValue.IsEmpty() || HTTPFailure.HasCaught()", "if (!IsValueNullish(LocalHTTPRequestMethodValue))",
 			"kAllowEmptyHTTPRequestURL, ParsedHTTPRequestOptions.m_strURL)", "!ParseOptionalHTTPRequestBodyProperty(", "kAllowEmptyHTTPUserAgent, ParsedHTTPRequestOptions.m_strUserAgent)", "kAllowEmptyHTTPBearerToken, ParsedHTTPRequestOptions.m_strBearerToken)",
 			"kInvalidHTTPRequestTimeoutErrorMessage, ParsedHTTPRequestOptions.m_nRequestTimeoutMilliseconds)", "kInvalidHTTPRequestConnectionTimeoutErrorMessage, ParsedHTTPRequestOptions.m_nConnectionTimeoutMilliseconds)", "kInvalidHTTPRequestMaximumRedirectsErrorMessage, ParsedHTTPRequestOptions.m_nMaximumRedirectCount)",
-			"kInvalidHTTPRequestVerifySSLErrorMessage, ParsedHTTPRequestOptions.m_bVerifySSL)", "kInvalidHTTPRequestFollowRedirectsErrorMessage, ParsedHTTPRequestOptions.m_bFollowRedirects)", "kInvalidHTTPRequestBlockingErrorMessage, ParsedHTTPRequestOptions.m_bBlocking)",
+			"kInvalidHTTPRequestVerifySSLErrorMessage, ParsedHTTPRequestOptions.m_bVerifySSL)", "kInvalidHTTPRequestFollowRedirectsErrorMessage, ParsedHTTPRequestOptions.m_bFollowRedirects)", "kInvalidHTTPRequestNoProxyErrorMessage, ParsedHTTPRequestOptions.m_bNoProxy)", "kInvalidHTTPRequestBlockingErrorMessage, ParsedHTTPRequestOptions.m_bBlocking)",
 			"kInvalidHTTPRequestHeaderEntryErrorMessage, ParsedHTTPRequestOptions.m_mapHeaders)", "kInvalidHTTPRequestParameterEntryErrorMessage, ParsedHTTPRequestOptions.m_mapParameters)", "kInvalidHTTPRequestCookieEntryErrorMessage, ParsedHTTPRequestOptions.m_mapCookies)", "!ParseOptionalHTTPAuthenticationProperty(",
 			"if (ParsedHTTPRequestOptions.m_strURL.empty())", "std::toupper(static_cast<unsigned char>(chHTTPMethodCharacter))", "if (!IsHTTPMethodSupported(ParsedHTTPRequestOptions.m_strMethod))", "if ((ParsedHTTPRequestOptions.m_nRequestTimeoutMilliseconds < 0)", "if (ParsedHTTPRequestOptions.m_nMaximumRedirectCount < kMinimumHTTPRedirectCount)", "if (ParsedHTTPRequestOptions.m_bHasAuthentication", "RequestOptionsOut = std::move(ParsedHTTPRequestOptions);\n\n\t\t\treturn true;\n\t\t} catch",
 		],
@@ -775,17 +873,18 @@ const g_vecChecks = [
 			"std::numeric_limits<cpr::cpr_off_t>::lowest() >= std::numeric_limits<std::int64_t>::lowest()", "std::numeric_limits<cpr::cpr_off_t>::max() <= std::numeric_limits<std::int64_t>::max()", "std::numeric_limits<long>::digits <= std::numeric_limits<std::int64_t>::digits", "std::numeric_limits<std::uint16_t>::max() <= std::numeric_limits<int>::max()",
 			"constexpr int kMinimumHTTPResponseStatusCode = std::numeric_limits<int>::lowest();", "constexpr int kMaximumHTTPResponseStatusCode = std::numeric_limits<int>::max();",
 			"if ((HTTPResponse.status_code < kMinimumHTTPResponseStatusCode) || (HTTPResponse.status_code > kMaximumHTTPResponseStatusCode))",
-			"const bool bSuccessfulHTTPResponse = (HTTPResponse.status_code >= kMinimumSuccessfulStatusCode) && (HTTPResponse.status_code < kMaximumSuccessfulStatusCode) && (HTTPResponse.error.code == cpr::ErrorCode::OK);",
-			"if (LocalPropertyValue.IsEmpty() || CPRResponseFailure.HasCaught()", "if (LocalPropertyName.IsEmpty() || CPRResponseFailure.HasCaught()", "if (!LocalCPRResponseObject->CreateDataProperty(LocalCPRResponseContext, LocalPropertyName, LocalPropertyValue).FromMaybe(false) || CPRResponseFailure.HasCaught()",
+			"const bool bSuccessfulHTTPResponse = (HTTPResponse.status_code >= kMinimumSuccessfulStatusCode) && (HTTPResponse.status_code < kSuccessfulStatusCodeExclusiveLimit) && (HTTPResponse.error.code == cpr::ErrorCode::OK);",
+			"if (LocalPropertyValue.IsEmpty() || CPRResponseFailure.HasCaught()", "if (LocalPropertyName.IsEmpty() || CPRResponseFailure.HasCaught()", "if (!LocalCPRResponseObject->CreateDataProperty(LocalCPRResponseContext, LocalPropertyName, LocalPropertyValue).FromMaybe(false) ||\n\t\t\t\t\tCPRResponseFailure.HasCaught()",
 			"} catch (std::exception const& Exception) {\n\t\t\tRethrowV8InstallationFailure(pIsolate, CPRResponseFailure, Exception.what());\n\t\t\treturn {};",
 			"} catch (...) {\n\t\t\tRethrowV8InstallationFailure(pIsolate, CPRResponseFailure, kUnknownCPRResponseFailureErrorMessage);\n\t\t\treturn {};",
 		],
 		Order: [
-			"if (CPRResponseFailure.HasCaught()", "if (LocalCPRResponseObject.IsEmpty() || CPRResponseFailure.HasCaught()", "auto CreateResponseProperty =", "if (LocalPropertyValue.IsEmpty() || CPRResponseFailure.HasCaught()", "MakeString(pIsolate, pszPropertyName);", "if (LocalPropertyName.IsEmpty() || CPRResponseFailure.HasCaught()", "LocalCPRResponseObject->CreateDataProperty(",
+			"if (CPRResponseFailure.HasCaught()", "if (LocalCPRResponseObject.IsEmpty() || CPRResponseFailure.HasCaught()",
 			"MakeFilesystemByteArrayValue(pIsolate, HTTPResponse.text.data(), HTTPResponse.text.size())", "if (LocalCPRResponseBytes.IsEmpty() || CPRResponseFailure.HasCaught()", "MakeExternalInt64Value(pIsolate, static_cast<std::int64_t>(HTTPResponse.uploaded_bytes))", "if (LocalCPRResponseUploadedByteCount.IsEmpty() || CPRResponseFailure.HasCaught()", "MakeExternalInt64Value(pIsolate, static_cast<std::int64_t>(HTTPResponse.downloaded_bytes))", "if (LocalCPRResponseDownloadedByteCount.IsEmpty() || CPRResponseFailure.HasCaught()", "if ((HTTPResponse.status_code <", "const int nHTTPResponseStatusCode = static_cast<int>(HTTPResponse.status_code);", "MakeExternalInt64Value(pIsolate, static_cast<std::int64_t>(HTTPResponse.redirect_count))", "if (LocalHTTPResponseRedirectCount.IsEmpty() || CPRResponseFailure.HasCaught()", "HTTPResponse.url.str();",
+			"auto CreateResponseProperty =", "if (LocalPropertyValue.IsEmpty() || CPRResponseFailure.HasCaught()", "MakeString(pIsolate, pszPropertyName, v8::NewStringType::kInternalized);", "if (LocalPropertyName.IsEmpty() || CPRResponseFailure.HasCaught()", "LocalCPRResponseObject->CreateDataProperty(",
 			"!CreateResponseProperty(kStatusCodePropertyName, v8::Integer::New(pIsolate, nHTTPResponseStatusCode))", "!CreateResponseProperty(kTextPropertyName, MakeString(pIsolate, HTTPResponse.text))", "!CreateResponseProperty(kBytesPropertyName, LocalCPRResponseBytes)", "!CreateResponseProperty(kURLPropertyName, MakeString(pIsolate, strHTTPResponseURL))", "!CreateResponseProperty(kErrorPropertyName, MakeString(pIsolate, HTTPResponse.error.message))", "!CreateResponseProperty(kErrorCodePropertyName, v8::Integer::New(pIsolate, nCPRResponseErrorCode))", "!CreateResponseProperty(kElapsedPropertyName, v8::Number::New(pIsolate, dblHTTPResponseElapsedSeconds))", "!CreateResponseProperty(kElapsedMillisecondsPropertyName, v8::Number::New(pIsolate, dblHTTPResponseElapsedMilliseconds))", "!CreateResponseProperty(kRawHeaderPropertyName, MakeString(pIsolate, HTTPResponse.raw_header))", "!CreateResponseProperty(kStatusLinePropertyName, MakeString(pIsolate, HTTPResponse.status_line))", "!CreateResponseProperty(kReasonPropertyName, MakeString(pIsolate, HTTPResponse.reason))", "!CreateResponseProperty(kUploadedBytesPropertyName, LocalCPRResponseUploadedByteCount)", "!CreateResponseProperty(kDownloadedBytesPropertyName, LocalCPRResponseDownloadedByteCount)", "!CreateResponseProperty(kRedirectCountPropertyName, LocalHTTPResponseRedirectCount)", "!CreateResponseProperty(kPrimaryIPPropertyName, MakeString(pIsolate, HTTPResponse.primary_ip))", "!CreateResponseProperty(kPrimaryPortPropertyName, v8::Integer::New(pIsolate, nHTTPResponsePrimaryPort))", "!CreateResponseProperty(kOKPropertyName, v8::Boolean::New(pIsolate, bSuccessfulHTTPResponse))",
-			"if (LocalCPRResponseHeaders.IsEmpty() || CPRResponseFailure.HasCaught()", "v8::Null(pIsolate);", "if (LocalCPRResponseNullPrototype.IsEmpty() || CPRResponseFailure.HasCaught()", "LocalCPRResponseHeaders->SetPrototypeV2(LocalCPRResponseContext, LocalCPRResponseNullPrototype)", "MakeString(pIsolate, itCPRResponseHeader->first)", "if (LocalCPRResponseHeaderName.IsEmpty() || CPRResponseFailure.HasCaught()", "MakeString(pIsolate, itCPRResponseHeader->second)", "if (LocalCPRResponseHeaderValue.IsEmpty() || CPRResponseFailure.HasCaught()", "LocalCPRResponseHeaders->CreateDataProperty(", "!CreateResponseProperty(kHeadersPropertyName, LocalCPRResponseHeaders)",
-			"if (LocalCPRResponseCookies.IsEmpty() || CPRResponseFailure.HasCaught()", "LocalCPRResponseCookies->SetPrototypeV2(LocalCPRResponseContext, LocalCPRResponseNullPrototype)", "MakeString(pIsolate, itCPRResponseCookie->GetName())", "if (LocalCPRResponseCookieName.IsEmpty() || CPRResponseFailure.HasCaught()", "MakeString(pIsolate, itCPRResponseCookie->GetValue())", "if (LocalCPRResponseCookieValue.IsEmpty() || CPRResponseFailure.HasCaught()", "LocalCPRResponseCookies->CreateDataProperty(", "!CreateResponseProperty(kCookiesPropertyName, LocalCPRResponseCookies)", "\n\n\t\t\treturn LocalCPRResponseObject;\n\t\t} catch",
+			"if (LocalCPRResponseHeaders.IsEmpty() || CPRResponseFailure.HasCaught()", "v8::Null(pIsolate);", "if (LocalCPRResponseNullPrototype.IsEmpty() || CPRResponseFailure.HasCaught()", "LocalCPRResponseHeaders->SetPrototypeV2(LocalCPRResponseContext, LocalCPRResponseNullPrototype)", "MakeString(pIsolate, CPRResponseHeader.first)", "if (LocalCPRResponseHeaderName.IsEmpty() || CPRResponseFailure.HasCaught()", "MakeString(pIsolate, CPRResponseHeader.second)", "if (LocalCPRResponseHeaderValue.IsEmpty() || CPRResponseFailure.HasCaught()", "LocalCPRResponseHeaders->CreateDataProperty(", "!CreateResponseProperty(kHeadersPropertyName, LocalCPRResponseHeaders)",
+			"if (LocalCPRResponseCookies.IsEmpty() || CPRResponseFailure.HasCaught()", "LocalCPRResponseCookies->SetPrototypeV2(LocalCPRResponseContext, LocalCPRResponseNullPrototype)", "MakeString(pIsolate, CPRResponseCookie.GetName())", "if (LocalCPRResponseCookieName.IsEmpty() || CPRResponseFailure.HasCaught()", "MakeString(pIsolate, CPRResponseCookie.GetValue())", "if (LocalCPRResponseCookieValue.IsEmpty() || CPRResponseFailure.HasCaught()", "LocalCPRResponseCookies->CreateDataProperty(", "!CreateResponseProperty(kCookiesPropertyName, LocalCPRResponseCookies)", "\n\n\t\t\treturn LocalCPRResponseObject;\n\t\t} catch",
 		],
 		Forbidden: ["ThrowError(", "->Set(", "!SetValue(", "!SetString(", "!SetInteger(", "!SetNumber(", "!SetBoolean(", "BigInt::Uint64Value(", "BigInt::Int64Value("],
 	},
@@ -797,8 +896,8 @@ const g_vecChecks = [
 			"kRequiredArgumentCount = 2;",
 			"if (!pRuntime)",
 			"if (CallbackInformation.Length() != kRequiredArgumentCount)",
-			"|| !LocalOptionsValue->IsObject() || LocalOptionsValue->IsArray()",
-			"|| !LocalCallbackValue->IsFunction()",
+			"||\n\t\t\t\t!LocalOptionsValue->IsObject() || LocalOptionsValue->IsArray()",
+			"||\n\t\t\t\t!LocalCallbackValue->IsFunction()",
 			"auto Task = [ParsedHTTPRequestOptions = std::move(ParsedHTTPRequestOptions)]() -> AsyncRequestResult {",
 			"RequestResult.m_Value = PerformHTTPRequest(ParsedHTTPRequestOptions);\n\n\t\t\t\treturn RequestResult;",
 			"const bool bBlockingRequest = ParsedHTTPRequestOptions.m_bBlocking;",
@@ -814,7 +913,7 @@ const g_vecChecks = [
 			"if (CallbackInformation.Length() != kRequiredArgumentCount)",
 			"if (LocalOptionsValue.IsEmpty() || CPRFailure.HasCaught()",
 			"if (LocalCallbackValue.IsEmpty() || CPRFailure.HasCaught()",
-			"!ParseHTTPRequestOptions(CallbackInformation, pszFixedHTTPMethod, ParsedHTTPRequestOptions) || CPRFailure.HasCaught()",
+			"!ParseHTTPRequestOptions(CallbackInformation, pszFixedHTTPMethod, ParsedHTTPRequestOptions) ||\n\t\t\t\tCPRFailure.HasCaught()",
 			"if (LocalCallbackFunction.IsEmpty() || CPRFailure.HasCaught()",
 			"const bool bBlockingRequest",
 			"auto Task =",
@@ -828,8 +927,8 @@ const g_vecChecks = [
 			"if (LocalResponseObject.IsEmpty() || CPRResultFailure.HasCaught()",
 			"\n\n\t\t\t\t\treturn LocalResponseObject;\n\t\t\t\t} catch",
 			"if (bBlockingRequest)",
-			"!pRuntime->RunBlockingRequest(LocalCallbackFunction, std::move(Task), ConvertResult) || CPRFailure.HasCaught()",
-			"!pRuntime->QueueAsyncRequest(LocalCallbackFunction, std::move(Task), ConvertResult) || CPRFailure.HasCaught()",
+			"!pRuntime->RunBlockingRequest(LocalCallbackFunction, std::move(Task), ConvertResult) ||\n\t\t\t\t\tCPRFailure.HasCaught()",
+			"!pRuntime->QueueAsyncRequest(LocalCallbackFunction, std::move(Task), ConvertResult) ||\n\t\t\t\tCPRFailure.HasCaught()",
 		],
 		Forbidden: [
 			"ThrowError(",
@@ -887,10 +986,10 @@ const g_vecChecks = [
 			"if (!InstallPathConstant(\"SITE_PACKAGE_ROOT\", PathPackageRoot / \"site-packages\")) {\n\t\t\t\treturn false;\n\t\t\t}",
 			"if (!InstallPathConstant(\"CONFIG_ROOT\", PathConfigurationRoot)) {\n\t\t\t\treturn false;\n\t\t\t}",
 			"if (!InstallPathConstant(\"LOG_ROOT\", PathLogRoot)) {\n\t\t\t\treturn false;\n\t\t\t}",
-			"if (!InstallPathConstant(\"TRANSLATION_ROOT\", PathResourceRoot / \"translations\")) {\n\t\t\t\treturn false;\n\t\t\t}",
+			"if (!InstallPathConstant(\"TRANSLATION_ROOT\", PathTranslationRoot)) {\n\t\t\t\treturn false;\n\t\t\t}",
 			"if (!InstallPathConstant(\"LANGUAGE_FILE\", PathDataRoot / \"languages.ini\")) {\n\t\t\t\treturn false;\n\t\t\t}",
-			"if (!InstallPathConstant(\"TRANSLATION_CORE_ROOT\", PathResourceRoot / \"translations\" / \"_core\")) {\n\t\t\t\treturn false;\n\t\t\t}",
-			"if (!InstallPathConstant(\"TRANSLATION_CORE_FILE\", PathResourceRoot / \"translations\" / \"_core\" / \"translations_strings.ini\")) {\n\t\t\t\treturn false;\n\t\t\t}",
+			"if (!InstallPathConstant(\"TRANSLATION_CORE_ROOT\", PathTranslationRoot / \"_core\")) {\n\t\t\t\treturn false;\n\t\t\t}",
+			"if (!InstallPathConstant(\"TRANSLATION_CORE_FILE\", PathTranslationRoot / \"_core\" / \"translations_strings.ini\")) {\n\t\t\t\treturn false;\n\t\t\t}",
 			"if (!InstallPathConstant(\"EVENT_ROOT\", PathResourceRoot / \"events\")) {\n\t\t\t\treturn false;\n\t\t\t}",
 			"if (!InstallPathConstant(\"SOUND_ROOT\", PathGameRoot / \"sound\" / \"sourcejs\")) {\n\t\t\t\treturn false;\n\t\t\t}",
 			"if (!InstallPathConstant(\"SOURCE_DATA_ROOT\", PathDataRoot / \"sourcejs\")) {\n\t\t\t\treturn false;\n\t\t\t}",
@@ -912,10 +1011,11 @@ const g_vecChecks = [
 			"RuntimePathsInformation.GetAddonRootPath();",
 			"RuntimePathsInformation.GetPackageRootPath();",
 			"RuntimePathsInformation.GetDataPath();",
-			"PathGameRoot / \"cfg\" / \"sourcejs\";",
-			"PathGameRoot / \"logs\" / \"sourcejs\";",
+			"PathAddonRoot / \"configs\";",
+			"PathAddonRoot / \"logs\";",
 			"PathAddonRoot / \"docs\";",
 			"PathGameRoot / \"resource\" / \"sourcejs\";",
+			"std::filesystem::path const PathTranslationRoot = PathAddonRoot / \"translations\";",
 			"PathConfigurationRoot / \"auth\";",
 			"PathAddonRoot / \"update\";",
 			"auto InstallPathConstant =",
@@ -923,7 +1023,7 @@ const g_vecChecks = [
 			"if (LocalPathValue.IsEmpty() || PathConstantsFailure.HasCaught()",
 			"MakeString(pIsolate, pszPropertyName);",
 			"if (LocalPropertyName.IsEmpty() || PathConstantsFailure.HasCaught()",
-			"LocalPathModuleObject->CreateDataProperty(LocalPathConstantsContext, LocalPropertyName, LocalPathValue).FromMaybe(false) || PathConstantsFailure.HasCaught()",
+			"LocalPathModuleObject->CreateDataProperty(LocalPathConstantsContext, LocalPropertyName, LocalPathValue).FromMaybe(false) ||\n\t\t\t\t\tPathConstantsFailure.HasCaught()",
 			"InstallPathConstant(\"GAME_ROOT\", PathGameRoot)",
 			"InstallPathConstant(\"ADDON_ROOT\", PathGameRoot / \"addons\")",
 			"InstallPathConstant(\"DATA_ROOT\", PathDataRoot)",
@@ -943,10 +1043,10 @@ const g_vecChecks = [
 			"InstallPathConstant(\"SITE_PACKAGE_ROOT\", PathPackageRoot / \"site-packages\")",
 			"InstallPathConstant(\"CONFIG_ROOT\", PathConfigurationRoot)",
 			"InstallPathConstant(\"LOG_ROOT\", PathLogRoot)",
-			"InstallPathConstant(\"TRANSLATION_ROOT\", PathResourceRoot / \"translations\")",
+			"InstallPathConstant(\"TRANSLATION_ROOT\", PathTranslationRoot)",
 			"InstallPathConstant(\"LANGUAGE_FILE\", PathDataRoot / \"languages.ini\")",
-			"InstallPathConstant(\"TRANSLATION_CORE_ROOT\", PathResourceRoot / \"translations\" / \"_core\")",
-			"InstallPathConstant(\"TRANSLATION_CORE_FILE\", PathResourceRoot / \"translations\" / \"_core\" / \"translations_strings.ini\")",
+			"InstallPathConstant(\"TRANSLATION_CORE_ROOT\", PathTranslationRoot / \"_core\")",
+			"InstallPathConstant(\"TRANSLATION_CORE_FILE\", PathTranslationRoot / \"_core\" / \"translations_strings.ini\")",
 			"InstallPathConstant(\"EVENT_ROOT\", PathResourceRoot / \"events\")",
 			"InstallPathConstant(\"SOUND_ROOT\", PathGameRoot / \"sound\" / \"sourcejs\")",
 			"InstallPathConstant(\"SOURCE_DATA_ROOT\", PathDataRoot / \"sourcejs\")",
@@ -1014,7 +1114,12 @@ function CheckOrder(strDefinition, vecFragments) {
 }
 
 function GetFailureBranches(strDefinition, strFailure) {
-	return [...strDefinition.matchAll(new RegExp("^\\t+if \\([^\\n]*" + strFailure + "\\.HasCaught\\(\\)[^\\n]*\\) \\{\\n\\t+(RethrowV8InstallationFailure\\([^\\n]+\\);)\\n\\t+return(?: [^\\n;]+)?;", "gm"))];
+	const strConditionTextPattern = "(?:[^\\n]|(?<= \\|\\|| &&)\\n\\t+)*";
+	const FailureBranchPattern = new RegExp(
+		"^\\t+if \\(" + strConditionTextPattern + strFailure + "\\.HasCaught\\(\\)" + strConditionTextPattern +
+		"\\) \\{\\n\\t+(RethrowV8InstallationFailure\\([^\\n]+\\);)\\n\\t+return(?: [^\\n;]+)?;", "gm");
+
+	return [...strDefinition.matchAll(FailureBranchPattern)];
 }
 
 function GetCatchFragments(Boundary) {
@@ -1164,7 +1269,7 @@ RejectMutation("ParseOptionalExternalStringArgument", "strExternalStringOut.clea
 RejectMutation("ParseOptionalExternalStringProperty", "if (IsValueNullish(LocalExternalStringPropertyValue)) {\n\t\t\t\treturn true;", "if (IsValueNullish(LocalExternalStringPropertyValue)) {\n\t\t\t\tstrExternalStringOut.clear();\n\t\t\t\treturn true;");
 RejectMutation("ParseOptionalExternalBooleanProperty", "->IsBoolean()", "->IsNumber()");
 RejectMutation("ParseExternalInt32FromValue", "std::floor(dblExternalInt32Value) != dblExternalInt32Value", "false");
-RejectMutation("ParseExternalInt32FromValue", "dblExternalInt32Value > static_cast<double>(std::numeric_limits<int>::max())", "false");
+RejectMutation("ParseExternalInt32FromValue", "dblExternalInt32Value > kMaximumExternalInt32Value", "false");
 RejectMutation("ParseOptionalExternalInt32Property", "pszInvalidExternalInt32ValueErrorMessage, nExternalInt32);", "pszInvalidExternalInt32ValueErrorMessage, nExternalInt32Out);");
 RejectMutation("MakeExternalInt64Value", "v8::BigInt::New(", "v8::Number::New(");
 RejectMutation("SetSOCIParameterFromValue", "strNullSOCIParameterValue, soci::i_null", "strNullSOCIParameterValue, soci::i_ok");
@@ -1183,6 +1288,8 @@ RejectMutation("MakeSOCIQueryValue", "v8::BigInt::New(", "v8::Number::New(");
 RejectMutation("MakeSOCIQueryValue", "v8::BigInt::NewFromUnsigned(", "v8::Number::New(");
 RejectMutation("MakeSOCIRowObject", "->CreateDataProperty(", "->Set(");
 RejectMutation("MakeSOCIRowObject", "MakeString(pIsolate, SOCIColumn.m_strName)", "MakeString(pIsolate, SOCIColumn.m_strName.c_str())");
+RejectMutation("MakeSOCIRowObject", "unColumnIndex < spnColumnLayout.size()", "unColumnIndex <= spnColumnLayout.size()");
+RejectMutation("MakeSOCIRowObject", "(spnColumnLayout[unColumnIndex].m_strName == SOCIColumn.m_strName)", "true");
 
 RejectMutation("RegisterRequiredSOCIBackends", "std::call_once(s_SOCIBackendRegistration, RegisterSOCIBackends);", "RegisterSOCIBackends();");
 RejectMutation("RegisterRequiredSOCIBackends", "static std::once_flag s_SOCIBackendRegistration {};", "static std::once_flag s_SOCIBackendRegistration;");
@@ -1190,6 +1297,7 @@ RejectMutation("ConnectSOCICallback", "GetSOCISessions().emplace(nSOCISessionHan
 RejectMutation("CloseSOCICallback", "itSOCISession->second->m_strPluginName == strCurrentPluginName", "true");
 RejectMutation("CloseSOCICallback", "itResultSession->second == SOCISessionRecordOwner", "true");
 RejectMutation("QuerySOCICallback", "vecSOCIRows.size() > kMaximumSOCIRowCount", "false");
+RejectMutation("QuerySOCICallback", "vecSOCIRows.size() > 1", "!vecSOCIRows.empty()");
 RejectMutation("QuerySOCICallback", "->CreateDataProperty(", "->Set(");
 
 RejectMutation("GetSOCIBackendNameCallback", "MakeString(pResultIsolate, strSOCIBackendName)", "MakeString(pResultIsolate, strSOCIBackendName.c_str())");
@@ -1232,17 +1340,19 @@ RejectMutation("MakeRedisOptionalStringValue", "return v8::Null(pIsolate);", "re
 RejectMutation("MakeRedisOptionalStringValue", "OptionalRedisStringValue.value()", "std::string()");
 RejectMutation("GetRedisValueCallback", "std::move(Operation), MakeRedisOptionalStringValue)", "std::move(Operation), MakeString)");
 RejectMutation("SetRedisValueCallback", "constexpr bool kAllowEmptyRedisValue = true;", "constexpr bool kAllowEmptyRedisValue = false;");
-RejectMutation("DeleteRedisKeyCallback", "MakeExternalInt64Value(pResultIsolate, nDeletedRedisKeyCount)", "v8::Number::New(pResultIsolate, nDeletedRedisKeyCount)");
+RejectMutation("MakeRedisInt64Value", "if (!pIsolate || LocalContext.IsEmpty())", "if (false)");
+RejectMutation("MakeRedisInt64Value", "MakeExternalInt64Value(pIsolate, nValue)", "v8::Number::New(pIsolate, nValue)");
+RejectMutation("DeleteRedisKeyCallback", "std::move(Operation), MakeRedisInt64Value)", "std::move(Operation), MakeString)");
 RejectMutation("DoesRedisKeyExistCallback", "pRedisClient->exists(strRedisKey) > 0", "pRedisClient->exists(strRedisKey) >= 0");
-RejectMutation("IncrementRedisValueCallback", "MakeExternalInt64Value(pResultIsolate, nIncrementedRedisValue)", "v8::Number::New(pResultIsolate, nIncrementedRedisValue)");
+RejectMutation("IncrementRedisValueCallback", "std::move(Operation), MakeRedisInt64Value)", "std::move(Operation), MakeString)");
 RejectMutation("ExpireRedisKeyCallback", "!ParseExternalInt32FromValue(", "!ParseExternalInt64FromValue(");
 RejectMutation("ExpireRedisKeyCallback", "pRedisClient->expire(strRedisKey, nRedisExpirationSeconds)", "pRedisClient->expire(strRedisKey, 0)");
 RejectMutation("GetRedisHashFieldCallback", "std::move(Operation), MakeRedisOptionalStringValue)", "std::move(Operation), MakeString)");
 RejectMutation("SetRedisHashFieldCallback", "constexpr bool kAllowEmptyRedisHashValue = true;", "constexpr bool kAllowEmptyRedisHashValue = false;");
-RejectMutation("SetRedisHashFieldCallback", "MakeExternalInt64Value(pResultIsolate, nAddedRedisHashFieldCount)", "v8::Number::New(pResultIsolate, nAddedRedisHashFieldCount)");
-RejectMutation("GetRedisDatabaseSizeCallback", "MakeExternalInt64Value(pResultIsolate, nRedisDatabaseKeyCount)", "v8::Number::New(pResultIsolate, nRedisDatabaseKeyCount)");
+RejectMutation("SetRedisHashFieldCallback", "std::move(Operation), MakeRedisInt64Value)", "std::move(Operation), MakeString)");
+RejectMutation("GetRedisDatabaseSizeCallback", "std::move(Operation), MakeRedisInt64Value)", "std::move(Operation), MakeString)");
 RejectMutation("GetRedisKeysCallback", "std::back_inserter(vecRedisKeys)", "vecRedisKeys.begin()");
-RejectMutation("GetRedisKeysCallback", "if (!pResultIsolate || LocalResultContext.IsEmpty())", "if (false)");
+RejectMutation("GetRedisKeysCallback", "std::move(Operation), MakeStringArray)", "std::move(Operation), MakeString)");
 RejectMutation("GetRedisKeyTypeCallback", "return pRedisClient->type(strRedisKey);", "return pRedisClient->get(strRedisKey).value();");
 RejectMutation("MakeRedisInt64Value", "if (!pIsolate || LocalContext.IsEmpty())", "if (false)");
 RejectMutation("MakeRedisInt64Value", "MakeExternalInt64Value(pIsolate, nValue)", "v8::Number::New(pIsolate, nValue)");
@@ -1250,14 +1360,14 @@ RejectMutation("MakeRedisInt64Value", "MakeExternalInt64Value(pIsolate, nValue)"
 RejectMutation("MakeRedisInt64Value", "MakeExternalInt64Value(pIsolate, nValue)", "MakeExternalInt64Value(pIsolate, 0)");
 RejectMutation("GetRedisKeyTTLCallback", "std::move(Operation), MakeRedisInt64Value)", "std::move(Operation), MakeString)");
 RejectMutation("GetRedisKeyTTLCallback", "return static_cast<std::int64_t>(nRemainingRedisKeyTTLSeconds);", "return static_cast<std::uint64_t>(nRemainingRedisKeyTTLSeconds);");
-RejectMutation("PersistRedisKeyCallback", "return v8::Boolean::New(pResultIsolate, bRedisExpirationRemoved);", "return v8::Boolean::New(pResultIsolate, false);");
+RejectMutation("PersistRedisKeyCallback", "std::move(Operation), MakeRedisBooleanValue)", "std::move(Operation), MakeRedisInt64Value)");
 RejectMutation("DecrementRedisValueCallback", "std::move(Operation), MakeRedisInt64Value)", "std::move(Operation), MakeString)");
 RejectMutation("IncrementRedisValueByAmountCallback", "GetInt64Argument(pIsolate, LocalContext, LocalRedisIncrementAmountValue, kInvalidRedisIncrementAmountErrorMessage, nRedisIncrementAmount)", "GetInt64Argument(pIsolate, LocalContext, v8::BigInt::New(pIsolate, 0), kInvalidRedisIncrementAmountErrorMessage, nRedisIncrementAmount)");
 RejectMutation("IncrementRedisValueByAmountCallback", "std::move(Operation), MakeRedisInt64Value)", "std::move(Operation), MakeString)");
 RejectMutation("GetMultipleRedisValuesCallback", "vecRedisKeys.begin(), vecRedisKeys.end()", "vecRedisKeys.rbegin(), vecRedisKeys.rend()");
 RejectMutation("GetMultipleRedisValuesCallback", "LocalRedisValuesArray->CreateDataProperty(", "LocalRedisValuesArray->Set(");
 RejectMutation("GetMultipleRedisValuesCallback", "LocalRedisValue = v8::Null(pResultIsolate);", "LocalRedisValue = v8::Undefined(pResultIsolate);");
-RejectMutation("GetMultipleRedisValuesCallback", "MakeString(pResultIsolate, RedisStringValue.second)", "MakeString(pResultIsolate, std::string {})");
+RejectMutation("GetMultipleRedisValuesCallback", "vecRedisStringValues[unRedisValueIndex]", "vecRedisStringValues.front()");
 RejectMutation("GetMultipleRedisValuesCallback", "unRedisValueCount > kMaximumRedisValueCount", "false");
 RejectMutation("GetMultipleRedisValuesCallback", "constexpr std::size_t kMaximumRedisValueCount = static_cast<std::size_t>(std::numeric_limits<int>::max());", "constexpr std::size_t kMaximumRedisValueCount = 0;");
 RejectMutation("GetMultipleRedisValuesCallback", "constexpr bool kAllowSingleRedisKey = false;", "constexpr bool kAllowSingleRedisKey = true;");
@@ -1278,9 +1388,9 @@ RejectMutation("GetRedisHashFieldCountCallback", "std::move(Operation), MakeRedi
 RejectMutation("GetAllRedisHashFieldsCallback", "LocalNullPrototype = v8::Null(pResultIsolate);", "LocalNullPrototype = v8::Undefined(pResultIsolate);");
 RejectMutation("GetAllRedisHashFieldsCallback", "SetPrototypeV2(LocalResultContext, LocalNullPrototype).FromMaybe(false)", "SetPrototypeV2(LocalResultContext, LocalNullPrototype).FromMaybe(true)");
 RejectMutation("GetAllRedisHashFieldsCallback", "LocalRedisHashFieldsObject->CreateDataProperty(", "LocalRedisHashFieldsObject->Set(");
-RejectMutation("GetAllRedisHashFieldsCallback", "MakeString(pResultIsolate, itRedisHashField->first)", "MakeString(pResultIsolate, itRedisHashField->second)");
-RejectMutation("GetAllRedisHashFieldsCallback", "MakeString(pResultIsolate, itRedisHashField->second)", "MakeString(pResultIsolate, itRedisHashField->first)");
-RejectMutation("PushRedisListValues", "bPushToRedisListLeft ? pRedisClient->lpush(", "!bPushToRedisListLeft ? pRedisClient->lpush(");
+RejectMutation("GetAllRedisHashFieldsCallback", "MakeString(pResultIsolate, RedisHashField.first)", "MakeString(pResultIsolate, RedisHashField.second)");
+RejectMutation("GetAllRedisHashFieldsCallback", "MakeString(pResultIsolate, RedisHashField.second)", "MakeString(pResultIsolate, RedisHashField.first)");
+RejectMutation("PushRedisListValues", "nRedisListLength = bPushToRedisListLeft ?", "nRedisListLength = !bPushToRedisListLeft ?");
 RejectMutation("PushRedisListValues", "constexpr bool kAllowEmptyRedisListValueStrings = true;", "constexpr bool kAllowEmptyRedisListValueStrings = false;");
 RejectMutation("PushRedisListValues", "std::move(Operation), MakeRedisInt64Value)", "std::move(Operation), MakeString)");
 RejectMutation("PushLeftRedisListCallback", "constexpr bool kPushToRedisListLeft = true;", "constexpr bool kPushToRedisListLeft = false;");
@@ -1296,7 +1406,7 @@ RejectMutation("GetRedisListRangeCallback", "static_cast<long long>(nRedisListRa
 RejectMutation("GetRedisListRangeCallback", "return vecRedisListValues;", "return {};");
 RejectMutation("AddOrRemoveRedisSetMembers", "constexpr bool kAllowSingleRedisSetMember = true;", "constexpr bool kAllowSingleRedisSetMember = false;");
 RejectMutation("AddOrRemoveRedisSetMembers", "constexpr bool kAllowEmptyRedisSetMemberStrings = true;", "constexpr bool kAllowEmptyRedisSetMemberStrings = false;");
-RejectMutation("AddOrRemoveRedisSetMembers", "bAddRedisSetMembers ? pRedisClient->sadd(", "!bAddRedisSetMembers ? pRedisClient->sadd(");
+RejectMutation("AddOrRemoveRedisSetMembers", "nChangedRedisSetMemberCount = bAddRedisSetMembers ?", "nChangedRedisSetMemberCount = !bAddRedisSetMembers ?");
 RejectMutation("GetRedisListRangeCallback", "std::move(Operation), MakeStringArray)", "std::move(Operation), MakeString)");
 RejectMutation("AddOrRemoveRedisSetMembers", "std::move(Operation), MakeRedisInt64Value)", "std::move(Operation), MakeString)");
 RejectMutation("AddRedisSetMembersCallback", "constexpr bool kAddRedisSetMembers = true;", "constexpr bool kAddRedisSetMembers = false;");
@@ -1354,7 +1464,7 @@ RejectMutation("MakeCPRResponseObject", "MakeExternalInt64Value(pIsolate, static
 RejectMutation("MakeCPRResponseObject", "MakeExternalInt64Value(pIsolate, static_cast<std::int64_t>(HTTPResponse.redirect_count))", "v8::Number::New(pIsolate, static_cast<double>(HTTPResponse.redirect_count))");
 RejectMutation("MakeCPRResponseObject", "LocalCPRResponseHeaderName.IsEmpty() || CPRResponseFailure.HasCaught()", "false || CPRResponseFailure.HasCaught()");
 RejectMutation("MakeCPRResponseObject", "LocalCPRResponseCookieName.IsEmpty() || CPRResponseFailure.HasCaught()", "false || CPRResponseFailure.HasCaught()");
-RejectMutation("MakeCPRResponseObject", "HTTPResponse.status_code < kMaximumSuccessfulStatusCode", "HTTPResponse.status_code <= kMaximumSuccessfulStatusCode");
+RejectMutation("MakeCPRResponseObject", "HTTPResponse.status_code < kSuccessfulStatusCodeExclusiveLimit", "HTTPResponse.status_code <= kSuccessfulStatusCodeExclusiveLimit");
 RejectMutation("MakeCPRResponseObject", "constexpr int kMinimumHTTPResponseStatusCode = std::numeric_limits<int>::lowest();", "constexpr int kMinimumHTTPResponseStatusCode = 0;");
 RejectMutation("MakeCPRResponseObject", "constexpr int kMaximumHTTPResponseStatusCode = std::numeric_limits<int>::max();", "constexpr int kMaximumHTTPResponseStatusCode = 0;");
 RejectMutation("MakeCPRResponseObject", "HTTPResponse.status_code < kMinimumHTTPResponseStatusCode", "HTTPResponse.status_code > kMinimumHTTPResponseStatusCode");
@@ -1380,6 +1490,7 @@ RejectMutation("InstallPathConstants", "MakeString(pIsolate, EncodePathAsUTF8(Pa
 RejectMutation("InstallPathConstants", "LocalPathValue.IsEmpty() || PathConstantsFailure.HasCaught()", "false || PathConstantsFailure.HasCaught()");
 RejectMutation("InstallPathConstants", "LocalPropertyName.IsEmpty() || PathConstantsFailure.HasCaught()", "false || PathConstantsFailure.HasCaught()");
 RejectMutation("InstallPathConstants", "InstallPathConstant(\"ADDON_ROOT\", PathGameRoot / \"addons\")", "InstallPathConstant(\"ADDON_ROOT\", PathAddonRoot)");
+RejectMutation("InstallPathConstants", "PathTranslationRoot = PathAddonRoot / \"translations\";", "PathTranslationRoot = PathResourceRoot / \"translations\";");
 RejectMutation("PerformCPRRequestCallback", "kNoFixedHTTPMethod = nullptr;", "kNoFixedHTTPMethod = \"GET\";");
 RejectMutation("PerformFixedMethodCPRRequest", "QueueCPRRequest(pIsolate, FixedMethodCPRRequestCallbackInformation, pszHTTPMethod);", "QueueCPRRequest(pIsolate, FixedMethodCPRRequestCallbackInformation, nullptr);");
 RejectMutation("PerformCPRGetRequestCallback", "kHTTPGetMethod = \"GET\";", "kHTTPGetMethod = \"TRACE\";");

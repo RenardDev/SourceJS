@@ -41,6 +41,13 @@ namespace SourceJS {
 		return m_vecHooks.back();
 	}
 
+	void HookManager::RecordDispatch(std::string const& strDispatchHookName) {
+		HookRecord& HookInformation = FindOrCreateHook(strDispatchHookName, "vsp");
+		if (HookInformation.m_unDispatchCount < std::numeric_limits<std::size_t>::max()) {
+			++HookInformation.m_unDispatchCount;
+		}
+	}
+
 	void HookManager::Emit(std::string const& strHookName, std::string const& strPayload) {
 		if (strHookName.empty()) {
 			return;
@@ -49,13 +56,20 @@ namespace SourceJS {
 		// Inputs may borrow a hook record; vector growth and reentrant dispatch must not invalidate them.
 		std::string const strDispatchHookName = strHookName;
 		std::string const strDispatchPayload = strPayload;
-		HookRecord& HookInformation = FindOrCreateHook(strDispatchHookName, "vsp");
-		if (HookInformation.m_unDispatchCount < std::numeric_limits<std::size_t>::max()) {
-			++HookInformation.m_unDispatchCount;
-		}
+		RecordDispatch(strDispatchHookName);
 
 		if (m_pV8Runtime) {
 			m_pV8Runtime->EmitEvent(strDispatchHookName, strDispatchPayload);
+		}
+	}
+
+	void HookManager::EmitTick() {
+		static std::string const s_strTickEventName = "Tick";
+
+		RecordDispatch(s_strTickEventName);
+
+		if (m_pV8Runtime) {
+			m_pV8Runtime->EmitTick(s_strTickEventName);
 		}
 	}
 

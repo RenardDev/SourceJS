@@ -18,7 +18,9 @@
 
 [`packages/sourcejs/core/update.js`](../../packages/sourcejs/core/update.js) wraps the exact current-build metadata surface of the native `core/update` module and adds asynchronous CPR requests to GitHub's latest-release API.
 
-On startup, SourceJS queues one background check of GitHub's latest published release. A newer version prints a banner in the server console with the current version, release version, build target, and release page. The check does not download an archive, replace the running binary, or write to the installation. To update, stop the server and install the matching build manually. A failed check reports a warning without preventing startup; an equal or older version prints no banner. The startup check is independent of [GameData refresh](memory-gamedata.md).
+On startup, `Application::Load()` executes the SourceJS package entry point, which calls `AnnounceAvailableUpdate()` to queue a background release check. [SourceJS package entry point](../../packages/sourcejs/index.js)
+
+If the GitHub REST API returns HTTP 403 or 429, the version check tries the public release redirect without following it. Asset lookups still use the REST API. A newer version prints a banner in the server console with the current version, release version, build target, and release page. The check does not download an archive, replace the running binary, or write to the installation. To update, stop the server and install the matching build manually. A failed check reports the reason without preventing startup; an equal or older version prints no banner. The startup check is independent of [GameData refresh](memory-gamedata.md).
 
 Use the other helpers to inspect the running build and find release assets for manual installation. The module-level update-in-progress flag neither starts an update nor provides a lock.
 
@@ -30,14 +32,14 @@ Every network request runs on its own worker thread. Completion callbacks receiv
 
 | Native export | Kind | Value or signature |
 | --- | --- | --- |
-| `Version` | String | Compiled `SOURCEJS_VERSION` value. |
-| `GitCommit` | String | Compiled `SOURCEJS_GIT_COMMIT` value. |
-| `SDKBranch` | String | Compiled `SOURCEJS_SDK_BRANCH` value. |
-| `Platform` | String | Compiled `SOURCEJS_TARGET_PLATFORM` value. |
-| `Architecture` | String | Compiled `SOURCEJS_TARGET_ARCH` value. |
-| [`GetCurrentBuild`](#getcurrentbuild) | Function | `GetCurrentBuild()` |
+| `Version` | `string` | Compiled `SOURCEJS_VERSION` value. |
+| `GitCommit` | `string` | Compiled `SOURCEJS_GIT_COMMIT` value, or an empty string if unavailable. |
+| `SDKBranch` | `string` | Compiled `SOURCEJS_SDK_BRANCH` value. |
+| `Platform` | `string` | Compiled `SOURCEJS_TARGET_PLATFORM` value. |
+| `Architecture` | `string` | Compiled `SOURCEJS_TARGET_ARCH` value. |
+| [`GetCurrentBuild`](#getcurrentbuild) | `function` | `GetCurrentBuild()` |
 
-Native `GetCurrentBuild()` returns a new object with the same five PascalCase fields, each an own writable, enumerable, configurable data property. Initialization bypasses inherited setters and inherited non-writable properties; changing the report does not change the binary metadata. The package-level `GetCurrentBuild()` requires a non-array object with non-empty string `Architecture`, `GitCommit`, `Platform`, `SDKBranch`, and `Version` fields and returns a fresh record. A missing or empty field throws `TypeError`; an unversioned build or empty embedded commit is not accepted by this query.
+Native `GetCurrentBuild()` returns a new object with the same five PascalCase fields, each an own writable, enumerable, configurable data property. Initialization bypasses inherited setters and inherited non-writable properties; changing the report does not change the binary metadata. The package-level `GetCurrentBuild()` returns a fresh record. It requires non-empty string `Architecture`, `Platform`, `SDKBranch`, and `Version` fields; `GitCommit` may be empty and is not used for version comparison.
 
 ## Import
 
@@ -49,17 +51,17 @@ const { GetBuildDownloadURL, GetCurrentBuild, IsNewVersionAvailable } = require(
 
 | Export | Kind | Signature |
 | --- | --- | --- |
-| [`DEFAULT_TIMEOUT`](#default_timeout) | Number | Default request timeout of `3000` milliseconds. |
-| [`LATEST_RELEASE_URL`](#latest_release_url) | String | GitHub latest-release API endpoint for `RenardDev/SourceJS`. |
-| [`AnnounceAvailableUpdate`](#announceavailableupdate) | Function | `AnnounceAvailableUpdate()`; queues a metadata-only check and reports the result to the server console. |
-| [`FetchJSON`](#fetchjson) | Function | `FetchJSON(strRequestURL, Options, Callback)` |
-| [`GetBuildArtifactURLs`](#getbuildartifacturls) | Function | `GetBuildArtifactURLs(Options, Callback)` |
-| [`GetBuildDownloadURL`](#getbuilddownloadurl) | Function | `GetBuildDownloadURL(Options, Callback)` |
-| [`GetCurrentBuild`](#getcurrentbuild) | Function | `GetCurrentBuild()` |
-| [`GetLatestRelease`](#getlatestrelease) | Function | `GetLatestRelease(Options, Callback)` |
-| [`IsNewVersionAvailable`](#isnewversionavailable) | Function | `IsNewVersionAvailable(Options, Callback)` |
-| [`IsUpdateInProgress`](#isupdateinprogress) | Function | `IsUpdateInProgress()` |
-| [`SetUpdateInProgress`](#setupdateinprogress) | Function | `SetUpdateInProgress(bUpdateInProgress)` |
+| [`DEFAULT_TIMEOUT`](#default_timeout) | `number` | Default request timeout of `3000` milliseconds. |
+| [`LATEST_RELEASE_URL`](#latest_release_url) | `string` | GitHub latest-release API endpoint for `RenardDev/SourceJS`. |
+| [`AnnounceAvailableUpdate`](#announceavailableupdate) | `function` | `AnnounceAvailableUpdate()`; queues a metadata-only check and reports the result to the server console. |
+| [`FetchJSON`](#fetchjson) | `function` | `FetchJSON(strRequestURL, Options, Callback)` |
+| [`GetBuildArtifactURLs`](#getbuildartifacturls) | `function` | `GetBuildArtifactURLs(Options, Callback)` |
+| [`GetBuildDownloadURL`](#getbuilddownloadurl) | `function` | `GetBuildDownloadURL(Options, Callback)` |
+| [`GetCurrentBuild`](#getcurrentbuild) | `function` | `GetCurrentBuild()` |
+| [`GetLatestRelease`](#getlatestrelease) | `function` | `GetLatestRelease(Options, Callback)` |
+| [`IsNewVersionAvailable`](#isnewversionavailable) | `function` | `IsNewVersionAvailable(Options, Callback)` |
+| [`IsUpdateInProgress`](#isupdateinprogress) | `function` | `IsUpdateInProgress()` returns the current boolean flag. |
+| [`SetUpdateInProgress`](#setupdateinprogress) | `function` | `SetUpdateInProgress(bUpdateInProgress)` sets and returns the flag. It throws `TypeError` for non-boolean input. |
 
 ## Examples
 
@@ -84,8 +86,8 @@ console.log(`Checking SourceJS releases at ${LATEST_RELEASE_URL}.`);
 ```js
 const { GetCurrentBuild } = require("core/update");
 
-const g_CurrentBuild = GetCurrentBuild();
-console.log(`${g_CurrentBuild.Version}: ${g_CurrentBuild.SDKBranch}/${g_CurrentBuild.Platform}/${g_CurrentBuild.Architecture}`);
+const CurrentBuild = GetCurrentBuild();
+console.log(`${CurrentBuild.Version}: ${CurrentBuild.SDKBranch}/${CurrentBuild.Platform}/${CurrentBuild.Architecture}`);
 ```
 
 ### `FetchJSON`
@@ -127,14 +129,14 @@ GetBuildArtifactURLs({ Timeout: 5000 }, (RequestError, vecArtifactURLs) => {
 ```js
 const { GetBuildDownloadURL, GetCurrentBuild } = require("core/update");
 
-const g_CurrentBuild = GetCurrentBuild();
-const g_Options = {
-	SDKBranch: g_CurrentBuild.SDKBranch,
-	Platform: g_CurrentBuild.Platform,
-	Architecture: g_CurrentBuild.Architecture,
+const CurrentBuild = GetCurrentBuild();
+const Options = {
+	SDKBranch: CurrentBuild.SDKBranch,
+	Platform: CurrentBuild.Platform,
+	Architecture: CurrentBuild.Architecture,
 	Timeout: 5000,
 };
-GetBuildDownloadURL(g_Options, (RequestError, strDownloadURL) => {
+GetBuildDownloadURL(Options, (RequestError, strDownloadURL) => {
 	if (RequestError) {
 		throw RequestError;
 	}
@@ -167,19 +169,19 @@ GetLatestRelease({ Timeout: 5000 }, (RequestError, LatestRelease) => {
 ```js
 const { GetCurrentBuild, IsNewVersionAvailable } = require("core/update");
 
-const g_CurrentBuild = GetCurrentBuild();
+const CurrentBuild = GetCurrentBuild();
 IsNewVersionAvailable({ Timeout: 5000 }, (RequestError, bAvailable) => {
 	if (RequestError) {
 		throw RequestError;
 	}
 
-	console.log(`A newer release than ${g_CurrentBuild.Version} is available: ${bAvailable}`);
+	console.log(`A newer release than ${CurrentBuild.Version} is available: ${bAvailable}`);
 });
 ```
 
 ### `AnnounceAvailableUpdate`
 
-SourceJS calls this once per successful load. Call it explicitly only when another check is wanted.
+A direct call queues another release check and reports its result through the server logger.
 
 ```js
 const { AnnounceAvailableUpdate } = require("core/update");
@@ -204,7 +206,7 @@ if (IsUpdateInProgress()) {
 SetUpdateInProgress(true);
 
 let g_bUpdateFlagReleased = false;
-const g_ReleaseUpdateFlag = () => {
+const ReleaseUpdateFlag = () => {
 	if (g_bUpdateFlagReleased) {
 		return;
 	}
@@ -227,14 +229,14 @@ try {
 				throw RequestError;
 			}
 
-			console.log(`Update flag is ${IsUpdateInProgress() ? "set" : "clear"}; selected artifact: ${strDownloadURL}.`);
+			console.log(`Selected ${strDownloadURL} with the update flag ${IsUpdateInProgress() ? "set" : "clear"}.`);
 		} finally {
-			g_ReleaseUpdateFlag();
+			ReleaseUpdateFlag();
 		}
 	});
-} catch (Error) {
-	g_ReleaseUpdateFlag();
-	throw Error;
+} catch (RequestSetupError) {
+	ReleaseUpdateFlag();
+	throw RequestSetupError;
 }
 ```
 

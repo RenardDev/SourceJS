@@ -20,7 +20,7 @@ const g_unDocumentationCodeBlockCount = 6;
 const g_DocumentationBlockIndexes = { Import: 0, Roster: 1, OwnedDictionary: 2, SharedDictionary: 3, CustomValues: 4, Sessions: 5 };
 const g_setActiveMockDictionaries = new Set();
 const g_setDocumentationFixtureOwners = new Set();
-const g_mapActiveButtonListeners = new Map();
+const g_mapActivePlayerCommandListeners = new Map();
 
 // Bounds synchronous JavaScript only; this is not a security sandbox or native-IO cancellation.
 function RunDocumentationFunction(Callback, Receiver, vecArguments, strLabel) {
@@ -226,7 +226,7 @@ const g_vecListenerCalls = [];
 
 function ReleaseRootResources(setPreserved = new Set()) {
 	const vecErrors = [];
-	for (const [Subscription, Dispose] of [...g_mapActiveButtonListeners]) {
+	for (const [Subscription, Dispose] of [...g_mapActivePlayerCommandListeners]) {
 		try {
 			RunDocumentationFunction(Dispose, Subscription, [], "Root:DisposeSubscription");
 		} catch (ErrorValue) {
@@ -502,8 +502,8 @@ try {
 
 				if (strName === "listeners") {
 					return {
-						RegisterButtonStateChangedListener(Callback) {
-							const Subscription = Options.RegisterButtonListener(Callback);
+						RegisterPlayerRunCommandListener(Callback) {
+							const Subscription = Options.RegisterPlayerCommandListener(Callback);
 							const Dispose = Subscription.DisposeListener;
 							mapOwnedSubscriptions.set(Subscription, Dispose);
 
@@ -683,7 +683,7 @@ try {
 			const DisposalError = new Error("subscription disposal");
 			const vecSubscriptions = [];
 			const Options = {
-				RegisterButtonListener() {
+				RegisterPlayerCommandListener() {
 					const unSubscriptionIndex = vecSubscriptions.length;
 					const Subscription = {
 						DisposeListener() {
@@ -795,7 +795,7 @@ try {
 				UnloadError: new Error("unload"),
 				FalseUnload: strScenario === "FALSEUNLOAD",
 
-				RegisterButtonListener(Callback) {
+				RegisterPlayerCommandListener(Callback) {
 					const unSubscriptionIndex = vecCallbacks.length;
 					vecCallbacks.push(Callback);
 
@@ -967,7 +967,7 @@ try {
 
 		if (strModuleName === "listeners") {
 			return {
-				RegisterButtonStateChangedListener(Callback) {
+				RegisterPlayerRunCommandListener(Callback) {
 					let bDisposed = false;
 					const Subscription = {
 						DisposeListener() {
@@ -976,16 +976,16 @@ try {
 							}
 
 							bDisposed = true;
-							g_mapActiveButtonListeners.delete(Subscription);
+							g_mapActivePlayerCommandListeners.delete(Subscription);
 							g_vecListenerCalls.push(["dispose", Callback]);
 
 							return true;
 						},
 					};
-					g_mapActiveButtonListeners.set(Subscription, Subscription.DisposeListener);
+					g_mapActivePlayerCommandListeners.set(Subscription, Subscription.DisposeListener);
 					g_vecListenerCalls.push(["register", Callback]);
 
-					Callback({ Index: 1 }, 0, 1);
+					Callback({ Index: 1 }, { Buttons: 1 });
 
 					return Subscription;
 				},
@@ -1043,7 +1043,7 @@ try {
 			vecErrors.push(ErrorValue);
 		}
 
-		if (!bFailed && (vecErrors.length === 0) && ((g_mapActiveButtonListeners.size !== 0) || [...g_setActiveMockDictionaries].some((mapDictionary) => !setPreserved.has(mapDictionary)))) {
+		if (!bFailed && (vecErrors.length === 0) && ((g_mapActivePlayerCommandListeners.size !== 0) || [...g_setActiveMockDictionaries].some((mapDictionary) => !setPreserved.has(mapDictionary)))) {
 			vecErrors.push(new Error("Dictionary documentation did not release all owned registrations."));
 		}
 

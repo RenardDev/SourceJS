@@ -109,13 +109,13 @@ const { ConfigManager, ParseConfigText } = require("config/manager");
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_GameplayConfigurationManager = new ConfigManager("sourcejs_gameplay", { CommentPrefix: "//", MaxLineLength: 72, PreserveUnused: true });
-g_GameplayConfigurationManager.SetHeaderLines(["SourceJS gameplay configuration."]);
-g_GameplayConfigurationManager.AddConfigSection("Movement");
-g_GameplayConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
+const GameplayConfigurationManager = new ConfigManager("sourcejs_gameplay", { CommentPrefix: "//", MaxLineLength: 72, PreserveUnused: true });
+GameplayConfigurationManager.SetHeaderLines(["SourceJS gameplay configuration."]);
+GameplayConfigurationManager.AddConfigSection("Movement");
+GameplayConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
 
-const g_strConfigurationText = g_GameplayConfigurationManager.RenderConfig();
-console.log(`Configuration rendered: ${g_strConfigurationText.length} UTF-16 code units.`);
+const strConfigurationText = GameplayConfigurationManager.RenderConfig();
+console.log(`Configuration rendered: ${strConfigurationText.length} UTF-16 code units.`);
 ```
 
 ### `ConfigManager` properties
@@ -127,9 +127,9 @@ function GetConstructorName(ConfigurationEntry) {
 	return ConfigurationEntry.constructor.name;
 }
 
-const g_strSourceJSConfigurationRoot = "cfg/sourcejs";
-const g_RuntimeConfigurationManager = new ConfigManager("runtime", {
-	RootPath: g_strSourceJSConfigurationRoot,
+const strSourceJSConfigurationRoot = "addons/sourcejs/configs";
+const RuntimeConfigurationManager = new ConfigManager("runtime", {
+	RootPath: strSourceJSConfigurationRoot,
 	CVarPrefix: "sourcejs_",
 	Indentation: 4,
 	MaxLineLength: 48,
@@ -138,27 +138,27 @@ const g_RuntimeConfigurationManager = new ConfigManager("runtime", {
 	SectionSeparator: "=",
 	PreserveUnused: false,
 });
-g_RuntimeConfigurationManager.SetHeaderLines(["SourceJS runtime configuration."]);
-g_RuntimeConfigurationManager.AddConfigSection("Runtime");
-g_RuntimeConfigurationManager.AddCVarConfigEntry("tick_rate", 60, "Plugin update frequency.");
-g_RuntimeConfigurationManager.AddConfigTextEntry(["sourcejs_runtime_ready"]);
+RuntimeConfigurationManager.SetHeaderLines(["SourceJS runtime configuration."]);
+RuntimeConfigurationManager.AddConfigSection("Runtime");
+RuntimeConfigurationManager.AddCVarConfigEntry("tick_rate", 60, "Plugin update frequency.");
+RuntimeConfigurationManager.AddConfigTextEntry(["sourcejs_runtime_ready"]);
 
 console.log(JSON.stringify({
-	RootPath: g_RuntimeConfigurationManager.RootPath,
-	CVarPrefix: g_RuntimeConfigurationManager.CVarPrefix,
-	Indentation: g_RuntimeConfigurationManager.Indentation,
-	MaxLineLength: g_RuntimeConfigurationManager.MaxLineLength,
-	Encoding: g_RuntimeConfigurationManager.Encoding,
-	CommentPrefix: g_RuntimeConfigurationManager.CommentPrefix,
-	SectionSeparator: g_RuntimeConfigurationManager.SectionSeparator,
-	PreserveUnused: g_RuntimeConfigurationManager.PreserveUnused,
-	FilePath: g_RuntimeConfigurationManager.FilePath,
-	Entries: g_RuntimeConfigurationManager.Entries.map(GetConstructorName),
-	HeaderLines: g_RuntimeConfigurationManager.HeaderLines,
+	RootPath: RuntimeConfigurationManager.RootPath,
+	CVarPrefix: RuntimeConfigurationManager.CVarPrefix,
+	Indentation: RuntimeConfigurationManager.Indentation,
+	MaxLineLength: RuntimeConfigurationManager.MaxLineLength,
+	Encoding: RuntimeConfigurationManager.Encoding,
+	CommentPrefix: RuntimeConfigurationManager.CommentPrefix,
+	SectionSeparator: RuntimeConfigurationManager.SectionSeparator,
+	PreserveUnused: RuntimeConfigurationManager.PreserveUnused,
+	FilePath: RuntimeConfigurationManager.FilePath,
+	Entries: RuntimeConfigurationManager.Entries.map(GetConstructorName),
+	HeaderLines: RuntimeConfigurationManager.HeaderLines,
 }));
 
-const g_strConfigurationText = g_RuntimeConfigurationManager.RenderConfig();
-console.log(`Configuration rendered: ${g_strConfigurationText.length} UTF-16 code units.`);
+const strConfigurationText = RuntimeConfigurationManager.RenderConfig();
+console.log(`Configuration rendered: ${strConfigurationText.length} UTF-16 code units.`);
 ```
 
 ### `ConfigTextEntry`
@@ -166,8 +166,8 @@ console.log(`Configuration rendered: ${g_strConfigurationText.length} UTF-16 cod
 ```js
 const { ConfigTextEntry } = require("config/manager");
 
-const g_PreambleConfigurationEntry = new ConfigTextEntry(["// Execute network settings before gameplay settings.", "exec sourcejs/network.cfg"]);
-console.log(g_PreambleConfigurationEntry.RenderConfigEntry().join("\n"));
+const PreambleConfigurationEntry = new ConfigTextEntry(["// Execute network settings before gameplay settings.", "exec sourcejs/network.cfg"]);
+console.log(PreambleConfigurationEntry.RenderConfigEntry().join("\n"));
 ```
 
 ### `ConfigTextEntry.Lines`
@@ -175,8 +175,8 @@ console.log(g_PreambleConfigurationEntry.RenderConfigEntry().join("\n"));
 ```js
 const { ConfigTextEntry } = require("config/manager");
 
-const g_StartupCommandsEntry = new ConfigTextEntry(["exec sourcejs/network.cfg", "exec sourcejs/gameplay.cfg"]);
-console.log(g_StartupCommandsEntry.Lines, g_StartupCommandsEntry.RenderConfigEntry().join("\n"));
+const StartupCommandsEntry = new ConfigTextEntry(["exec sourcejs/network.cfg", "exec sourcejs/gameplay.cfg"]);
+console.log(StartupCommandsEntry.Lines, StartupCommandsEntry.RenderConfigEntry().join("\n"));
 ```
 
 ### `ParseConfigLine`
@@ -184,14 +184,14 @@ console.log(g_StartupCommandsEntry.Lines, g_StartupCommandsEntry.RenderConfigEnt
 ```js
 const { ParseConfigLine } = require("config/manager");
 
-const g_ParsedConfigurationEntry = ParseConfigLine("sv_gravity \"600\" // Low-gravity server.");
-if (g_ParsedConfigurationEntry) {
+const ParsedConfigurationEntry = ParseConfigLine("sv_gravity \"600\" // Low-gravity server.");
+if (ParsedConfigurationEntry) {
 	console.log(JSON.stringify({
-		ArgumentLine: g_ParsedConfigurationEntry.ArgumentLine,
-		Arguments: g_ParsedConfigurationEntry.Arguments,
-		Line: g_ParsedConfigurationEntry.Line,
-		Name: g_ParsedConfigurationEntry.Name,
-		Value: g_ParsedConfigurationEntry.Value,
+		ArgumentLine: ParsedConfigurationEntry.ArgumentLine,
+		Arguments: ParsedConfigurationEntry.Arguments,
+		Line: ParsedConfigurationEntry.Line,
+		Name: ParsedConfigurationEntry.Name,
+		Value: ParsedConfigurationEntry.Value,
 	}));
 }
 ```
@@ -201,17 +201,17 @@ if (g_ParsedConfigurationEntry) {
 ```js
 const { ParseConfigText } = require("config/manager");
 
-const g_ParsedConfigurationText = ParseConfigText(`
+const ParsedConfigurationText = ParseConfigText(`
 sv_gravity "600"
 log "on"
 exec "sourcejs/rotation.cfg"
 `);
-const g_vecArgumentLineEntries = Array.from(g_ParsedConfigurationText.ArgumentLines);
-const g_vecValueEntries = Array.from(g_ParsedConfigurationText.Values);
+const vecArgumentLineEntries = Array.from(ParsedConfigurationText.ArgumentLines);
+const vecValueEntries = Array.from(ParsedConfigurationText.Values);
 console.log(JSON.stringify({
-	ArgumentLineEntries: g_vecArgumentLineEntries,
-	Entries: g_ParsedConfigurationText.Entries,
-	ValueEntries: g_vecValueEntries,
+	ArgumentLineEntries: vecArgumentLineEntries,
+	Entries: ParsedConfigurationText.Entries,
+	ValueEntries: vecValueEntries,
 }));
 ```
 
@@ -220,8 +220,8 @@ console.log(JSON.stringify({
 ```js
 const { ResolveConfigPath } = require("config/manager");
 
-const g_strGameplayConfigurationPath = ResolveConfigPath("sourcejs_gameplay");
-console.log(`Resolved gameplay config: ${g_strGameplayConfigurationPath}`);
+const strGameplayConfigurationPath = ResolveConfigPath("sourcejs_gameplay");
+console.log(`Resolved gameplay config: ${strGameplayConfigurationPath}`);
 ```
 
 ### `GetUnusedConfigEntries`
@@ -229,14 +229,14 @@ console.log(`Resolved gameplay config: ${g_strGameplayConfigurationPath}`);
 ```js
 const { GetUnusedConfigEntries, ParseConfigText } = require("config/manager");
 
-const g_PreviousConfigurationText = ParseConfigText(`
+const PreviousConfigurationText = ParseConfigText(`
 sv_gravity "600"
 sourcejs_log_level "2"
 sourcejs_removed_option "1"
 `);
-const g_setActiveNames = new Set(["sv_gravity", "sourcejs_log_level"]);
-const g_vecObsoleteEntries = GetUnusedConfigEntries(g_PreviousConfigurationText.Entries, g_setActiveNames);
-for (const ConfigurationEntry of g_vecObsoleteEntries) {
+const setActiveNames = new Set(["sv_gravity", "sourcejs_log_level"]);
+const vecUnusedEntries = GetUnusedConfigEntries(PreviousConfigurationText.Entries, setActiveNames);
+for (const ConfigurationEntry of vecUnusedEntries) {
 	console.log(`Unused entry name: ${ConfigurationEntry.Name}`);
 }
 ```
@@ -246,9 +246,9 @@ for (const ConfigurationEntry of g_vecObsoleteEntries) {
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_logging", { CVarPrefix: "sourcejs_" });
-const g_strCVarName = g_ConfigurationManager.ApplyCVarPrefix("log_level");
-console.log(g_strCVarName);
+const ConfigurationManager = new ConfigManager("sourcejs_logging", { CVarPrefix: "sourcejs_" });
+const strCVarName = ConfigurationManager.ApplyCVarPrefix("log_level");
+console.log(strCVarName);
 // sourcejs_log_level
 ```
 
@@ -257,9 +257,9 @@ console.log(g_strCVarName);
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_server_startup");
-const g_LoggingCommandEntry = g_ConfigurationManager.AddCommandConfigEntry("log", "Enable the engine server log.", { Arguments: ["on"] });
-console.log(g_LoggingCommandEntry.RenderConfigEntry(g_ConfigurationManager).join("\n"));
+const ConfigurationManager = new ConfigManager("sourcejs_server_startup");
+const LoggingCommandEntry = ConfigurationManager.AddCommandConfigEntry("log", "Enable the engine server log.", { Arguments: ["on"] });
+console.log(LoggingCommandEntry.RenderConfigEntry(ConfigurationManager).join("\n"));
 ```
 
 ### `ConfigManager.AddCVarConfigEntry`
@@ -267,9 +267,9 @@ console.log(g_LoggingCommandEntry.RenderConfigEntry(g_ConfigurationManager).join
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_gameplay");
-const g_GravityConfigurationEntry = g_ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.", { ValueMinimum: 100, ValueMaximum: 2000 });
-console.log(g_GravityConfigurationEntry.RenderConfigEntry(g_ConfigurationManager).join("\n"));
+const ConfigurationManager = new ConfigManager("sourcejs_gameplay");
+const GravityConfigurationEntry = ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.", { ValueMinimum: 100, ValueMaximum: 2000 });
+console.log(GravityConfigurationEntry.RenderConfigEntry(ConfigurationManager).join("\n"));
 ```
 
 ### `ConfigManager.ExecuteConfig`
@@ -277,12 +277,12 @@ console.log(g_GravityConfigurationEntry.RenderConfigEntry(g_ConfigurationManager
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_runtime");
-g_ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
-g_ConfigurationManager.AddCommandConfigEntry("log", "Enable the engine server log.", { Arguments: ["on"] });
+const ConfigurationManager = new ConfigManager("sourcejs_runtime");
+ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
+ConfigurationManager.AddCommandConfigEntry("log", "Enable the engine server log.", { Arguments: ["on"] });
 
-const g_vecExecutionResults = g_ConfigurationManager.ExecuteConfig();
-for (const ExecutionResult of g_vecExecutionResults) {
+const vecExecutionResults = ConfigurationManager.ExecuteConfig();
+for (const ExecutionResult of vecExecutionResults) {
 	console.log(`${ExecutionResult.Kind} ${ExecutionResult.Name}: ${ExecutionResult.Success ? "ok" : "failed"}`);
 }
 ```
@@ -292,25 +292,26 @@ for (const ExecutionResult of g_vecExecutionResults) {
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_gameplay");
-g_ConfigurationManager.SetHeaderLines(["SourceJS gameplay configuration.", "Review values before applying changes."]);
+const ConfigurationManager = new ConfigManager("sourcejs_gameplay");
+ConfigurationManager.SetHeaderLines(["SourceJS gameplay configuration.", "Review values before applying changes."]);
 
-g_ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
+ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
 
-const g_strConfigurationText = g_ConfigurationManager.RenderConfig();
-console.log(`Configuration rendered: ${g_strConfigurationText.length} UTF-16 code units.`);
+const strConfigurationText = ConfigurationManager.RenderConfig();
+console.log(`Configuration rendered: ${strConfigurationText.length} UTF-16 code units.`);
 ```
 
 ### `ConfigManager.ReadConfigText`
 
+`ReadConfigText()` returns the file contents as a string, including `""` for an empty file. The native reader returns `null` when it cannot open or completely read the file. Exceptions from the reader propagate.
+
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_gameplay");
-const g_strConfigurationText = g_ConfigurationManager.ReadConfigText();
-if (typeof g_strConfigurationText === "string") {
-	console.log(`Configuration read: ${g_strConfigurationText.length} UTF-16 code units.`);
-
+const ConfigurationManager = new ConfigManager("sourcejs_gameplay");
+const strConfigurationText = ConfigurationManager.ReadConfigText();
+if (typeof strConfigurationText === "string") {
+	console.log(`Configuration read: ${strConfigurationText.length} UTF-16 code units.`);
 } else {
 	console.log("Configuration text is unavailable.");
 }
@@ -321,12 +322,12 @@ if (typeof g_strConfigurationText === "string") {
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_gameplay");
-g_ConfigurationManager.AddConfigSection("Movement");
-g_ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
+const ConfigurationManager = new ConfigManager("sourcejs_gameplay");
+ConfigurationManager.AddConfigSection("Movement");
+ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
 
-const g_strConfigurationText = g_ConfigurationManager.RenderConfig();
-console.log(`Configuration rendered: ${g_strConfigurationText.length} UTF-16 code units.`);
+const strConfigurationText = ConfigurationManager.RenderConfig();
+console.log(`Configuration rendered: ${strConfigurationText.length} UTF-16 code units.`);
 ```
 
 ### `ConfigManager.AddConfigSection`
@@ -334,9 +335,9 @@ console.log(`Configuration rendered: ${g_strConfigurationText.length} UTF-16 cod
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_gameplay");
-const g_MovementConfigurationSection = g_ConfigurationManager.AddConfigSection("Movement", { Separator: "=", Width: 48 });
-console.log(g_MovementConfigurationSection.RenderConfigEntry(g_ConfigurationManager).join("\n"));
+const ConfigurationManager = new ConfigManager("sourcejs_gameplay");
+const MovementConfigurationSection = ConfigurationManager.AddConfigSection("Movement", { Separator: "=", Width: 48 });
+console.log(MovementConfigurationSection.RenderConfigEntry(ConfigurationManager).join("\n"));
 ```
 
 ### `ConfigManager.AddConfigTextEntry`
@@ -344,13 +345,13 @@ console.log(g_MovementConfigurationSection.RenderConfigEntry(g_ConfigurationMana
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_server_startup");
-g_ConfigurationManager.AddConfigTextEntry(["// Load network settings before enabling the server log.", "exec sourcejs/network.cfg"]);
+const ConfigurationManager = new ConfigManager("sourcejs_server_startup");
+ConfigurationManager.AddConfigTextEntry(["// Load network settings before enabling the server log.", "exec sourcejs/network.cfg"]);
 
-g_ConfigurationManager.AddCommandConfigEntry("log", "Enable the engine server log.", { Arguments: ["on"] });
+ConfigurationManager.AddCommandConfigEntry("log", "Enable the engine server log.", { Arguments: ["on"] });
 
-const g_strConfigurationText = g_ConfigurationManager.RenderConfig();
-console.log(`Configuration rendered: ${g_strConfigurationText.length} UTF-16 code units.`);
+const strConfigurationText = ConfigurationManager.RenderConfig();
+console.log(`Configuration rendered: ${strConfigurationText.length} UTF-16 code units.`);
 ```
 
 ### `ConfigManager.WriteConfig`
@@ -358,13 +359,13 @@ console.log(`Configuration rendered: ${g_strConfigurationText.length} UTF-16 cod
 ```js
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_gameplay");
-g_ConfigurationManager.SetHeaderLines(["SourceJS gameplay configuration."]);
-g_ConfigurationManager.AddConfigSection("Movement");
-g_ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
+const ConfigurationManager = new ConfigManager("sourcejs_gameplay");
+ConfigurationManager.SetHeaderLines(["SourceJS gameplay configuration."]);
+ConfigurationManager.AddConfigSection("Movement");
+ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
 
-const g_strGameplayConfigurationPath = g_ConfigurationManager.WriteConfig();
-console.log(`Wrote ${g_strGameplayConfigurationPath}`);
+const strGameplayConfigurationPath = ConfigurationManager.WriteConfig();
+console.log(`Wrote ${strGameplayConfigurationPath}`);
 ```
 
 ### `ConfigTextEntry.RenderConfigEntry`
@@ -372,8 +373,8 @@ console.log(`Wrote ${g_strGameplayConfigurationPath}`);
 ```js
 const { ConfigTextEntry } = require("config/manager");
 
-const g_StartupCommandsEntry = new ConfigTextEntry(["// Load network settings before gameplay settings.", "exec sourcejs/network.cfg"]);
-console.log(g_StartupCommandsEntry.RenderConfigEntry().join("\n"));
+const StartupCommandsEntry = new ConfigTextEntry(["// Load network settings before gameplay settings.", "exec sourcejs/network.cfg"]);
+console.log(StartupCommandsEntry.RenderConfigEntry().join("\n"));
 ```
 
 ### `ConfigManager[Symbol.iterator]`
@@ -385,12 +386,12 @@ function GetEntryName(ConfigurationEntry) {
 	return ConfigurationEntry.Key ?? ConfigurationEntry.Name ?? "text/section";
 }
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_gameplay");
-g_ConfigurationManager.AddConfigSection("Movement");
-g_ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
-g_ConfigurationManager.AddCommandConfigEntry("log", "Enable the engine server log.", { Arguments: ["on"] });
+const ConfigurationManager = new ConfigManager("sourcejs_gameplay");
+ConfigurationManager.AddConfigSection("Movement");
+ConfigurationManager.AddCVarConfigEntry("sv_gravity", 800, "World gravity.");
+ConfigurationManager.AddCommandConfigEntry("log", "Enable the engine server log.", { Arguments: ["on"] });
 
-for (const ConfigurationEntry of g_ConfigurationManager) {
+for (const ConfigurationEntry of ConfigurationManager) {
 	console.log(GetEntryName(ConfigurationEntry));
 }
 ```
@@ -412,3 +413,4 @@ for (const ConfigurationEntry of g_ConfigurationManager) {
 - [`packages/sourcejs/config/manager.js`](../../packages/sourcejs/config/manager.js) contains the implementation documented here.
 - [`config.md`](config.md) describes the aggregate configuration API.
 - [`config-command.md`](config-command.md) and [`config-cvar.md`](config-cvar.md) document the concrete command and ConVar entry types.
+- [`config-section.md`](config-section.md) documents section headings, separators, and width options.

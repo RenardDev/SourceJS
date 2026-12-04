@@ -32,6 +32,11 @@ const g_PluginsRuntime = {
 	List() {
 		return g_vecPluginLines;
 	},
+	ReadPluginState(strPluginName) {
+		const Record = g_vecPluginRecords.find((PluginRecord) => PluginRecord.Name === strPluginName);
+
+		return Record ? { Disabled: Record.Enabled === false } : {};
+	},
 };
 for (const strMethodName of ["DisablePlugin", "EnablePlugin", "LoadPlugin", "ReloadAllPlugins", "ReloadPlugin", "UnloadAllPlugins", "UnloadPlugin"]) {
 	g_PluginsRuntime[strMethodName] = CreateNativeOperation(strMethodName);
@@ -143,7 +148,7 @@ g_Assert.equal(g_vecNativeCalls.length, 0);
 
 const g_vecDocumentationCases = [
 	{ Path: "../docs/api/core-command-plugin.md", ExampleCount: 11 },
-	{ Path: "../docs/api/plugins.md", ExampleCount: 8 },
+	{ Path: "../docs/api/plugins.md", ExampleCount: 9 },
 ];
 const g_setExecutedDocumentationControllers = new Set();
 g_OperationError = null;

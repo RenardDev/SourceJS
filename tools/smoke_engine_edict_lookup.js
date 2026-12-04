@@ -21,12 +21,18 @@ if ((g_vecArguments.length !== 0) && ((g_vecArguments.length !== 2) || (g_vecArg
 
 const g_strSourcePath = (g_vecArguments.length === 2) ? g_Path.resolve(g_vecArguments[1]) : g_Path.join(g_strProjectRoot, "src/sourcejs/EngineInterfaces.cpp");
 const g_strSource = g_FileSystem.readFileSync(g_strSourcePath, "utf8").replace(/\r\n/g, "\n");
-const g_strStartMarker = "\t\ttemplate <typename EngineServerType, typename GlobalVariablesType>\n\t\tedict_t* FindSourceSDKEdictByIndex(";
-const g_nStartIndex = g_strSource.indexOf(g_strStartMarker);
-const g_nEndIndex = g_strSource.indexOf("\n\n\t} // namespace", g_nStartIndex);
-g_Assert((g_nStartIndex >= 0) && (g_nEndIndex > g_nStartIndex), "Current native edict helper boundaries");
+const g_strHeader = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "src/sourcejs/EngineInterfaces.h"), "utf8").replace(/\r\n/g, "\n");
+const g_strLookupStartMarker = "\t\ttemplate <typename T>\n\t\tconstexpr bool kSourceSDKEdictLookupMissing";
+const g_nLookupStartIndex = g_strHeader.indexOf(g_strLookupStartMarker);
+const g_nLookupEndIndex = g_strHeader.indexOf("\n\n\t} // namespace Detail", g_nLookupStartIndex);
+g_Assert((g_nLookupStartIndex >= 0) && (g_nLookupEndIndex > g_nLookupStartIndex), "Current inline native edict lookup boundaries");
 
-const g_strHelpers = g_strSource.slice(g_nStartIndex, g_nEndIndex);
+const g_strReverseLookupStartMarker = "\t\ttemplate <typename TEngineServer, typename TGlobalVariables>\n\t\tint GetSourceSDKEdictIndex(";
+const g_nReverseLookupStartIndex = g_strSource.indexOf(g_strReverseLookupStartMarker);
+const g_nReverseLookupEndIndex = g_strSource.indexOf("\n\n\t} // namespace", g_nReverseLookupStartIndex);
+g_Assert((g_nReverseLookupStartIndex >= 0) && (g_nReverseLookupEndIndex > g_nReverseLookupStartIndex), "Current native edict helper boundaries");
+
+const g_strHelpers = g_strHeader.slice(g_nLookupStartIndex, g_nLookupEndIndex) + "\n\n" + g_strSource.slice(g_nReverseLookupStartIndex, g_nReverseLookupEndIndex);
 const g_vecMutations = [
 	{ Name: "MissingLookupBaseGuard", From: "\t\t\t\tif (!pGlobalVariables->pEdicts) {\n\t\t\t\t\treturn nullptr;\n\t\t\t\t}\n\n" },
 	{ Name: "MissingIndexBaseGuard", From: "\t\t\t\tif (!pGlobalVariables->pEdicts) {\n\t\t\t\t\treturn -1;\n\t\t\t\t}\n\n" },
@@ -55,6 +61,7 @@ function CreateFixture(strHelpers) {
 #include <array>
 #include <iostream>
 
+// Generated only: native SDK edict lookup regression fixture.
 // These exact SDK type, member and method spellings model the two supported lookup contracts.
 struct edict_t {
 };
@@ -114,19 +121,25 @@ ${strHelpers}
 \t\tNoArrayGlobalVariables NoArrayGlobals {};
 \t\tLegacyEngineServer LegacyEngine(arrEdicts.data());
 
-\t\tif ((FindSourceSDKEdictByIndex(&ArrayEngine, &Globals, 0) != arrEdicts.data()) || (FindSourceSDKEdictByIndex(&ArrayEngine, &Globals, kSelectedIndex) != &arrEdicts[kSelectedIndex]) || (GetSourceSDKEdictIndex(&ArrayEngine, &Globals, &arrEdicts[kSelectedIndex]) != kSelectedIndex)) {
+\t\tif ((FindSourceSDKEdictByIndex(&ArrayEngine, &Globals, 0) != arrEdicts.data())
+\t\t\t|| (FindSourceSDKEdictByIndex(&ArrayEngine, &Globals, kSelectedIndex) != &arrEdicts[kSelectedIndex])
+\t\t\t|| (GetSourceSDKEdictIndex(&ArrayEngine, &Globals, &arrEdicts[kSelectedIndex]) != kSelectedIndex)) {
 \t\t\treturn 1;
 \t\t}
 
-\t\tif ((FindSourceSDKEdictByIndex(&ArrayEngine, &EmptyGlobals, 0) != nullptr) || (FindSourceSDKEdictByIndex(&ArrayEngine, &EmptyGlobals, kSelectedIndex) != nullptr) || (GetSourceSDKEdictIndex(&ArrayEngine, &EmptyGlobals, &arrEdicts[kSelectedIndex]) != -1)) {
+\t\tif ((FindSourceSDKEdictByIndex(&ArrayEngine, &EmptyGlobals, 0) != nullptr)
+\t\t\t|| (FindSourceSDKEdictByIndex(&ArrayEngine, &EmptyGlobals, kSelectedIndex) != nullptr)
+\t\t\t|| (GetSourceSDKEdictIndex(&ArrayEngine, &EmptyGlobals, &arrEdicts[kSelectedIndex]) != -1)) {
 \t\t\treturn 2;
 \t\t}
 
-\t\tif ((FindSourceSDKEdictByIndex(&LegacyEngine, &NoArrayGlobals, kSelectedIndex) != &arrEdicts[kSelectedIndex]) || (GetSourceSDKEdictIndex(&LegacyEngine, &NoArrayGlobals, &arrEdicts[kSelectedIndex]) != kSelectedIndex)) {
+\t\tif ((FindSourceSDKEdictByIndex(&LegacyEngine, &NoArrayGlobals, kSelectedIndex) != &arrEdicts[kSelectedIndex])
+\t\t\t|| (GetSourceSDKEdictIndex(&LegacyEngine, &NoArrayGlobals, &arrEdicts[kSelectedIndex]) != kSelectedIndex)) {
 \t\t\treturn 3;
 \t\t}
 
-\t\tif ((FindSourceSDKEdictByIndex(&LegacyEngine, &EmptyGlobals, kSelectedIndex) != &arrEdicts[kSelectedIndex]) || (GetSourceSDKEdictIndex(&LegacyEngine, &EmptyGlobals, &arrEdicts[kSelectedIndex]) != kSelectedIndex)) {
+\t\tif ((FindSourceSDKEdictByIndex(&LegacyEngine, &EmptyGlobals, kSelectedIndex) != &arrEdicts[kSelectedIndex])
+\t\t\t|| (GetSourceSDKEdictIndex(&LegacyEngine, &EmptyGlobals, &arrEdicts[kSelectedIndex]) != kSelectedIndex)) {
 \t\t\treturn 4;
 \t\t}
 
@@ -136,10 +149,10 @@ ${strHelpers}
 } // namespace SourceJS
 
 int main() {
-\tconst int nResult = SourceJS::CheckEdictLookups();
-\tif (nResult != 0) {
-\t\tstd::cerr << "EdictLookup failed Result=" << nResult << "\\n";
-\t\treturn nResult;
+\tconst int nLookupResult = SourceJS::CheckEdictLookups();
+\tif (nLookupResult != 0) {
+\t\tstd::cerr << "EdictLookup failed Result=" << nLookupResult << "\\n";
+\t\treturn nLookupResult;
 \t}
 
 \tstd::cout << "EdictLookup PASS\\n";
@@ -153,10 +166,13 @@ g_Assert(["win32", "linux"].includes(process.platform), "Native edict lookup tes
 g_Assert(["ia32", "x64"].includes(process.arch), "Native edict lookup tests require x86/x64 compiler profiles.");
 
 g_FileSystem.mkdirSync(g_Path.join(g_strProjectRoot, "build"), { recursive: true });
+
 const g_strBuildRoot = g_FileSystem.realpathSync(g_Path.join(g_strProjectRoot, "build"));
 const g_strTemporaryRoot = g_FileSystem.mkdtempSync(g_Path.join(g_strBuildRoot, "NativeEngineEdictLookup-"));
+
 try {
 	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "CMakeLists.txt"), [
+		"# Generated only: native SDK edict lookup regression project.",
 		"cmake_minimum_required(VERSION 3.20)",
 		"project(EngineEdictLookupContracts LANGUAGES CXX)",
 		"add_executable(EngineEdictLookupContracts Fixture.cpp)",

@@ -2572,7 +2572,7 @@ try {
 
 	const g_strModuleBindings = g_FileSystem.readFileSync(g_strModuleBindingsPath, "utf8");
 	const g_nPlayerObjectStart = g_strModuleBindings.indexOf("v8::Local<v8::Object> MakePlayerObject(");
-	const g_nPlayerObjectEnd = g_strModuleBindings.indexOf("IPlayerInfo* RequirePlayerInformationArgument(", g_nPlayerObjectStart);
+	const g_nPlayerObjectEnd = g_strModuleBindings.indexOf("v8::Local<v8::Object> MakeBulkEntityObject(", g_nPlayerObjectStart);
 	g_Assert.ok((g_nPlayerObjectStart >= 0) && (g_nPlayerObjectEnd > g_nPlayerObjectStart), "native MakePlayerObject source range");
 
 	const g_strPlayerObjectSource = g_strModuleBindings.slice(g_nPlayerObjectStart, g_nPlayerObjectEnd);

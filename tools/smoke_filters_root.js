@@ -411,12 +411,9 @@ function VerifyPlayerContractDocumentation(strDocumentation, strNativeBindings) 
 	g_Assert.match(strTeamLookup, /\(chCharacter != '_'\) && \(chCharacter != '-'\) && \(chCharacter != ' '\)/);
 
 	const strPlayersDocumentationPath = g_Path.join(g_strRepositoryRootPath, "docs", "api", "filters-players.md");
-	const strPlayersPackagePath = g_Path.join(g_strRepositoryRootPath, "packages", "sourcejs", "filters", "players.js");
 	const strPlayersDocumentation = g_FileSystem.readFileSync(strPlayersDocumentationPath, "utf8");
-	const strPlayersPackage = g_FileSystem.readFileSync(strPlayersPackagePath, "utf8");
-	g_Assert(strPlayersDocumentation.includes("ChangePlayerTeam(TeamReference)"));
-	g_Assert(!strPlayersDocumentation.includes("ChangePlayerTeam(nTeamNumber)"));
-	g_Assert.match(strPlayersPackage, /ChangePlayerTeam: PlayerRecord\.ChangeTeam\?\.bind\(PlayerRecord\)/);
+	g_Assert(strPlayersDocumentation.includes("ChangeTeam(TeamReference)"));
+	g_Assert(!strPlayersDocumentation.includes("ChangeTeam(nTeamNumber)"));
 }
 
 try {

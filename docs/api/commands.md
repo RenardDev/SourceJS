@@ -588,9 +588,9 @@ function ExecuteNamedTarget(CommandPayload) {
 
 function UnregisterNamedTargets() {
 	while (g_vecRegisteredCommandNames.length !== 0) {
-		const strName = g_vecRegisteredCommandNames[0];
-		if (!UnregisterCommand(strName, ExecuteNamedTarget)) {
-			throw new Error(`Unable to unregister command: ${strName}`);
+		const strCommandName = g_vecRegisteredCommandNames[0];
+		if (!UnregisterCommand(strCommandName, ExecuteNamedTarget)) {
+			throw new Error(`Unable to unregister command: ${strCommandName}`);
 		}
 
 		g_vecRegisteredCommandNames.shift();
@@ -602,12 +602,12 @@ function UnloadPlugin() {
 }
 
 try {
-	for (const strName of g_mapTargetCommands.keys()) {
-		if (!RegisterCommand(strName, ExecuteNamedTarget)) {
-			throw new Error(`Unable to register command: ${strName}`);
+	for (const strCommandName of g_mapTargetCommands.keys()) {
+		if (!RegisterCommand(strCommandName, ExecuteNamedTarget)) {
+			throw new Error(`Unable to register command: ${strCommandName}`);
 		}
 
-		g_vecRegisteredCommandNames.push(strName);
+		g_vecRegisteredCommandNames.push(strCommandName);
 	}
 } catch (RegistrationError) {
 	try {
@@ -631,8 +631,7 @@ const { Command, RegisterCommand, UnregisterCommand } = require("commands");
 
 function AuditCommandPayload(CommandPayload) {
 	const AuditCommand = new Command(CommandPayload);
-	// Report UTF-16 length, not command text that may contain credentials.
-	console.log(`[command-audit] RawLength=${AuditCommand.Raw.length}`);
+	console.log(`AuditCommandPayload RawCodeUnitCount=${AuditCommand.Raw.length}`);
 }
 
 function UnloadPlugin() {

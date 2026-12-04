@@ -10,6 +10,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
 
 // STL
 #include <filesystem>
@@ -40,6 +41,10 @@ namespace {
 	void WriteLog(char const* const pszFormat, va_list Arguments) noexcept {
 		std::vfprintf(stderr, pszFormat, Arguments);
 		std::fputc('\n', stderr);
+	}
+
+	void ThrowingUnload() {
+		throw std::runtime_error("extension cleanup fixture failure");
 	}
 
 	bool IsLibraryMapped(std::filesystem::path const& Path) {
@@ -129,6 +134,14 @@ namespace {
 
 		Require(!IsLibraryMapped(PathInstalled), "library absent before load");
 		Require(Manager.Load("echo") && IsLibraryMapped(PathInstalled), "load real extension");
+		SourceJS::ExtensionRecord& LoadedRecord = const_cast<SourceJS::ExtensionRecord&>(Manager.GetExtensions().front());
+		SourceJS::fnSourceJSExtensionUnload const pOriginalUnload = LoadedRecord.m_API.m_pUnload;
+		LoadedRecord.m_API.m_pUnload = ThrowingUnload;
+		Require(!Manager.Unload("echo"), "cleanup failure remains observable");
+		Require(!Manager.GetExtensions().front().m_bLoaded && IsLibraryMapped(PathInstalled), "failed cleanup retains the native image for retry");
+		LoadedRecord.m_API.m_pUnload = pOriginalUnload;
+		Require(Manager.Unload("echo") && !IsLibraryMapped(PathInstalled), "cleanup retry releases the native image");
+		Require(Manager.Load("echo") && IsLibraryMapped(PathInstalled), "load after cleanup retry");
 		PublishModule(Manager, pIsolate, LocalContext, "First");
 		Require(Manager.Load("other") && IsLibraryMapped(PathOther), "load a second native extension");
 		PublishModule(Manager, pIsolate, LocalContext, "Other", "other");

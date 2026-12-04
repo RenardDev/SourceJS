@@ -59,6 +59,20 @@ namespace SourceJS {
 		m_ReturnType = DATA_TYPE_VOID;
 	}
 
+	MemoryHookPostFrame::MemoryHookPostFrame() noexcept {
+		m_nHookID = 0;
+		m_pReturnSlot = nullptr;
+		m_pReturnAddress = nullptr;
+	}
+
+	MemoryHookRecord::MemoryHookRecord() {
+		m_nID = 0;
+		m_pAddress = nullptr;
+		m_pThunk = nullptr;
+		m_unThunkSize = 0;
+		m_unDispatchAddress = 0;
+	}
+
 	namespace {
 
 		struct MemoryHookCallContext {
@@ -260,6 +274,7 @@ namespace SourceJS {
 				return false;
 			}
 #endif
+
 			m_pAddress = pMapping;
 			m_unSize = unAllocationSize;
 
@@ -354,7 +369,15 @@ namespace SourceJS {
 			return LocalObject->CreateDataProperty(LocalContext, LocalPropertyName, LocalValue).FromMaybe(false);
 		}
 
+		bool CanSetV8Property(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalObject) {
+			return pIsolate && !LocalContext.IsEmpty() && !LocalObject.IsEmpty() && !pIsolate->IsExecutionTerminating() && !pIsolate->HasPendingException();
+		}
+
 		bool SetOwnFunction(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalObject, char const* const pszPropertyName, v8::FunctionCallback const Callback, v8::Local<v8::Value> const LocalData) {
+			if (!Callback || !CanSetV8Property(pIsolate, LocalContext, LocalObject)) {
+				return false;
+			}
+
 			v8::Local<v8::Function> LocalFunction {};
 			if (!v8::Function::New(LocalContext, Callback, LocalData).ToLocal(&LocalFunction)) {
 				return false;
@@ -364,10 +387,18 @@ namespace SourceJS {
 		}
 
 		bool SetInteger(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalObject, char const* const pszPropertyName, const int nValue) {
+			if (!CanSetV8Property(pIsolate, LocalContext, LocalObject)) {
+				return false;
+			}
+
 			return SetValue(pIsolate, LocalContext, LocalObject, pszPropertyName, v8::Integer::New(pIsolate, nValue));
 		}
 
 		bool SetBoolean(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalObject, char const* const pszPropertyName, const bool bValue) {
+			if (!CanSetV8Property(pIsolate, LocalContext, LocalObject)) {
+				return false;
+			}
+
 			return SetValue(pIsolate, LocalContext, LocalObject, pszPropertyName, v8::Boolean::New(pIsolate, bValue));
 		}
 
@@ -376,6 +407,10 @@ namespace SourceJS {
 		}
 
 		bool SetFunction(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalObject, char const* const pszPropertyName, v8::FunctionCallback const Callback, v8::Local<v8::Value> const LocalData) {
+			if (!Callback || !CanSetV8Property(pIsolate, LocalContext, LocalObject)) {
+				return false;
+			}
+
 			v8::Local<v8::Function> LocalFunction {};
 			if (!v8::Function::New(LocalContext, Callback, LocalData).ToLocal(&LocalFunction)) {
 				return false;
@@ -407,8 +442,9 @@ namespace SourceJS {
 			constexpr double kMaximumNumberWord = static_cast<double>(std::numeric_limits<std::uint32_t>::max());
 
 			if (!LocalValue.IsEmpty() && LocalValue->IsBigInt()) {
+				v8::Local<v8::BigInt> const LocalBigInt = LocalValue.As<v8::BigInt>();
 				bool bLossless = false;
-				const std::uint64_t unValue = LocalValue.As<v8::BigInt>()->Uint64Value(&bLossless);
+				const std::uint64_t unValue = LocalBigInt->Uint64Value(&bLossless);
 				if (bLossless) {
 					if (unValue > static_cast<std::uint64_t>(std::numeric_limits<std::uintptr_t>::max())) {
 						ThrowError(pIsolate, "Expected a BigInt that fits the native machine word.");
@@ -419,7 +455,7 @@ namespace SourceJS {
 					return true;
 				}
 
-				const std::int64_t nValue = LocalValue.As<v8::BigInt>()->Int64Value(&bLossless);
+				const std::int64_t nValue = LocalBigInt->Int64Value(&bLossless);
 				if (!bLossless || (nValue < static_cast<std::int64_t>(std::numeric_limits<std::intptr_t>::min()))) {
 					ThrowError(pIsolate, "Expected a BigInt that fits the native machine word.");
 					return false;
@@ -469,7 +505,15 @@ namespace SourceJS {
 
 		// Each callback owns a distinct V8 data object; saved methods never reuse a later stack frame.
 		v8::Local<v8::Object> CreateMemoryHookContextData(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext) {
+			if (!pIsolate || LocalContext.IsEmpty() || pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {
+				return {};
+			}
+
 			v8::Local<v8::ObjectTemplate> const LocalDataTemplate = v8::ObjectTemplate::New(pIsolate);
+			if (LocalDataTemplate.IsEmpty()) {
+				return {};
+			}
+
 			LocalDataTemplate->SetInternalFieldCount(kMemoryHookContextInternalFieldCount);
 			v8::Local<v8::Object> LocalData {};
 			if (!LocalDataTemplate->NewInstance(LocalContext).ToLocal(&LocalData)) {
@@ -521,11 +565,12 @@ namespace SourceJS {
 
 		// The private data object survives with a saved function, but its native frame address expires.
 		MemoryHookCallContext* FindCallContextFromArguments(v8::FunctionCallbackInfo<v8::Value> const& Arguments) noexcept {
-			if (Arguments.Data().IsEmpty() || !Arguments.Data()->IsObject()) {
+			v8::Local<v8::Value> const LocalCallbackData = Arguments.Data();
+			if (LocalCallbackData.IsEmpty() || !LocalCallbackData->IsObject()) {
 				return nullptr;
 			}
 
-			v8::Local<v8::Object> const LocalData = Arguments.Data().As<v8::Object>();
+			v8::Local<v8::Object> const LocalData = LocalCallbackData.As<v8::Object>();
 			if (LocalData->InternalFieldCount() != kMemoryHookContextInternalFieldCount) {
 				return nullptr;
 			}
@@ -535,7 +580,12 @@ namespace SourceJS {
 
 		template <typename TCallback>
 		void RunMemoryHookCallback(v8::Isolate* const pIsolate, char const* const pszFailureMessage, TCallback const& Callback) {
+			if (!pIsolate || pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {
+				return;
+			}
+
 			v8::TryCatch HookFailure(pIsolate);
+
 			try {
 				Callback();
 			} catch (...) {
@@ -552,6 +602,10 @@ namespace SourceJS {
 		template <typename TReader>
 		bool ReadMemoryHookValue(v8::Isolate* const pIsolate, TReader const& Reader, char const* const pszFailureMessage = nullptr) {
 			constexpr char kReadFailureMessage[] = "memory value conversion failed.";
+
+			if (!pIsolate || pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {
+				return false;
+			}
 
 			v8::TryCatch ReadFailure(pIsolate);
 			bool bRead = false;
@@ -583,7 +637,7 @@ namespace SourceJS {
 			}
 
 			double dblValue = 0.0;
-			if (!ReadMemoryHookValue(pIsolate, [LocalContext, LocalValue, &dblValue] {
+			auto ReadNumber = [LocalContext, LocalValue, &dblValue]() {
 				v8::Maybe<double> const MaybeValue = LocalValue->NumberValue(LocalContext);
 				if (MaybeValue.IsNothing()) {
 					return false;
@@ -592,7 +646,9 @@ namespace SourceJS {
 				dblValue = MaybeValue.FromJust();
 
 				return true;
-			}, pszErrorMessage)) {
+			};
+
+			if (!ReadMemoryHookValue(pIsolate, ReadNumber, pszErrorMessage)) {
 				return false;
 			}
 
@@ -627,11 +683,16 @@ namespace SourceJS {
 				return false;
 			}
 
+			v8::Local<v8::Context> const LocalContext = pIsolate->GetCurrentContext();
+			if (LocalContext.IsEmpty()) {
+				return false;
+			}
+
 			std::string strValue {};
-			if (!ReadMemoryHookValue(pIsolate, [pIsolate, LocalValue, &strValue] {
-				// Utf8Value catches conversion exceptions internally; perform coercion first.
+			auto ReadString = [pIsolate, LocalContext, LocalValue, &strValue]() {
+				// Utf8Value can consume an exception, so perform JavaScript coercion before encoding.
 				v8::Local<v8::String> LocalString {};
-				if (!LocalValue->ToString(pIsolate->GetCurrentContext()).ToLocal(&LocalString)) {
+				if (!LocalValue->ToString(LocalContext).ToLocal(&LocalString)) {
 					return false;
 				}
 
@@ -643,7 +704,9 @@ namespace SourceJS {
 				strValue.assign(*UTF8Value, static_cast<std::size_t>(UTF8Value.length()));
 
 				return true;
-			})) {
+			};
+
+			if (!ReadMemoryHookValue(pIsolate, ReadString)) {
 				return false;
 			}
 
@@ -691,16 +754,24 @@ namespace SourceJS {
 				}
 
 				v8::Local<v8::Context> const LocalContext = pIsolate->GetCurrentContext();
-				v8::Local<v8::Object> const LocalOptions = v8::Object::New(pIsolate);
-				v8::Local<v8::Value> LocalCallArguments = *pCallContext->m_pHookArguments;
+				if (LocalContext.IsEmpty()) {
+					return;
+				}
 
+				v8::Local<v8::Object> const LocalOptions = v8::Object::New(pIsolate);
+				if (LocalOptions.IsEmpty()) {
+					return;
+				}
+
+				v8::Local<v8::Value> LocalCallArguments = *pCallContext->m_pHookArguments;
 				if (Arguments.Length() >= kMinimumOptionsArgumentCount) {
-					if (!Arguments[kOptionsArgumentIndex]->IsObject() || Arguments[kOptionsArgumentIndex]->IsNull()) {
+					v8::Local<v8::Value> const LocalOptionsArgument = Arguments[kOptionsArgumentIndex];
+					if (LocalOptionsArgument.IsEmpty() || !LocalOptionsArgument->IsObject() || LocalOptionsArgument->IsNull()) {
 						ThrowError(pIsolate, "memory hook Payload.CallHookTrampoline() expects an options object.");
 						return;
 					}
 
-					v8::Local<v8::Object> const LocalUserOptions = Arguments[kOptionsArgumentIndex].As<v8::Object>();
+					v8::Local<v8::Object> const LocalUserOptions = LocalOptionsArgument.As<v8::Object>();
 					v8::Local<v8::Value> LocalValue {};
 					if (!GetValue(pIsolate, LocalContext, LocalUserOptions, "Arguments", LocalValue)) {
 						return;
@@ -741,7 +812,9 @@ namespace SourceJS {
 					}
 				}
 
-				if (!SetValue(pIsolate, LocalContext, LocalOptions, "Address", v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pTrampoline))))) {
+				const std::uintptr_t unTrampolineAddress = reinterpret_cast<std::uintptr_t>(pTrampoline);
+				v8::Local<v8::BigInt> const LocalTrampolineAddress = v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(unTrampolineAddress));
+				if (!SetValue(pIsolate, LocalContext, LocalOptions, "Address", LocalTrampolineAddress)) {
 					return;
 				}
 
@@ -874,6 +947,10 @@ namespace SourceJS {
 		}
 
 		v8::Local<v8::Uint8Array> MakeByteArray(v8::Isolate* const pIsolate, unsigned char const* const pchBytes, const std::size_t unSize) {
+			if (!pIsolate || pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {
+				return {};
+			}
+
 			if ((unSize > 0) && !pchBytes) {
 				ThrowError(pIsolate, "Cannot copy memory hook bytes from a null address.");
 				return {};
@@ -890,6 +967,9 @@ namespace SourceJS {
 			}
 
 			v8::Local<v8::ArrayBuffer> const LocalArrayBuffer = v8::ArrayBuffer::New(pIsolate, std::move(pBackingStore));
+			if (LocalArrayBuffer.IsEmpty()) {
+				return {};
+			}
 
 			return v8::Uint8Array::New(LocalArrayBuffer, 0, unSize);
 		}
@@ -913,7 +993,15 @@ namespace SourceJS {
 			static_assert((kFXStateRegisterOffset < kFXStateSize) && (kFXStateRegisterValueSize <= kFXStateRegisterSize) && (kFPURegisterCount <= ((kFXStateSize - kFXStateRegisterOffset) / kFXStateRegisterSize)));
 			static_assert((kFXStateXMMOffset < kFXStateSize) && (kXMMRegisterCount <= ((kFXStateSize - kFXStateXMMOffset) / kFXStateXMMSize)));
 
+			if (!pIsolate || LocalContext.IsEmpty() || pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {
+				return {};
+			}
+
 			v8::Local<v8::Object> const LocalRegisters = v8::Object::New(pIsolate);
+			if (LocalRegisters.IsEmpty()) {
+				return {};
+			}
+
 			auto SetRegister = [pIsolate, LocalContext, LocalRegisters](char const* const pszPropertyName, v8::Local<v8::Value> const LocalValue) -> bool {
 				return SetValue(pIsolate, LocalContext, LocalRegisters, pszPropertyName, LocalValue);
 			};
@@ -1023,6 +1111,7 @@ namespace SourceJS {
 				return {};
 			}
 #endif
+
 			if (!SetRegister("FPUControlWord", v8::Integer::NewFromUnsigned(pIsolate, ReadUnsignedShort<kFXStateControlWordOffset>(CallResult.m_arrFXState)))) {
 				return {};
 			}
@@ -1064,9 +1153,9 @@ namespace SourceJS {
 
 		std::string ConvertStringToLowercase(std::string const& strValue) {
 			std::string strResult = strValue;
-			for (std::size_t unCharacterIndex = 0; unCharacterIndex < strResult.size(); ++unCharacterIndex) {
-				if ((strResult[unCharacterIndex] >= 'A') && (strResult[unCharacterIndex] <= 'Z')) {
-					strResult[unCharacterIndex] = static_cast<char>((strResult[unCharacterIndex] - 'A') + 'a');
+			for (auto& chCharacter : strResult) {
+				if ((chCharacter >= 'A') && (chCharacter <= 'Z')) {
+					chCharacter = static_cast<char>((chCharacter - 'A') + 'a');
 				}
 			}
 
@@ -1075,9 +1164,7 @@ namespace SourceJS {
 
 		std::string NormalizeCallingConvention(std::string const& strValue) {
 			std::string strResult = ConvertStringToLowercase(strValue);
-			while (!strResult.empty() && (strResult[0] == '_')) {
-				strResult.erase(strResult.begin());
-			}
+			strResult.erase(0, strResult.find_first_not_of('_'));
 
 			if (strResult == "c") {
 				return "cdecl";
@@ -1312,6 +1399,7 @@ namespace SourceJS {
 				if (unArgumentIndex < kArgumentRegisterCount) {
 					// Mirror floating bits into the GPR slot for Windows variadic calls too.
 					*arrArgumentRegisters[unArgumentIndex] = Argument.m_unBits;
+
 					if (IsFloatingPointArgument(Argument)) {
 						std::memcpy(arrSIMDArgumentRegisters[unArgumentIndex], &Argument.m_unBits, sizeof(Argument.m_unBits));
 					}
@@ -1612,6 +1700,7 @@ namespace SourceJS {
 			CallResultOut.m_unInteger = RawContext.m_unRAX;
 			std::memcpy(&CallResultOut.m_dblDouble, &RawContext.m_ZMM0, sizeof(CallResultOut.m_dblDouble));
 			std::memcpy(&CallResultOut.m_flFloat, &RawContext.m_ZMM0, sizeof(CallResultOut.m_flFloat));
+
 			CallResultOut.m_unRFLAGS = RawContext.m_unRFLAGS;
 			CallResultOut.m_unRAX = RawContext.m_unRAX;
 			CallResultOut.m_unRCX = RawContext.m_unRCX;
@@ -1689,17 +1778,36 @@ namespace SourceJS {
 			}
 		}
 
-		void AddTypedHookObjectCallback(v8::FunctionCallbackInfo<v8::Value> const& Arguments, const HOOK_TYPE HookType) {
+		bool ReadHookObjectCallback(v8::FunctionCallbackInfo<v8::Value> const& Arguments, int& nHookIDOut, v8::Local<v8::Function>& LocalCallbackOut) {
 			constexpr int kMinimumArgumentCount = 1;
 			constexpr int kCallbackArgumentIndex = 0;
 
-			if (Arguments.Data().IsEmpty() || !Arguments.Data()->IsInt32() || (Arguments.Length() < kMinimumArgumentCount) || !Arguments[kCallbackArgumentIndex]->IsFunction()) {
+			v8::Local<v8::Value> const LocalHookID = Arguments.Data();
+			if (LocalHookID.IsEmpty() || !LocalHookID->IsInt32() || (Arguments.Length() < kMinimumArgumentCount)) {
+				return false;
+			}
+
+			v8::Local<v8::Value> const LocalCallback = Arguments[kCallbackArgumentIndex];
+			if (LocalCallback.IsEmpty() || !LocalCallback->IsFunction()) {
+				return false;
+			}
+
+			nHookIDOut = LocalHookID.As<v8::Int32>()->Value();
+			LocalCallbackOut = LocalCallback.As<v8::Function>();
+
+			return true;
+		}
+
+		void AddTypedHookObjectCallback(v8::FunctionCallbackInfo<v8::Value> const& Arguments, const HOOK_TYPE HookType) {
+			int nHookID = 0;
+			v8::Local<v8::Function> LocalCallback {};
+			if (!ReadHookObjectCallback(Arguments, nHookID, LocalCallback)) {
 				Arguments.GetReturnValue().Set(false);
 				return;
 			}
 
-			const int nHookID = Arguments.Data().As<v8::Int32>()->Value();
-			Arguments.GetReturnValue().Set(g_Application.GetMemoryHookManager().AddCallback(nHookID, HookType, v8::Local<v8::Function>::Cast(Arguments[kCallbackArgumentIndex])));
+			const bool bAdded = g_Application.GetMemoryHookManager().AddCallback(nHookID, HookType, LocalCallback);
+			Arguments.GetReturnValue().Set(bAdded);
 		}
 
 		void AddHookObjectPreCallback(v8::FunctionCallbackInfo<v8::Value> const& Arguments) {
@@ -1721,16 +1829,15 @@ namespace SourceJS {
 		}
 
 		void RemoveTypedHookObjectCallback(v8::FunctionCallbackInfo<v8::Value> const& Arguments, const HOOK_TYPE HookType) {
-			constexpr int kMinimumArgumentCount = 1;
-			constexpr int kCallbackArgumentIndex = 0;
-
-			if (Arguments.Data().IsEmpty() || !Arguments.Data()->IsInt32() || (Arguments.Length() < kMinimumArgumentCount) || !Arguments[kCallbackArgumentIndex]->IsFunction()) {
+			int nHookID = 0;
+			v8::Local<v8::Function> LocalCallback {};
+			if (!ReadHookObjectCallback(Arguments, nHookID, LocalCallback)) {
 				Arguments.GetReturnValue().Set(false);
 				return;
 			}
 
-			const int nHookID = Arguments.Data().As<v8::Int32>()->Value();
-			Arguments.GetReturnValue().Set(g_Application.GetMemoryHookManager().RemoveCallback(nHookID, HookType, v8::Local<v8::Function>::Cast(Arguments[kCallbackArgumentIndex])));
+			const bool bRemoved = g_Application.GetMemoryHookManager().RemoveCallback(nHookID, HookType, LocalCallback);
+			Arguments.GetReturnValue().Set(bRemoved);
 		}
 
 		void RemoveHookObjectPreCallback(v8::FunctionCallbackInfo<v8::Value> const& Arguments) {
@@ -1756,13 +1863,15 @@ namespace SourceJS {
 
 			auto* const pIsolate = Arguments.GetIsolate();
 			RunMemoryHookCallback(pIsolate, kCallbackFailureMessage, [&Arguments] {
-				if (Arguments.Data().IsEmpty() || !Arguments.Data()->IsInt32()) {
+				v8::Local<v8::Value> const LocalHookID = Arguments.Data();
+				if (LocalHookID.IsEmpty() || !LocalHookID->IsInt32()) {
 					Arguments.GetReturnValue().Set(false);
 					return;
 				}
 
-				const int nHookID = Arguments.Data().As<v8::Int32>()->Value();
-				Arguments.GetReturnValue().Set(g_Application.GetMemoryHookManager().Remove(nHookID));
+				const int nHookID = LocalHookID.As<v8::Int32>()->Value();
+				const bool bRemoved = g_Application.GetMemoryHookManager().Remove(nHookID);
+				Arguments.GetReturnValue().Set(bRemoved);
 			});
 		}
 	} // namespace
@@ -1774,17 +1883,17 @@ namespace SourceJS {
 	namespace {
 
 		bool DoesMemoryHookContextMatch(v8::Isolate* const pIsolate, v8::Global<v8::Context> const& GlobalContext, v8::Local<v8::Context> const LocalContext) noexcept {
-			return !GlobalContext.IsEmpty() && (GlobalContext.Get(pIsolate) == LocalContext);
+			return pIsolate && !LocalContext.IsEmpty() && !GlobalContext.IsEmpty() && (GlobalContext.Get(pIsolate) == LocalContext);
 		}
 
 		void AddMemoryHookOwner(v8::Isolate* const pIsolate, MemoryHookRecord& HookRecord, v8::Local<v8::Context> const LocalContext) {
-			for (std::size_t unOwnerContextIndex = 0; unOwnerContextIndex < HookRecord.m_vecOwnerContexts.size(); ++unOwnerContextIndex) {
-				if (DoesMemoryHookContextMatch(pIsolate, HookRecord.m_vecOwnerContexts[unOwnerContextIndex], LocalContext)) {
+			for (auto const& RegisteredContext : HookRecord.m_vecOwnerContexts) {
+				if (DoesMemoryHookContextMatch(pIsolate, RegisteredContext, LocalContext)) {
 					return;
 				}
 			}
 
-			v8::Global<v8::Context> OwnerContext = v8::Global<v8::Context>(pIsolate, LocalContext);
+			v8::Global<v8::Context> OwnerContext(pIsolate, LocalContext);
 			HookRecord.m_vecOwnerContexts.push_back(std::move(OwnerContext));
 		}
 
@@ -1832,6 +1941,7 @@ namespace SourceJS {
 		}
 
 		if (!RemoveAll()) {
+			// A hook that could not be removed can still use the post-hook thunk.
 			return;
 		}
 
@@ -1968,11 +2078,13 @@ namespace SourceJS {
 		}
 
 		void* const pAddress = ReadVTableAddress(pIsolate, LocalContext, LocalOptions);
-		if (!pAddress) {
+		if (!m_bInitialized || !pAddress || pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {
 			return 0;
 		}
 
-		if (!SetValue(pIsolate, LocalContext, LocalOptions, "Address", v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pAddress))))) {
+		const std::uintptr_t unFunctionAddress = reinterpret_cast<std::uintptr_t>(pAddress);
+		v8::Local<v8::Value> const LocalAddress = MakeMachineWord(pIsolate, static_cast<std::uint64_t>(unFunctionAddress));
+		if (!SetValue(pIsolate, LocalContext, LocalOptions, "Address", LocalAddress)) {
 			return 0;
 		}
 
@@ -1996,7 +2108,7 @@ namespace SourceJS {
 
 		NativeCallRequest CallRequest {};
 		CallRequest.m_pAddress = ReadAddress(pIsolate, LocalContext, LocalOptions, "Address");
-		if (!CallRequest.m_pAddress) {
+		if (!m_bInitialized || !CallRequest.m_pAddress || pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {
 			return v8::Null(pIsolate);
 		}
 
@@ -2356,6 +2468,10 @@ namespace SourceJS {
 		}
 #endif
 
+		if (pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {
+			return v8::Null(pIsolate);
+		}
+
 		CaptureNativeCallResult(RawContext, CallResult);
 
 		v8::Local<v8::Value> LocalReturnValue = v8::Undefined(pIsolate);
@@ -2363,7 +2479,8 @@ namespace SourceJS {
 		const bool bReturnIsSigned64 = (CallRequest.m_ReturnType == DATA_TYPE_LONG_LONG) || ((CallRequest.m_ReturnType == DATA_TYPE_LONG) && (sizeof(long) == sizeof(std::int64_t)));
 		const bool bReturnIsUnsigned64 = (CallRequest.m_ReturnType == DATA_TYPE_ULONG_LONG) || ((CallRequest.m_ReturnType == DATA_TYPE_ULONG) && (sizeof(unsigned long) == sizeof(std::uint64_t)));
 		if (bReturnIsAddress) {
-			LocalReturnValue = v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(static_cast<std::uintptr_t>(CallResult.m_unInteger)));
+			const std::uintptr_t unReturnAddress = static_cast<std::uintptr_t>(CallResult.m_unInteger);
+			LocalReturnValue = MakeMachineWord(pIsolate, static_cast<std::uint64_t>(unReturnAddress));
 
 		} else if (bReturnIsSigned64) {
 			LocalReturnValue = v8::BigInt::New(pIsolate, std::bit_cast<std::int64_t>(CallResult.m_unInteger));
@@ -2408,6 +2525,10 @@ namespace SourceJS {
 	}
 
 	std::vector<MemoryHookCallbackRecord> MemoryHookManager::CopyCallbacks(const int nHookID, const HOOK_TYPE HookType, v8::Isolate* const pIsolate) const {
+		if (!pIsolate) {
+			return {};
+		}
+
 		auto itHookCallbacks = m_mapCallbacks.find(nHookID);
 		if (itHookCallbacks == m_mapCallbacks.end()) {
 			return {};
@@ -2492,18 +2613,18 @@ namespace SourceJS {
 		}
 
 		std::vector<MemoryHookCallbackRecord>& vecHookCallbacks = itTypeCallbacks->second;
-		for (std::size_t unCallbackIndex = 0; unCallbackIndex < vecHookCallbacks.size(); ++unCallbackIndex) {
-			if (!DoesMemoryHookContextMatch(pIsolate, vecHookCallbacks[unCallbackIndex].m_Context, LocalContext)) {
+		for (auto itCallback = vecHookCallbacks.begin(); itCallback != vecHookCallbacks.end(); ++itCallback) {
+			if (!DoesMemoryHookContextMatch(pIsolate, itCallback->m_Context, LocalContext)) {
 				continue;
 			}
 
-			v8::Local<v8::Function> const LocalStoredCallback = vecHookCallbacks[unCallbackIndex].m_Function.Get(pIsolate);
-			if (!LocalStoredCallback->StrictEquals(LocalFunction)) {
+			v8::Local<v8::Function> const LocalStoredCallback = itCallback->m_Function.Get(pIsolate);
+			if (LocalStoredCallback.IsEmpty() || !LocalStoredCallback->StrictEquals(LocalFunction)) {
 				continue;
 			}
 
-			ResetMemoryHookCallback(vecHookCallbacks[unCallbackIndex]);
-			vecHookCallbacks.erase(vecHookCallbacks.begin() + static_cast<std::ptrdiff_t>(unCallbackIndex));
+			ResetMemoryHookCallback(*itCallback);
+			vecHookCallbacks.erase(itCallback);
 
 			if (vecHookCallbacks.empty()) {
 				itHookCallbacks->second.erase(itTypeCallbacks);
@@ -2519,9 +2640,26 @@ namespace SourceJS {
 		return false;
 	}
 
+	void MemoryHookManager::ResetCallbacks(const int nHookID) noexcept {
+		m_mapStringStorage.erase(nHookID);
+
+		auto itHookCallbacks = m_mapCallbacks.find(nHookID);
+		if (itHookCallbacks == m_mapCallbacks.end()) {
+			return;
+		}
+
+		for (auto& CallbackGroup : itHookCallbacks->second) {
+			for (auto& CallbackRecord : CallbackGroup.second) {
+				ResetMemoryHookCallback(CallbackRecord);
+			}
+		}
+
+		m_mapCallbacks.erase(itHookCallbacks);
+	}
+
 	bool MemoryHookManager::Remove(const int nHookID) {
-		for (std::size_t unHookIndex = 0; unHookIndex < m_vecHookRecords.size(); ++unHookIndex) {
-			std::shared_ptr<MemoryHookRecord> const pHookRecord = m_vecHookRecords[unHookIndex];
+		for (auto itHook = m_vecHookRecords.begin(); itHook != m_vecHookRecords.end(); ++itHook) {
+			std::shared_ptr<MemoryHookRecord> const pHookRecord = *itHook;
 			MemoryHookRecord& HookRecord = *pHookRecord;
 			if (HookRecord.m_nID != nHookID) {
 				continue;
@@ -2541,7 +2679,7 @@ namespace SourceJS {
 			ReleaseThunk(HookRecord.m_pThunk, HookRecord.m_unThunkSize);
 			HookRecord.m_pThunk = nullptr;
 			HookRecord.m_unThunkSize = 0;
-			m_vecHookRecords.erase(m_vecHookRecords.begin() + static_cast<std::ptrdiff_t>(unHookIndex));
+			m_vecHookRecords.erase(itHook);
 			return true;
 		}
 
@@ -2561,15 +2699,14 @@ namespace SourceJS {
 		for (auto itHookCallbacks = m_mapCallbacks.begin(); itHookCallbacks != m_mapCallbacks.end();) {
 			for (auto itTypeCallbacks = itHookCallbacks->second.begin(); itTypeCallbacks != itHookCallbacks->second.end();) {
 				std::vector<MemoryHookCallbackRecord>& vecHookCallbacks = itTypeCallbacks->second;
-				std::size_t unCallbackIndex = 0;
-				while (unCallbackIndex < vecHookCallbacks.size()) {
-					if (!DoesMemoryHookContextMatch(pIsolate, vecHookCallbacks[unCallbackIndex].m_Context, LocalContext)) {
-						++unCallbackIndex;
+				for (auto itCallback = vecHookCallbacks.begin(); itCallback != vecHookCallbacks.end();) {
+					if (!DoesMemoryHookContextMatch(pIsolate, itCallback->m_Context, LocalContext)) {
+						++itCallback;
 						continue;
 					}
 
-					ResetMemoryHookCallback(vecHookCallbacks[unCallbackIndex]);
-					vecHookCallbacks.erase(vecHookCallbacks.begin() + static_cast<std::ptrdiff_t>(unCallbackIndex));
+					ResetMemoryHookCallback(*itCallback);
+					itCallback = vecHookCallbacks.erase(itCallback);
 				}
 
 				if (vecHookCallbacks.empty()) {
@@ -2586,19 +2723,19 @@ namespace SourceJS {
 			}
 		}
 
+		// If Remove erases the current hook, the next record moves into the same slot.
 		std::size_t unHookIndex = 0;
 		while (unHookIndex < m_vecHookRecords.size()) {
 			std::shared_ptr<MemoryHookRecord> const pHookRecord = m_vecHookRecords[unHookIndex];
 			MemoryHookRecord& HookRecord = *pHookRecord;
-			std::size_t unOwnerIndex = 0;
-			while (unOwnerIndex < HookRecord.m_vecOwnerContexts.size()) {
-				if (!DoesMemoryHookContextMatch(pIsolate, HookRecord.m_vecOwnerContexts[unOwnerIndex], LocalContext)) {
-					++unOwnerIndex;
+			for (auto itOwner = HookRecord.m_vecOwnerContexts.begin(); itOwner != HookRecord.m_vecOwnerContexts.end();) {
+				if (!DoesMemoryHookContextMatch(pIsolate, *itOwner, LocalContext)) {
+					++itOwner;
 					continue;
 				}
 
-				HookRecord.m_vecOwnerContexts[unOwnerIndex].Reset();
-				HookRecord.m_vecOwnerContexts.erase(HookRecord.m_vecOwnerContexts.begin() + static_cast<std::ptrdiff_t>(unOwnerIndex));
+				itOwner->Reset();
+				itOwner = HookRecord.m_vecOwnerContexts.erase(itOwner);
 			}
 
 			if (HookRecord.m_vecOwnerContexts.empty() && !HasCallbacks(HookRecord.m_nID, HOOKTYPE_PRE) && !HasCallbacks(HookRecord.m_nID, HOOKTYPE_POST)) {
@@ -2703,22 +2840,32 @@ namespace SourceJS {
 
 				v8::HandleScope CallbackHandleScope(pIsolate);
 				v8::Local<v8::Context> const LocalContext = CallbackRecord.m_Context.Get(pIsolate);
+				if (LocalContext.IsEmpty()) {
+					continue;
+				}
+
 				v8::Context::Scope ContextScope(LocalContext);
-				MemoryHookCallContext CallContext {};
-
-				CallContext.m_pMemoryHookManager = this;
-				CallContext.m_pHookRecord = pHookRecord.get();
-				CallContext.m_pRawContext = pRawContext;
-
 				v8::Local<v8::Object> const LocalContextData = CreateMemoryHookContextData(pIsolate, LocalContext);
 				if (LocalContextData.IsEmpty()) {
 					continue;
 				}
 
-				MemoryHookCallContextScope CallContextScope(LocalContextData, CallContext);
 				v8::Local<v8::Object> const LocalPayload = v8::Object::New(pIsolate);
+				if (LocalPayload.IsEmpty()) {
+					continue;
+				}
+
 				v8::Local<v8::Array> LocalHookArguments = v8::Array::New(pIsolate, nHookArgumentCount);
+				if (LocalHookArguments.IsEmpty()) {
+					continue;
+				}
+
+				MemoryHookCallContext CallContext {};
+				CallContext.m_pMemoryHookManager = this;
+				CallContext.m_pHookRecord = pHookRecord.get();
+				CallContext.m_pRawContext = pRawContext;
 				CallContext.m_pHookArguments = &LocalHookArguments;
+				MemoryHookCallContextScope CallContextScope(LocalContextData, CallContext);
 
 				bool bArgumentsReady = true;
 				for (std::size_t unArgumentIndex = 0; unArgumentIndex < unHookArgumentCount; ++unArgumentIndex) {
@@ -2748,11 +2895,13 @@ namespace SourceJS {
 				}
 
 				// The entry stack is borrowed only for the duration of this pre-hook callback.
-				if (!SetValue(pIsolate, LocalContext, LocalPayload, "StackAddress", v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GetStackSlot(pRawContext, 0)))))) {
+				const std::uintptr_t unStackAddress = reinterpret_cast<std::uintptr_t>(GetStackSlot(pRawContext, 0));
+				if (!SetValue(pIsolate, LocalContext, LocalPayload, "StackAddress", MakeMachineWord(pIsolate, static_cast<std::uint64_t>(unStackAddress)))) {
 					continue;
 				}
 
-				if (!SetValue(pIsolate, LocalContext, LocalPayload, "TrampolineAddress", v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pHookRecord->m_pHook->GetTrampoline()))))) {
+				const std::uintptr_t unTrampolineAddress = reinterpret_cast<std::uintptr_t>(pHookRecord->m_pHook->GetTrampoline());
+				if (!SetValue(pIsolate, LocalContext, LocalPayload, "TrampolineAddress", MakeMachineWord(pIsolate, static_cast<std::uint64_t>(unTrampolineAddress)))) {
 					continue;
 				}
 
@@ -2768,12 +2917,17 @@ namespace SourceJS {
 					continue;
 				}
 
-				v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] = { LocalPayload };
 				v8::Local<v8::Function> const LocalCallback = CallbackRecord.m_Function.Get(pIsolate);
+				if (LocalCallback.IsEmpty()) {
+					continue;
+				}
+
+				v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] = { LocalPayload };
 				v8::Local<v8::Value> LocalCallbackResult {};
 				const bool bCallbackCompleted = LocalCallback->Call(LocalContext, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments).ToLocal(&LocalCallbackResult);
 				CallContextScope.Invalidate();
 				bSkipOriginal = bSkipOriginal || CallContext.m_bSkipOriginal;
+
 				if (IsJavaScriptStopped()) {
 					return bSkipOriginal;
 				}
@@ -2823,22 +2977,33 @@ namespace SourceJS {
 
 						v8::HandleScope CallbackHandleScope(pIsolate);
 						v8::Local<v8::Context> const LocalContext = CallbackRecord.m_Context.Get(pIsolate);
+						if (LocalContext.IsEmpty()) {
+							continue;
+						}
+
 						v8::Context::Scope ContextScope(LocalContext);
-						MemoryHookCallContext CallContext {};
-
-						CallContext.m_pMemoryHookManager = this;
-						CallContext.m_pHookRecord = pHookRecord.get();
-						CallContext.m_pRawContext = pRawContext;
-						CallContext.m_bSkipOriginal = true;
-
 						v8::Local<v8::Object> const LocalContextData = CreateMemoryHookContextData(pIsolate, LocalContext);
 						if (LocalContextData.IsEmpty()) {
 							continue;
 						}
 
-						MemoryHookCallContextScope CallContextScope(LocalContextData, CallContext);
 						v8::Local<v8::Object> const LocalPayload = v8::Object::New(pIsolate);
+						if (LocalPayload.IsEmpty()) {
+							continue;
+						}
+
 						v8::Local<v8::Array> const LocalHookArguments = v8::Array::New(pIsolate, nHookArgumentCount);
+						if (LocalHookArguments.IsEmpty()) {
+							continue;
+						}
+
+						MemoryHookCallContext CallContext {};
+						CallContext.m_pMemoryHookManager = this;
+						CallContext.m_pHookRecord = pHookRecord.get();
+						CallContext.m_pRawContext = pRawContext;
+						CallContext.m_bSkipOriginal = true;
+						MemoryHookCallContextScope CallContextScope(LocalContextData, CallContext);
+
 						bool bArgumentsReady = true;
 						for (std::size_t unArgumentIndex = 0; unArgumentIndex < unHookArgumentCount; ++unArgumentIndex) {
 							const std::uint32_t unV8ArgumentIndex = static_cast<std::uint32_t>(unArgumentIndex);
@@ -2876,8 +3041,12 @@ namespace SourceJS {
 							continue;
 						}
 
-						v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] = { LocalPayload };
 						v8::Local<v8::Function> const LocalCallback = CallbackRecord.m_Function.Get(pIsolate);
+						if (LocalCallback.IsEmpty()) {
+							continue;
+						}
+
+						v8::Local<v8::Value> arrCallbackArguments[kCallbackArgumentCount] = { LocalPayload };
 						v8::Local<v8::Value> LocalCallbackResult {};
 						const bool bCallbackCompleted = LocalCallback->Call(LocalContext, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments).ToLocal(&LocalCallbackResult);
 						CallContextScope.Invalidate();
@@ -2953,10 +3122,6 @@ namespace SourceJS {
 			return {};
 		}
 
-		v8::Local<v8::Object> const LocalObject = v8::Object::New(pIsolate);
-		v8::Local<v8::Value> const LocalData = v8::Integer::New(pIsolate, nHookID);
-		std::shared_ptr<MemoryHookRecord> const pHookRecord = FindRecord(nHookID);
-
 		auto FailHookObjectCreation = [this, nHookID, pbRecordCreated]() -> v8::Local<v8::Object> {
 			if (pbRecordCreated && *pbRecordCreated && !Remove(nHookID)) {
 				LogError("MakeHookObject cleanup failed Hook=%d", nHookID);
@@ -2965,8 +3130,20 @@ namespace SourceJS {
 			return {};
 		};
 
+		if (pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {
+			return FailHookObjectCreation();
+		}
+
+		v8::Local<v8::Object> const LocalObject = v8::Object::New(pIsolate);
+		if (LocalObject.IsEmpty()) {
+			return FailHookObjectCreation();
+		}
+
+		v8::Local<v8::Value> const LocalData = v8::Integer::New(pIsolate, nHookID);
+		std::shared_ptr<MemoryHookRecord> const pHookRecord = FindRecord(nHookID);
+
 		// Own data properties prevent inherited setters from acquiring the record during result construction.
-		if (!SetOwnValue(pIsolate, LocalContext, LocalObject, "ID", v8::Integer::New(pIsolate, nHookID))) {
+		if (!SetOwnValue(pIsolate, LocalContext, LocalObject, "ID", LocalData)) {
 			return FailHookObjectCreation();
 		}
 
@@ -2975,11 +3152,13 @@ namespace SourceJS {
 		}
 
 		if (pHookRecord && pHookRecord->m_pHook) {
-			if (!SetOwnValue(pIsolate, LocalContext, LocalObject, "Address", v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pHookRecord->m_pAddress))))) {
+			const std::uintptr_t unHookAddress = reinterpret_cast<std::uintptr_t>(pHookRecord->m_pAddress);
+			if (!SetOwnValue(pIsolate, LocalContext, LocalObject, "Address", MakeMachineWord(pIsolate, static_cast<std::uint64_t>(unHookAddress)))) {
 				return FailHookObjectCreation();
 			}
 
-			if (!SetOwnValue(pIsolate, LocalContext, LocalObject, "TrampolineAddress", v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pHookRecord->m_pHook->GetTrampoline()))))) {
+			const std::uintptr_t unTrampolineAddress = reinterpret_cast<std::uintptr_t>(pHookRecord->m_pHook->GetTrampoline());
+			if (!SetOwnValue(pIsolate, LocalContext, LocalObject, "TrampolineAddress", MakeMachineWord(pIsolate, static_cast<std::uint64_t>(unTrampolineAddress)))) {
 				return FailHookObjectCreation();
 			}
 		}
@@ -3007,31 +3186,47 @@ namespace SourceJS {
 		return LocalObject;
 	}
 
+	bool MemoryHookManager::HasHook(const int nHookID) noexcept {
+		return (nHookID > 0) && FindRecord(nHookID);
+	}
+
+	bool MemoryHookManager::HasHookAtAddress(const std::uintptr_t unAddress) noexcept {
+		return (unAddress != 0) && FindRecord(reinterpret_cast<void const*>(unAddress));
+	}
+
 	v8::Local<v8::Array> MemoryHookManager::GetHooks(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext) const {
-		if (!pIsolate || LocalContext.IsEmpty() || (m_vecHookRecords.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))) {
+		if (!pIsolate || LocalContext.IsEmpty() || (m_vecHookRecords.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+			|| pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {
 			return {};
 		}
 
 		// Setting result properties can reenter JavaScript and change the live registry.
 		std::vector<std::shared_ptr<MemoryHookRecord>> const vecHookRecords = m_vecHookRecords;
 		v8::Local<v8::Array> const LocalHooks = v8::Array::New(pIsolate, static_cast<int>(vecHookRecords.size()));
+		if (LocalHooks.IsEmpty()) {
+			return {};
+		}
+
 		for (std::size_t unHookIndex = 0; unHookIndex < vecHookRecords.size(); ++unHookIndex) {
-			std::shared_ptr<MemoryHookRecord> const pHookRecord = vecHookRecords[unHookIndex];
-			MemoryHookRecord const& HookRecord = *pHookRecord;
-			if (!HookRecord.m_pHook) {
+			std::shared_ptr<MemoryHookRecord> const& pHookRecord = vecHookRecords[unHookIndex];
+			if (!pHookRecord || !pHookRecord->m_pHook) {
 				return {};
 			}
+
+			MemoryHookRecord const& HookRecord = *pHookRecord;
 
 			v8::Local<v8::Object> const LocalHook = v8::Object::New(pIsolate);
 			if (!SetInteger(pIsolate, LocalContext, LocalHook, "ID", HookRecord.m_nID)) {
 				return {};
 			}
 
-			if (!SetValue(pIsolate, LocalContext, LocalHook, "Address", v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(HookRecord.m_pAddress))))) {
+			const std::uintptr_t unHookAddress = reinterpret_cast<std::uintptr_t>(HookRecord.m_pAddress);
+			if (!SetValue(pIsolate, LocalContext, LocalHook, "Address", MakeMachineWord(pIsolate, static_cast<std::uint64_t>(unHookAddress)))) {
 				return {};
 			}
 
-			if (!SetValue(pIsolate, LocalContext, LocalHook, "TrampolineAddress", v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(HookRecord.m_pHook->GetTrampoline()))))) {
+			const std::uintptr_t unTrampolineAddress = reinterpret_cast<std::uintptr_t>(HookRecord.m_pHook->GetTrampoline());
+			if (!SetValue(pIsolate, LocalContext, LocalHook, "TrampolineAddress", MakeMachineWord(pIsolate, static_cast<std::uint64_t>(unTrampolineAddress)))) {
 				return {};
 			}
 
@@ -3049,6 +3244,13 @@ namespace SourceJS {
 
 	bool MemoryHookManager::IsDisabled() const noexcept {
 		return m_bDisabled;
+	}
+
+	char const* MemoryHookManager::StoreString(const int nHookID, std::string const& strValue) {
+		std::list<std::string>& lstStrings = m_mapStringStorage[nHookID];
+		lstStrings.push_back(strValue);
+
+		return lstStrings.back().c_str();
 	}
 
 	bool MemoryHookManager::SetArgumentFromValue(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, const int nArgumentIndex, v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Value> const LocalValue) {
@@ -3318,52 +3520,6 @@ namespace SourceJS {
 		return {};
 	}
 
-	MemoryHookSignature MemoryHookManager::BuildSignature(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions) const {
-		if (!pIsolate || LocalContext.IsEmpty() || LocalOptions.IsEmpty()) {
-			return {};
-		}
-
-		MemoryHookSignature HookSignature {};
-		if (!ReadMemoryHookValue(pIsolate, [this, pIsolate, LocalContext, LocalOptions, &HookSignature] {
-			HookSignature.m_vecArgumentTypes = ReadArgumentTypes(pIsolate, LocalContext, LocalOptions);
-
-			return true;
-		})) {
-			return HookSignature;
-		}
-
-		v8::Local<v8::Value> LocalConvention {};
-		if (!GetValue(pIsolate, LocalContext, LocalOptions, "Convention", LocalConvention)) {
-			return HookSignature;
-		}
-
-		if (!LocalConvention->IsUndefined()) {
-			std::string strConvention {};
-			if (!ReadStringFromValue(pIsolate, LocalConvention, strConvention)) {
-				return HookSignature;
-			}
-
-			strConvention = NormalizeCallingConvention(strConvention);
-			if ((strConvention != "cdecl") && (strConvention != "stdcall") && (strConvention != "thiscall") && (strConvention != "fastcall")) {
-				ThrowError(pIsolate, "memory hook signature expects Convention to be cdecl, stdcall, thiscall, or fastcall.");
-				return HookSignature;
-			}
-
-			HookSignature.m_strConvention = std::move(strConvention);
-		}
-
-		v8::Local<v8::Value> LocalReturnType {};
-		if (!GetValue(pIsolate, LocalContext, LocalOptions, "ReturnType", LocalReturnType)) {
-			return HookSignature;
-		}
-
-		if (!LocalReturnType->IsUndefined()) {
-			HookSignature.m_ReturnType = ReadDataType(pIsolate, LocalReturnType);
-		}
-
-		return HookSignature;
-	}
-
 	void* MemoryHookManager::ReadAddress(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions, char const* const pszName) const {
 		if (!pIsolate || LocalContext.IsEmpty() || LocalOptions.IsEmpty() || !pszName) {
 			return nullptr;
@@ -3562,14 +3718,9 @@ namespace SourceJS {
 			return {};
 		}
 
-		std::vector<DATA_TYPE> vecArgumentTypes {};
 		v8::Local<v8::Value> LocalArguments {};
-		if (!GetValue(pIsolate, LocalContext, LocalOptions, "Arguments", LocalArguments)) {
-			return vecArgumentTypes;
-		}
-
-		if (LocalArguments->IsUndefined()) {
-			return vecArgumentTypes;
+		if (!GetValue(pIsolate, LocalContext, LocalOptions, "Arguments", LocalArguments) || LocalArguments->IsUndefined()) {
+			return {};
 		}
 
 		if (!LocalArguments->IsArray()) {
@@ -3579,6 +3730,7 @@ namespace SourceJS {
 
 		v8::Local<v8::Array> const LocalArgumentTypes = LocalArguments.As<v8::Array>();
 		const std::uint32_t unArgumentCount = LocalArgumentTypes->Length();
+		std::vector<DATA_TYPE> vecArgumentTypes {};
 		vecArgumentTypes.reserve(unArgumentCount);
 
 		for (std::uint32_t unArgumentIndex = 0; unArgumentIndex < unArgumentCount; ++unArgumentIndex) {
@@ -3605,6 +3757,52 @@ namespace SourceJS {
 		}
 
 		return vecArgumentTypes;
+	}
+
+	MemoryHookSignature MemoryHookManager::BuildSignature(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions) const {
+		if (!pIsolate || LocalContext.IsEmpty() || LocalOptions.IsEmpty()) {
+			return {};
+		}
+
+		MemoryHookSignature HookSignature {};
+		if (!ReadMemoryHookValue(pIsolate, [this, pIsolate, LocalContext, LocalOptions, &HookSignature] {
+			HookSignature.m_vecArgumentTypes = ReadArgumentTypes(pIsolate, LocalContext, LocalOptions);
+
+			return true;
+		})) {
+			return HookSignature;
+		}
+
+		v8::Local<v8::Value> LocalConvention {};
+		if (!GetValue(pIsolate, LocalContext, LocalOptions, "Convention", LocalConvention)) {
+			return HookSignature;
+		}
+
+		if (!LocalConvention->IsUndefined()) {
+			std::string strConvention {};
+			if (!ReadStringFromValue(pIsolate, LocalConvention, strConvention)) {
+				return HookSignature;
+			}
+
+			strConvention = NormalizeCallingConvention(strConvention);
+			if ((strConvention != "cdecl") && (strConvention != "stdcall") && (strConvention != "thiscall") && (strConvention != "fastcall")) {
+				ThrowError(pIsolate, "memory hook signature expects Convention to be cdecl, stdcall, thiscall, or fastcall.");
+				return HookSignature;
+			}
+
+			HookSignature.m_strConvention = std::move(strConvention);
+		}
+
+		v8::Local<v8::Value> LocalReturnType {};
+		if (!GetValue(pIsolate, LocalContext, LocalOptions, "ReturnType", LocalReturnType)) {
+			return HookSignature;
+		}
+
+		if (!LocalReturnType->IsUndefined()) {
+			HookSignature.m_ReturnType = ReadDataType(pIsolate, LocalReturnType);
+		}
+
+		return HookSignature;
 	}
 
 	void* MemoryHookManager::CreateThunk(const int nHookID, std::size_t& unThunkSizeOut, const std::uintptr_t unDispatchAddress) const noexcept {
@@ -3706,6 +3904,8 @@ namespace SourceJS {
 
 #if defined(_WIN32)
 		if (!FlushInstructionCache(GetCurrentProcess(), pThunk, kThunkCodeSize)) {
+			const DWORD unError = GetLastError();
+			LogError("CreateThunk instruction cache flush failed Size=%zu Error=0x%08lX", kThunkCodeSize, unError);
 			ReleaseThunk(pThunk, kThunkCodeSize);
 			return nullptr;
 		}
@@ -3944,6 +4144,8 @@ namespace SourceJS {
 
 #if defined(_WIN32)
 		if (!FlushInstructionCache(GetCurrentProcess(), pThunk, unThunkSize)) {
+			const DWORD unError = GetLastError();
+			LogError("CreatePostThunk instruction cache flush failed Size=%zu Error=0x%08lX", unThunkSize, unError);
 			FreeExecutable(pThunk, unThunkSize);
 			return nullptr;
 		}
@@ -4068,21 +4270,6 @@ namespace SourceJS {
 		}
 	}
 
-	v8::Local<v8::Value> MemoryHookManager::GetArgumentValue(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, const int nArgumentIndex, v8::Isolate* const pIsolate) const {
-		if (!pIsolate) {
-			return {};
-		}
-
-		if (!pRawContext || (nArgumentIndex < 0) || (static_cast<std::size_t>(nArgumentIndex) >= HookRecord.m_Signature.m_vecArgumentTypes.size())) {
-			return v8::Undefined(pIsolate);
-		}
-
-		const DATA_TYPE ArgumentType = HookRecord.m_Signature.m_vecArgumentTypes[static_cast<std::size_t>(nArgumentIndex)];
-		const std::uint64_t unArgumentValue = ReadArgumentRaw(HookRecord, pRawContext, nArgumentIndex);
-
-		return MakeDataTypeValue(ArgumentType, unArgumentValue, pIsolate);
-	}
-
 	v8::Local<v8::Value> MemoryHookManager::GetReturnValue(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, v8::Isolate* const pIsolate) const {
 #if defined(DETOURS_ARCH_X86)
 		constexpr unsigned int kX86ReturnWordBits = 32;
@@ -4128,15 +4315,9 @@ namespace SourceJS {
 #if defined(DETOURS_ARCH_X64)
 		const std::uint64_t unReturnValue = static_cast<std::uint64_t>(pRawContext->m_unRAX);
 #elif defined(DETOURS_ARCH_X86)
-		if (ReturnType == DATA_TYPE_LONG_LONG) {
-			const std::uint64_t unReturnValue = (static_cast<std::uint64_t>(pRawContext->m_unEDX) << kX86ReturnWordBits) | static_cast<std::uint64_t>(pRawContext->m_unEAX);
-			const std::int64_t nReturnValue = std::bit_cast<std::int64_t>(unReturnValue);
-			return v8::BigInt::New(pIsolate, nReturnValue);
-		}
-
-		if (ReturnType == DATA_TYPE_ULONG_LONG) {
-			const std::uint64_t unReturnValue = (static_cast<std::uint64_t>(pRawContext->m_unEDX) << kX86ReturnWordBits) | static_cast<std::uint64_t>(pRawContext->m_unEAX);
-			return v8::BigInt::NewFromUnsigned(pIsolate, unReturnValue);
+		if ((ReturnType == DATA_TYPE_LONG_LONG) || (ReturnType == DATA_TYPE_ULONG_LONG)) {
+			const std::uint64_t unWideReturnValue = (static_cast<std::uint64_t>(pRawContext->m_unEDX) << kX86ReturnWordBits) | static_cast<std::uint64_t>(pRawContext->m_unEAX);
+			return MakeDataTypeValue(ReturnType, unWideReturnValue, pIsolate);
 		}
 
 		const std::uint64_t unReturnValue = static_cast<std::uint64_t>(pRawContext->m_unEAX);
@@ -4175,12 +4356,13 @@ namespace SourceJS {
 			constexpr std::size_t kFastcallRegisterCount = 2;
 #endif
 
-			NativeArgumentLocation Location {};
 			if ((nArgumentIndex < 0) || (static_cast<std::size_t>(nArgumentIndex) >= Signature.m_vecArgumentTypes.size())) {
-				return Location;
+				return {};
 			}
 
+			NativeArgumentLocation Location {};
 			const std::size_t unArgumentIndex = static_cast<std::size_t>(nArgumentIndex);
+
 #if defined(DETOURS_ARCH_X64) && defined(_WIN32)
 			const DATA_TYPE ArgumentType = Signature.m_vecArgumentTypes[unArgumentIndex];
 			const bool bFloatingArgument = (ArgumentType == DATA_TYPE_FLOAT) || (ArgumentType == DATA_TYPE_DOUBLE);
@@ -4306,6 +4488,34 @@ namespace SourceJS {
 		}
 	} // namespace
 
+	std::uintptr_t* MemoryHookManager::GetStackSlot(Detours::Hook::PRAW_CONTEXT const pRawContext, const std::size_t unOffset) const noexcept {
+		constexpr std::uintptr_t kMaximumAddress = std::numeric_limits<std::uintptr_t>::max();
+
+		static_assert(sizeof(std::size_t) <= sizeof(std::uintptr_t), "stack offsets must fit native addresses");
+
+		if (!pRawContext) {
+			return nullptr;
+		}
+
+		void* const pStackAddress = pRawContext->m_Stack.GetAddress();
+		if (!pStackAddress) {
+			return nullptr;
+		}
+
+		const std::uintptr_t unStackAddress = reinterpret_cast<std::uintptr_t>(pStackAddress);
+		const std::uintptr_t unStackOffset = static_cast<std::uintptr_t>(unOffset);
+		if (unStackAddress > (kMaximumAddress - unStackOffset)) {
+			return nullptr;
+		}
+
+		const std::uintptr_t unSlotAddress = unStackAddress + unStackOffset;
+		if (unSlotAddress > (kMaximumAddress - (sizeof(std::uintptr_t) - 1))) {
+			return nullptr;
+		}
+
+		return reinterpret_cast<std::uintptr_t*>(unSlotAddress);
+	}
+
 	std::uint64_t MemoryHookManager::ReadArgumentRaw(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, const int nArgumentIndex) const noexcept {
 #if defined(DETOURS_ARCH_X86)
 		constexpr unsigned int kX86ArgumentWordBits = 32;
@@ -4380,68 +4590,65 @@ namespace SourceJS {
 
 		if (Location.m_Kind == NativeArgumentLocationKind::FloatingRegister) {
 #if defined(DETOURS_ARCH_X64)
-			auto ReadFloatingRegister = [pRawContext, ArgumentType](const std::size_t unRegisterIndex) -> std::uint64_t {
-				if (ArgumentType == DATA_TYPE_FLOAT) {
-					switch (unRegisterIndex) {
-						case 0:
-							return std::bit_cast<std::uint32_t>(pRawContext->m_XMM0.m_f32[0]);
-
-						case 1:
-							return std::bit_cast<std::uint32_t>(pRawContext->m_XMM1.m_f32[0]);
-
-						case 2:
-							return std::bit_cast<std::uint32_t>(pRawContext->m_XMM2.m_f32[0]);
-
-						case 3:
-							return std::bit_cast<std::uint32_t>(pRawContext->m_XMM3.m_f32[0]);
-
-						case 4:
-							return std::bit_cast<std::uint32_t>(pRawContext->m_XMM4.m_f32[0]);
-
-						case 5:
-							return std::bit_cast<std::uint32_t>(pRawContext->m_XMM5.m_f32[0]);
-
-						case 6:
-							return std::bit_cast<std::uint32_t>(pRawContext->m_XMM6.m_f32[0]);
-
-						case 7:
-							return std::bit_cast<std::uint32_t>(pRawContext->m_XMM7.m_f32[0]);
-
-						default:
-							return 0;
-					}
-				}
-
-				switch (unRegisterIndex) {
+			if (ArgumentType == DATA_TYPE_FLOAT) {
+				switch (Location.m_unRegisterIndex) {
 					case 0:
-						return std::bit_cast<std::uint64_t>(pRawContext->m_XMM0.m_f64[0]);
+						return std::bit_cast<std::uint32_t>(pRawContext->m_XMM0.m_f32[0]);
 
 					case 1:
-						return std::bit_cast<std::uint64_t>(pRawContext->m_XMM1.m_f64[0]);
+						return std::bit_cast<std::uint32_t>(pRawContext->m_XMM1.m_f32[0]);
 
 					case 2:
-						return std::bit_cast<std::uint64_t>(pRawContext->m_XMM2.m_f64[0]);
+						return std::bit_cast<std::uint32_t>(pRawContext->m_XMM2.m_f32[0]);
 
 					case 3:
-						return std::bit_cast<std::uint64_t>(pRawContext->m_XMM3.m_f64[0]);
+						return std::bit_cast<std::uint32_t>(pRawContext->m_XMM3.m_f32[0]);
 
 					case 4:
-						return std::bit_cast<std::uint64_t>(pRawContext->m_XMM4.m_f64[0]);
+						return std::bit_cast<std::uint32_t>(pRawContext->m_XMM4.m_f32[0]);
 
 					case 5:
-						return std::bit_cast<std::uint64_t>(pRawContext->m_XMM5.m_f64[0]);
+						return std::bit_cast<std::uint32_t>(pRawContext->m_XMM5.m_f32[0]);
 
 					case 6:
-						return std::bit_cast<std::uint64_t>(pRawContext->m_XMM6.m_f64[0]);
+						return std::bit_cast<std::uint32_t>(pRawContext->m_XMM6.m_f32[0]);
 
 					case 7:
-						return std::bit_cast<std::uint64_t>(pRawContext->m_XMM7.m_f64[0]);
+						return std::bit_cast<std::uint32_t>(pRawContext->m_XMM7.m_f32[0]);
 
 					default:
 						return 0;
 				}
-			};
-			return ReadFloatingRegister(Location.m_unRegisterIndex);
+			}
+
+			switch (Location.m_unRegisterIndex) {
+				case 0:
+					return std::bit_cast<std::uint64_t>(pRawContext->m_XMM0.m_f64[0]);
+
+				case 1:
+					return std::bit_cast<std::uint64_t>(pRawContext->m_XMM1.m_f64[0]);
+
+				case 2:
+					return std::bit_cast<std::uint64_t>(pRawContext->m_XMM2.m_f64[0]);
+
+				case 3:
+					return std::bit_cast<std::uint64_t>(pRawContext->m_XMM3.m_f64[0]);
+
+				case 4:
+					return std::bit_cast<std::uint64_t>(pRawContext->m_XMM4.m_f64[0]);
+
+				case 5:
+					return std::bit_cast<std::uint64_t>(pRawContext->m_XMM5.m_f64[0]);
+
+				case 6:
+					return std::bit_cast<std::uint64_t>(pRawContext->m_XMM6.m_f64[0]);
+
+				case 7:
+					return std::bit_cast<std::uint64_t>(pRawContext->m_XMM7.m_f64[0]);
+
+				default:
+					return 0;
+			}
 #elif defined(DETOURS_ARCH_X86)
 			return 0;
 #else
@@ -4474,6 +4681,7 @@ namespace SourceJS {
 			std::uint32_t unHighValue = 0;
 			std::memcpy(&unLowValue, pStackSlot, sizeof(unLowValue));
 			std::memcpy(&unHighValue, pHighStackSlot, sizeof(unHighValue));
+
 			return (static_cast<std::uint64_t>(unHighValue) << kX86ArgumentWordBits) | unLowValue;
 		}
 
@@ -4575,90 +4783,88 @@ namespace SourceJS {
 
 		if (Location.m_Kind == NativeArgumentLocationKind::FloatingRegister) {
 #if defined(DETOURS_ARCH_X64)
-			auto WriteFloatingRegister = [pRawContext, ArgumentType, unValue](const std::size_t unRegisterIndex) -> void {
-				if (ArgumentType == DATA_TYPE_FLOAT) {
-					const float flValue = std::bit_cast<float>(static_cast<std::uint32_t>(unValue));
-					switch (unRegisterIndex) {
-						case 0:
-							pRawContext->m_XMM0.m_f32[0] = flValue;
-							return;
-
-						case 1:
-							pRawContext->m_XMM1.m_f32[0] = flValue;
-							return;
-
-						case 2:
-							pRawContext->m_XMM2.m_f32[0] = flValue;
-							return;
-
-						case 3:
-							pRawContext->m_XMM3.m_f32[0] = flValue;
-							return;
-
-						case 4:
-							pRawContext->m_XMM4.m_f32[0] = flValue;
-							return;
-
-						case 5:
-							pRawContext->m_XMM5.m_f32[0] = flValue;
-							return;
-
-						case 6:
-							pRawContext->m_XMM6.m_f32[0] = flValue;
-							return;
-
-						case 7:
-							pRawContext->m_XMM7.m_f32[0] = flValue;
-							return;
-
-						default:
-							return;
-					}
-				}
-
-				const double dblValue = std::bit_cast<double>(unValue);
-				switch (unRegisterIndex) {
+			if (ArgumentType == DATA_TYPE_FLOAT) {
+				const float flValue = std::bit_cast<float>(static_cast<std::uint32_t>(unValue));
+				switch (Location.m_unRegisterIndex) {
 					case 0:
-						pRawContext->m_XMM0.m_f64[0] = dblValue;
+						pRawContext->m_XMM0.m_f32[0] = flValue;
 						return;
 
 					case 1:
-						pRawContext->m_XMM1.m_f64[0] = dblValue;
+						pRawContext->m_XMM1.m_f32[0] = flValue;
 						return;
 
 					case 2:
-						pRawContext->m_XMM2.m_f64[0] = dblValue;
+						pRawContext->m_XMM2.m_f32[0] = flValue;
 						return;
 
 					case 3:
-						pRawContext->m_XMM3.m_f64[0] = dblValue;
+						pRawContext->m_XMM3.m_f32[0] = flValue;
 						return;
 
 					case 4:
-						pRawContext->m_XMM4.m_f64[0] = dblValue;
+						pRawContext->m_XMM4.m_f32[0] = flValue;
 						return;
 
 					case 5:
-						pRawContext->m_XMM5.m_f64[0] = dblValue;
+						pRawContext->m_XMM5.m_f32[0] = flValue;
 						return;
 
 					case 6:
-						pRawContext->m_XMM6.m_f64[0] = dblValue;
+						pRawContext->m_XMM6.m_f32[0] = flValue;
 						return;
 
 					case 7:
-						pRawContext->m_XMM7.m_f64[0] = dblValue;
+						pRawContext->m_XMM7.m_f32[0] = flValue;
 						return;
 
 					default:
 						return;
 				}
-			};
-			WriteFloatingRegister(Location.m_unRegisterIndex);
-#elif !defined(DETOURS_ARCH_X86)
+			}
+
+			const double dblValue = std::bit_cast<double>(unValue);
+			switch (Location.m_unRegisterIndex) {
+				case 0:
+					pRawContext->m_XMM0.m_f64[0] = dblValue;
+					return;
+
+				case 1:
+					pRawContext->m_XMM1.m_f64[0] = dblValue;
+					return;
+
+				case 2:
+					pRawContext->m_XMM2.m_f64[0] = dblValue;
+					return;
+
+				case 3:
+					pRawContext->m_XMM3.m_f64[0] = dblValue;
+					return;
+
+				case 4:
+					pRawContext->m_XMM4.m_f64[0] = dblValue;
+					return;
+
+				case 5:
+					pRawContext->m_XMM5.m_f64[0] = dblValue;
+					return;
+
+				case 6:
+					pRawContext->m_XMM6.m_f64[0] = dblValue;
+					return;
+
+				case 7:
+					pRawContext->m_XMM7.m_f64[0] = dblValue;
+					return;
+
+				default:
+					return;
+			}
+#elif defined(DETOURS_ARCH_X86)
+			return;
+#else
 #error Floating argument register writing requires a supported ABI
 #endif
-			return;
 		}
 
 		if (Location.m_Kind != NativeArgumentLocationKind::Stack) {
@@ -4699,32 +4905,19 @@ namespace SourceJS {
 #endif
 	}
 
-	std::uintptr_t* MemoryHookManager::GetStackSlot(Detours::Hook::PRAW_CONTEXT const pRawContext, const std::size_t unOffset) const noexcept {
-		constexpr std::uintptr_t kMaximumAddress = std::numeric_limits<std::uintptr_t>::max();
-
-		static_assert(sizeof(std::size_t) <= sizeof(std::uintptr_t), "stack offsets must fit native addresses");
-
-		if (!pRawContext) {
-			return nullptr;
+	v8::Local<v8::Value> MemoryHookManager::GetArgumentValue(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, const int nArgumentIndex, v8::Isolate* const pIsolate) const {
+		if (!pIsolate) {
+			return {};
 		}
 
-		void* const pStackAddress = pRawContext->m_Stack.GetAddress();
-		if (!pStackAddress) {
-			return nullptr;
+		if (!pRawContext || (nArgumentIndex < 0) || (static_cast<std::size_t>(nArgumentIndex) >= HookRecord.m_Signature.m_vecArgumentTypes.size())) {
+			return v8::Undefined(pIsolate);
 		}
 
-		const std::uintptr_t unStackAddress = reinterpret_cast<std::uintptr_t>(pStackAddress);
-		const std::uintptr_t unStackOffset = static_cast<std::uintptr_t>(unOffset);
-		if (unStackAddress > (kMaximumAddress - unStackOffset)) {
-			return nullptr;
-		}
+		const DATA_TYPE ArgumentType = HookRecord.m_Signature.m_vecArgumentTypes[static_cast<std::size_t>(nArgumentIndex)];
+		const std::uint64_t unArgumentValue = ReadArgumentRaw(HookRecord, pRawContext, nArgumentIndex);
 
-		const std::uintptr_t unSlotAddress = unStackAddress + unStackOffset;
-		if (unSlotAddress > (kMaximumAddress - (sizeof(std::uintptr_t) - 1))) {
-			return nullptr;
-		}
-
-		return reinterpret_cast<std::uintptr_t*>(unSlotAddress);
+		return MakeDataTypeValue(ArgumentType, unArgumentValue, pIsolate);
 	}
 
 	bool MemoryHookManager::HasCallbacks(const int nHookID, const HOOK_TYPE HookType) const noexcept {
@@ -4776,6 +4969,7 @@ namespace SourceJS {
 		PostFrame.m_nHookID = HookRecord.m_nID;
 		PostFrame.m_pReturnSlot = pReturnSlot;
 		PostFrame.m_pReturnAddress = reinterpret_cast<void*>(unReturnAddress);
+
 		try {
 			CaptureArguments(HookRecord, pRawContext, PostFrame.m_vecArguments);
 			m_mapPostFrames.insert_or_assign(pReturnSlot, std::move(PostFrame));
@@ -4787,6 +4981,34 @@ namespace SourceJS {
 		std::memcpy(pReturnSlot, &unPostThunkAddress, sizeof(unPostThunkAddress));
 
 		return true;
+	}
+
+	void MemoryHookManager::LoadReturnContext(MemoryHookPostContext const& PostContext, Detours::Hook::RAW_CONTEXT& RawContextOut) noexcept {
+#if defined(DETOURS_ARCH_X64)
+		RawContextOut.m_unRAX = PostContext.m_unInteger;
+		RawContextOut.m_unRDX = PostContext.m_unSecondInteger;
+		RawContextOut.m_XMM0.m_f64[0] = PostContext.m_dblDouble;
+#elif defined(DETOURS_ARCH_X86)
+		RawContextOut.m_unEAX = PostContext.m_unInteger;
+		RawContextOut.m_unEDX = PostContext.m_unSecondInteger;
+		RawContextOut.m_FPU = PostContext.m_FPU;
+#else
+#error Post-hook return context requires the supported x86/x64 ABI
+#endif
+	}
+
+	void MemoryHookManager::StoreReturnContext(Detours::Hook::RAW_CONTEXT const& RawContext, MemoryHookPostContext& PostContextOut) noexcept {
+#if defined(DETOURS_ARCH_X64)
+		PostContextOut.m_unInteger = RawContext.m_unRAX;
+		PostContextOut.m_unSecondInteger = RawContext.m_unRDX;
+		PostContextOut.m_dblDouble = RawContext.m_XMM0.m_f64[0];
+#elif defined(DETOURS_ARCH_X86)
+		PostContextOut.m_unInteger = RawContext.m_unEAX;
+		PostContextOut.m_unSecondInteger = RawContext.m_unEDX;
+		PostContextOut.m_FPU = RawContext.m_FPU;
+#else
+#error Post-hook return context requires the supported x86/x64 ABI
+#endif
 	}
 
 	void MemoryHookManager::RunPostCallbacks(MemoryHookRecord const& HookRecord, MemoryHookPostFrame const& PostFrame, PMemoryHookPostContext const pPostContext) {
@@ -4900,56 +5122,4 @@ namespace SourceJS {
 		StoreReturnContext(RawContext, *pPostContext);
 	}
 
-	void MemoryHookManager::LoadReturnContext(MemoryHookPostContext const& PostContext, Detours::Hook::RAW_CONTEXT& RawContextOut) noexcept {
-#if defined(DETOURS_ARCH_X64)
-		RawContextOut.m_unRAX = PostContext.m_unInteger;
-		RawContextOut.m_unRDX = PostContext.m_unSecondInteger;
-		RawContextOut.m_XMM0.m_f64[0] = PostContext.m_dblDouble;
-#elif defined(DETOURS_ARCH_X86)
-		RawContextOut.m_unEAX = PostContext.m_unInteger;
-		RawContextOut.m_unEDX = PostContext.m_unSecondInteger;
-		RawContextOut.m_FPU = PostContext.m_FPU;
-#else
-#error Post-hook return context requires the supported x86/x64 ABI
-#endif
-	}
-
-	void MemoryHookManager::StoreReturnContext(Detours::Hook::RAW_CONTEXT const& RawContext, MemoryHookPostContext& PostContextOut) noexcept {
-#if defined(DETOURS_ARCH_X64)
-		PostContextOut.m_unInteger = RawContext.m_unRAX;
-		PostContextOut.m_unSecondInteger = RawContext.m_unRDX;
-		PostContextOut.m_dblDouble = RawContext.m_XMM0.m_f64[0];
-#elif defined(DETOURS_ARCH_X86)
-		PostContextOut.m_unInteger = RawContext.m_unEAX;
-		PostContextOut.m_unSecondInteger = RawContext.m_unEDX;
-		PostContextOut.m_FPU = RawContext.m_FPU;
-#else
-#error Post-hook return context requires the supported x86/x64 ABI
-#endif
-	}
-
-	char const* MemoryHookManager::StoreString(const int nHookID, std::string const& strValue) {
-		std::list<std::string>& lstStrings = m_mapStringStorage[nHookID];
-		lstStrings.push_back(strValue);
-
-		return lstStrings.back().c_str();
-	}
-
-	void MemoryHookManager::ResetCallbacks(const int nHookID) noexcept {
-		m_mapStringStorage.erase(nHookID);
-
-		auto itHookCallbacks = m_mapCallbacks.find(nHookID);
-		if (itHookCallbacks == m_mapCallbacks.end()) {
-			return;
-		}
-
-		for (auto itTypeCallbacks = itHookCallbacks->second.begin(); itTypeCallbacks != itHookCallbacks->second.end(); ++itTypeCallbacks) {
-			std::vector<MemoryHookCallbackRecord>& vecCallbacks = itTypeCallbacks->second;
-			for (std::size_t unCallbackIndex = 0; unCallbackIndex < vecCallbacks.size(); ++unCallbackIndex) {
-				ResetMemoryHookCallback(vecCallbacks[unCallbackIndex]);
-			}
-		}
-
-		m_mapCallbacks.erase(itHookCallbacks);
-	}
 } // namespace SourceJS

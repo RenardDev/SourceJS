@@ -452,18 +452,18 @@ namespace AuthTextFilesFixture {
 		State.m_mapParents["guest"].m_vecPermissions = { "guest.read" };
 		State.m_mapPlayers["Shared"].m_vecPermissions = { "player.only" };
 		State.m_vecSimpleAdministrators = { "Administrator" };
-		std::vector<std::string> vecVisited {};
-		if (!Check(SourceJSAuthTextFiles::DoesAuthenticationPermissionRecordHavePermission(State, State.m_mapPlayers.at("Player"), "normal.write", vecVisited) && (vecVisited == std::vector<std::string> { "Branch", "Missing", "Shared" }), "inheritance depth-first visit order")) {
+		std::vector<std::string_view> vecVisited {};
+		if (!Check(SourceJSAuthTextFiles::DoesAuthenticationPermissionRecordHavePermission(State, State.m_mapPlayers.at("Player"), "normal.write", vecVisited) && (vecVisited == std::vector<std::string_view> { "Branch", "Missing", "Shared" }), "inheritance depth-first visit order")) {
 			return false;
 		}
 
 		vecVisited.clear();
-		if (!Check(!SourceJSAuthTextFiles::DoesAuthenticationPermissionRecordHavePermission(State, State.m_mapPlayers.at("Player"), "denied", vecVisited) && (vecVisited == std::vector<std::string> { "Branch", "Missing", "Shared", "Cycle" }), "inheritance cycles and missing parents")) {
+		if (!Check(!SourceJSAuthTextFiles::DoesAuthenticationPermissionRecordHavePermission(State, State.m_mapPlayers.at("Player"), "denied", vecVisited) && (vecVisited == std::vector<std::string_view> { "Branch", "Missing", "Shared", "Cycle" }), "inheritance cycles and missing parents")) {
 			return false;
 		}
 
 		vecVisited = { "Shared" };
-		if (!Check(!SourceJSAuthTextFiles::DoesAuthenticationPermissionRecordHavePermission(State, State.m_mapPlayers.at("Player"), "normal.write", vecVisited) && (vecVisited == std::vector<std::string> { "Shared", "Branch", "Missing", "Cycle" }), "inheritance previously visited parent exclusion")) {
+		if (!Check(!SourceJSAuthTextFiles::DoesAuthenticationPermissionRecordHavePermission(State, State.m_mapPlayers.at("Player"), "normal.write", vecVisited) && (vecVisited == std::vector<std::string_view> { "Shared", "Branch", "Missing", "Cycle" }), "inheritance previously visited parent exclusion")) {
 			return false;
 		}
 

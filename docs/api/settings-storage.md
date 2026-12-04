@@ -1,14 +1,16 @@
 # `require("settings/storage")`
 
-> AI processing note: SOCI persistence uses mandatory Options + Callback; collections read loaded caches only.
-> Keep SQL state, callback completion, top-level/nested cache identity and connection ownership distinct.
+> AI processing note: this page covers SOCI requests with `Options` and
+> `Callback`, live cache records, collection reads from the loaded cache,
+> and connection ownership.
 
-`settings/storage` persists namespaced per-player values through the mandatory native [`soci`](soci.md) module.
-Instances share two fixed SQL tables, but each instance owns its namespace rows, live cache and lazily opened SOCI
-session handle.
+`settings/storage` persists per-player values through native SOCI. Each
+storage uses a namespace within two shared SQL tables and has its own live
+cache and lazily opened session. See [`soci`](soci.md).
 
-The default configuration uses SQLite at `<settings root>/users.sqlite3`. SOCI's MySQL backend supports
-MySQL/MariaDB through `Backend: "mysql"` and a native SOCI connection string when included in the selected native build.
+By default, storage uses SQLite at `<settings root>/users.sqlite3`. SourceJS
+builds require both SQLite3 and MySQL/MariaDB SOCI backends. To use
+MySQL/MariaDB, pass `Backend: "mysql"` and a SOCI `ConnectionString`.
 
 ## Contents
 
@@ -39,75 +41,81 @@ const {
 } = require("settings/storage");
 ```
 
+Destructuring reads the current `ROOT` string once. Read or set
+`require("settings/storage").ROOT` to access the live root.
+
 ## Exports
 
 | Export | Result | Purpose |
 | --- | --- | --- |
 | `ROOT` | `string` | Live editable settings root backed directly by `require("settings").Root`. |
 | `DEFAULT_STORAGE` | `SettingsStorage` | Lazily opened `"players"` instance created from static defaults when this module loads. |
-| [`SettingsStorage`](#settingsstorage) | Class | Namespaced SQL persistence and stable top-level live cache. |
+| [`SettingsStorage`](#settingsstorage) | Class | Namespaced SQL persistence with a per-instance live cache. |
 | [`PlayerSettingsView`](#playersettingsview) | Class | One-player facade over a real `SettingsStorage`. |
-| `CreateStorage(strSettingsNamespace?, StorageOptions?)` | `SettingsStorage` | Constructs a new independent instance. |
+| `CreateStorage(strSettingsNamespace = "players", StorageOptions = {})` | `SettingsStorage` | Constructs a storage with its own cache and session. |
 
 ## Request Options And Callbacks
 
-Every persistence/load operation requires a final `Options, Callback` pair, even when data is already cached.
-Use `{}` for normal asynchronous I/O or `{ Blocking: true }` for startup work that must complete before returning.
-`Blocking`, when present, must be boolean. Each submission captures that flag in a new request object; unrelated
-options are not forwarded. Ordinary property lookup includes inherited values and getters; `undefined` means false,
-and `null` is invalid. The facade does not freeze caller objects or prevent option-getter side effects.
+Each load or persistence operation takes `Options` and `Callback`, including
+on a cache hit. Use `{}` for default mode or `{ Blocking: true }` for work
+that must complete before the call returns. Each submission reads
+`Options.Blocking` by ordinary property lookup and captures its boolean
+value in a new options object. A value of `undefined` means `false`. Other
+non-boolean values throw. A getter can run during validation.
 
-Request methods return `undefined`; their result is delivered once through `Callback(RequestError, Result)`.
-Success has `RequestError === null`; on failure do not read `Result`. Invalid public inputs throw before scheduling.
-Database, decode and live-record update errors are delivered to the callback. User callback exceptions propagate
-after queue bookkeeping, without invoking that callback a second time.
+Request methods normally return `undefined`. They deliver one completion
+through `Callback(RequestError, Result)`. Read `Result` on success, when
+`RequestError === null`. Invalid public arguments throw before scheduling.
+Database, decode, and live-record update errors go to the callback.
 
-Caught request/validation exceptions equal to `null` are wrapped in an `Error` with `cause: null`, so they cannot become
-successful completions. Other thrown values retain their identity. An explicit `Callback(null, Result)` still means
-success. Exceptions thrown by the caller's completion callback are not normalized; the native callback boundary may
-log them after they leave the JavaScript facade.
+If request work throws `null`, the storage delivers an `Error` with
+`cause: null` to distinguish failure from successful completion. Other
+thrown values reach the callback unchanged. Completion callback exceptions
+propagate after queue bookkeeping. The storage propagates a single thrown
+value or an `AggregateError` if several callbacks throw during that drain.
+The native callback boundary can log those exceptions.
 
-A storage instance serializes its queued operations to keep its session's transactions ordered. Other instances
-have independent queues. A Blocking operation is rejected if that same instance already has an active or queued
-operation: waiting for its deferred game-thread callback would deadlock. Queue normal operations instead, or start
-Blocking work after completion. Completion callbacks can submit subsequent work.
-Independent queues do not coordinate separate instances writing the same namespace; callers must coordinate those
-writers and their separate caches.
+A storage instance serializes its queue to keep its session's transactions
+ordered. A blocking call throws if that instance already has active or
+queued work. Completion callbacks can submit subsequent work. Instances
+have independent queues and caches. Coordinate writes when several
+instances use the same namespace.
 
-Native SOCI runs requests off the game thread and delivers completion on the game thread; Blocking intentionally
-waits there. Cached reads may complete inline even without Blocking. Collection methods perform no hidden I/O.
-Direct edits to live records while an operation is in flight require application coordination; the queue cannot
-serialize arbitrary object mutations.
+Native SOCI runs requests off the game thread and delivers completion on
+it. Blocking waits on the game thread. A cache hit can complete inline in
+default mode. Collection methods read the loaded cache. Coordinate direct
+edits to live records with any pending requests.
 
-The longer examples below use a local `Wait` adapter so `await` keeps each sequence readable. This is application-level
-Promise adaptation, not a Promise-returning storage API: every actual request still supplies Options and a callback.
-Pass `{}` as the examples' Options argument for nonblocking I/O; observe their returned Promise and its rejection.
-Request Options are separate from constructor StorageOptions, which configure the backend/path/connection string.
+The examples use a local `Wait` adapter to await callback-based requests.
+Pass `{}` for default mode and observe the example's Promise. Constructor
+`StorageOptions` configure the backend, path, and connection string.
 
 ## Stored Values
 
-`SetSetting()` and `InsertValue()` accept exactly these JavaScript value kinds:
+`SetSetting()` and `InsertValue()` accept the five JavaScript value kinds
+below.
 
 | JavaScript value | SQL representation |
 | --- | --- |
-| `null` | Kind `null`; text and number columns null. |
-| `boolean` | Kind `boolean`; text `"0"` or `"1"`. |
-| String, including `""` | Kind `string`; exact text. |
-| Finite `Number` | Kind `number`; double-precision numeric column. |
-| `BigInt` | Kind `bigint`; decimal text. |
+| `null` | Kind `null` with SQL `NULL` in both value columns. |
+| `boolean` | Kind `boolean` with text `"0"` or `"1"`. |
+| `string`, including `""` | Kind `string` with the exact text. |
+| Finite `number` | Kind `number` in the double-precision number column. |
+| `bigint` | Kind `bigint` stored as decimal text. |
 
-Objects, arrays, symbols, functions, `NaN` and infinities throw. Reload validates required columns, kinds, booleans,
-numbers and BigInt text; it does not fabricate malformed database values.
+Other values throw, including `undefined`, objects, `NaN`, and infinities.
+Reload validates the kind and the columns required to decode it. It parses
+bigint text with JavaScript `BigInt()`.
 
-Compatibility note: these Kind tokens and the fixed SQL table/column names are the existing persisted database format,
-not the memory module's native type-discriminator strings. User-supplied setting names and player IDs are retained
-exactly; style changes do not rename stored data.
+The kind tokens and SQL table and column names are part of the persisted
+format. Storage preserves the exact setting names and player IDs supplied
+by the caller.
 
 ## SettingsStorage
 
 ### Static Defaults And Constructor
 
-`SettingsStorage.Options` is a live mutable defaults object:
+`SettingsStorage.Options` starts with these defaults and can be edited.
 
 ```json
 {
@@ -117,28 +125,33 @@ exactly; style changes do not rename stored data.
 }
 ```
 
-`new SettingsStorage(strSettingsNamespace = "players", StorageOptions = {})` shallow-copies current static defaults and
-then the supplied storage options. Existing instances do not follow later static-object edits.
+`new SettingsStorage(strSettingsNamespace = "players", StorageOptions = {})`
+shallow-copies the current static defaults and overlays the supplied
+options. Each instance holds its own copy of the option record.
 
-Static defaults and supplied `StorageOptions` must be non-array objects. Own enumerable string and symbol properties are copied by value into writable
-data properties; getters execute once per copied property, inherited and non-enumerable properties are ignored.
-Caller properties override defaults even when their value is `undefined`: that is accepted as a default database-path
-request, but an undefined Backend or ConnectionString is invalid. Unknown properties remain in the instance's Options
-record without changing the selected connection behavior.
+Both sources must be non-null, non-array objects. The constructor reads
+each own enumerable string or symbol property once per source and copies
+it into a writable data property. A supplied `undefined` overrides the
+default. That selects the default database path for `DatabasePath` and
+throws for `Backend` or `ConnectionString`. Additional keys are kept in the
+instance's `Options` record.
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `Backend` | `"sqlite3"` | SOCI backend; `null` calls `soci.Connect(strConnectionString, Options, Callback)` without an explicit backend. |
+| `Backend` | `"sqlite3"` | Non-empty SOCI backend name, or `null` to call `soci.Connect(strConnectionString, Options, Callback)`. |
 | `DatabasePath` | `${ROOT}/users.sqlite3` | Physical path used only to derive the default connection string. |
-| `ConnectionString` | `dbname=<DatabasePath>` | Complete native SOCI connection string. |
+| `ConnectionString` | `dbname=<DatabasePath>` | Complete non-empty SOCI connection string. A value of `null` derives it from the resolved database path. |
 
-Namespaces accept ASCII letters, digits, dots, underscores and hyphens. Namespace, player identities and setting names
-are SQL parameters; table names are fixed by SourceJS.
+Use a non-empty namespace made of ASCII letters, digits, dots, underscores,
+and hyphens. SOCI binds the namespace, player identities, and setting names
+as SQL parameters. SourceJS uses the fixed tables `sourcejs_settings_players`
+and `sourcejs_settings_values`.
 
 ### Fields
 
-These are read-only accessors; the returned Options and Data records remain mutable. Constructor/setup Value* fields
-and the load/transaction helpers are implementation state, not a second configuration API.
+The accessors are read-only. Their `Options` and `Data` records are mutable.
+Pass configuration through the constructor and treat the backing fields
+and storage helpers as internal.
 
 | Field | Purpose |
 | --- | --- |
@@ -148,44 +161,50 @@ and the load/transaction helpers are implementation state, not a second configur
 | `Backend` | Effective backend string or `null`. |
 | `ConnectionString` | Effective connection string captured during construction. |
 | `Handle` | Current positive numeric SOCI handle or `null`. |
-| `Loaded` | Loaded-state flag. |
-| `Data` | Live null-prototype top-level cache record; methods preserve its identity. |
+| `Loaded` | Whether the cache has been loaded. |
+| `Data` | Live null-prototype cache keyed by player identity. Storage methods update the same top-level object. |
 
-Changing `Options` later does not recompute `Path`, `Backend` or `ConnectionString`; these values are captured during
-construction.
+`Path`, `Backend`, and `ConnectionString` reflect the configuration resolved
+at construction. Construct a new storage to select another connection
+configuration.
 
 ### Connection And Transaction Methods
 
 | Method | Result | Behavior |
 | --- | --- | --- |
-| `Open(Options, Callback)` | Numeric handle | Reuses/reconnects a handle or ensures ROOT, connects and creates schema. |
+| `Open(Options, Callback)` | Numeric handle | Reuses an open session or opens a new one and ensures the schema. |
 | `CreateSchema(Options, Callback)` | `true` | Executes both fixed CREATE statements on the already opened Handle. |
 | `RunTransaction(TransactionCallback, Options, Callback)` | Work result | Opens, begins, waits for work completion, then commits or rolls back. |
 | `EnsureLoaded(Options, Callback)` | Live Data | Loads once if Loaded is false. |
-| `EnsurePlayer(hSOCIHandle, strPlayerUniqueID, Options, Callback)` | `true` | Inserts a missing player row through the borrowed session; no cache update. |
-| `InsertValue(hSOCIHandle, strPlayerUniqueID, strSettingName, SettingsValue, Options, Callback)` | `bigint` affected rows | Encodes and inserts one SQL value row; no cache update. |
-| `Close(Options, Callback)` | `boolean` | Closes the handle and marks cache unloaded; false when already closed. |
+| `EnsurePlayer(hSOCIHandle, strPlayerUniqueID, Options, Callback)` | `true` | Ensures a player row in SQL through the borrowed session. |
+| `InsertValue(hSOCIHandle, strPlayerUniqueID, strSettingName, SettingsValue, Options, Callback)` | `bigint` affected rows | Encodes and inserts one SQL value row through the borrowed session. |
+| `Close(Options, Callback)` | `boolean` | Closes the handle and marks the cache unloaded. Returns `false` when already closed. |
 
-The Result columns in request tables describe the callback result, never a direct return value; the explicitly marked
-GetSettingsForPlayer constructor-like operation and the collection methods are synchronous exceptions.
+For request methods, the Result column describes the value delivered to the
+callback. `GetSettingsForPlayer()` and collection methods return directly.
 
-`RunTransaction()` invokes `TransactionCallback(hSOCIHandle, RequestOptions, CompleteTransaction)`.
-Call `CompleteTransaction(TransactionError, Result)` exactly once: null commits and delivers Result after commit;
-an error rolls back and delivers that error. A thrown work error is also rolled back. Return values/Promises from
-TransactionCallback are not observed and do not finish the transaction.
+`RunTransaction()` invokes
+`TransactionCallback(hSOCIHandle, RequestOptions, CompleteTransaction)`.
+Call `CompleteTransaction(TransactionError, Result)` once. A `null` error
+starts commit and delivers `Result` after commit succeeds. A failure from
+work or commit triggers rollback. The callback defines completion even if
+`TransactionCallback` returns a value or a Promise.
 
-Only the first work completion is honored. A work exception before that completion triggers rollback, including
-`throw null` after normalization; an exception thrown after completion does not retract already submitted commit work.
-Work must not complete first and then throw or continue using the borrowed session asynchronously.
+An exception thrown before the first completion counts as a work failure,
+including a normalized `throw null`. A later exception can propagate while
+the first completion is already driving commit or rollback. Finish all
+work on the borrowed session before calling `CompleteTransaction()`.
 
-Use the borrowed handle, supplied RequestOptions, and native SOCI or the explicit EnsurePlayer/InsertValue helpers
-inside transaction work. Do not call queued storage operations there and wait for their completion: they are behind
-the current transaction. Chain each borrowed-handle operation's callback before starting the next one.
-Those helpers bypass the instance queue and do not own/close the supplied handle; outside transaction work the
-caller must prevent overlap with other session users.
+Within transaction work, use the borrowed handle and `RequestOptions` with
+native SOCI or `EnsurePlayer()` and `InsertValue()`. Chain each operation
+from the previous callback. Queued storage methods wait behind the current
+transaction. The borrowed helpers write directly to SQL and bypass the
+storage queue, so the caller must coordinate any use outside a transaction.
+Call `Reload()` to reflect those SQL-only writes in the cache.
 
-If rollback fails, the completion error is an AggregateError with the operation error first and rollback error second.
-Close the unsafe session before reusing it; schema and borrowed helpers also reject that storage's failed session.
+If rollback fails, the completion error is an `AggregateError` containing
+the work or commit error first and rollback error second. Close the failed
+session before further use. Schema and borrowed helpers also reject it.
 
 ### Cache And Persistence Methods
 
@@ -193,23 +212,29 @@ Close the unsafe session before reusing it; schema and borrowed helpers also rej
 | --- | --- | --- |
 | `Reload(Options, Callback)` | Live Data | Rebuilds from SQL, preserving top-level Data identity. |
 | `Save(Options, Callback)` | `true` | Rewrites this namespace from a cache snapshot in one transaction. |
-| `OnLevelShutdown(Options, Callback)` | `true` | Calls Save; not automatically registered as a listener. |
-| `GetPlayerValues(strPlayerUniqueID, Options, Callback)` | Live record | Ensures the cached player and SQL row; delivers a null-prototype nested record. |
-| `GetSettingsForPlayer(strPlayerUniqueID)` | PlayerSettingsView (direct) | Constructs a view without loading or creating the player. |
-| `HasPlayer(strPlayerUniqueID, Options, Callback)` | `boolean` | Tests loaded cache membership. |
-| `GetSetting(strPlayerUniqueID, strSettingName, DefaultValue, Options, Callback)` | Stored value or default | Reads the live nested record. |
-| `SetSetting(strPlayerUniqueID, strSettingName, SettingsValue, Options, Callback)` | `true` | Commits SQL and live-cache replacement transactionally. |
-| `DeleteSetting(strPlayerUniqueID, strSettingName, Options, Callback)` | `boolean` | Deletes the SQL row and live value; false when the setting is absent. |
+| `OnLevelShutdown(Options, Callback)` | `true` | Calls `Save()`. Invoke it explicitly from the owning lifecycle handler. |
+| `GetPlayerValues(strPlayerUniqueID, Options, Callback)` | Live record | Ensures the cached player record and SQL row. Delivers the null-prototype nested record. |
+| `GetSettingsForPlayer(strPlayerUniqueID)` | `PlayerSettingsView` (direct) | Constructs a view for the identity. |
+| `HasPlayer(strPlayerUniqueID, Options, Callback)` | `boolean` | Loads the cache if needed and tests membership. |
+| `GetSetting(strPlayerUniqueID, strSettingName, DefaultValue = null, Options, Callback)` | Stored value or default | Reads the live nested record. |
+| `SetSetting(strPlayerUniqueID, strSettingName, SettingsValue, Options, Callback)` | `true` | Persists the value and updates the live player record. |
+| `DeleteSetting(strPlayerUniqueID, strSettingName, Options, Callback)` | `boolean` | Deletes the SQL row and live value. Returns `false` when the setting is absent. |
 | `ClearPlayer(strPlayerUniqueID, Options, Callback)` | `true` | Deletes one player's rows and cache entry, even if absent. |
 | `ClearSettings(Options, Callback)` | `true` | Deletes all namespace rows and empties stable Data. |
 | `GetAllSettings(Options, Callback)` | Live Data | Ensures loading and delivers the exact top-level cache object. |
 
-GetSetting's DefaultValue slot precedes the mandatory pair: pass `null` or `undefined` there to use the default null.
-It is not an options-overload slot. Direct mutation through Data or a delivered player record changes memory only;
-call `Save(Options, Callback)` explicitly. No listener automatically invokes OnLevelShutdown.
+`GetSetting()` takes its default before the request options and callback.
+Pass `null` or `undefined` in that position to use `null`. After editing
+`Data` or a returned player record directly, call `Save(Options, Callback)`
+to persist the edits.
 
-Editable cache records must remain null-prototype objects with enumerable, configurable, writable own data properties.
-Save and record replacements reject symbol keys, accessors and incompatible descriptors, even when a cache lookup succeeds.
+Transactional mutations that update a live record replace its contents
+before commit. If commit fails, storage attempts to restore the previous
+contents. Observe request completion before treating a live edit as saved.
+
+Editable records must be null-prototype objects with enumerable,
+configurable, writable own data properties. Save and replacement reject
+symbol keys, accessors, and incompatible descriptors.
 
 ### Collection Methods
 
@@ -218,35 +243,34 @@ Save and record replacements reject symbol keys, accessors and incompatible desc
 | `Keys()` | `string[]` | Fresh player-ID array. |
 | `Values()` | `PlayerSettingsView[]` | Fresh views for current IDs. |
 | `Entries()` | Entry array | Fresh `[strPlayerUniqueID, PlayerSettingsView]` pairs. |
-| `ForEach(SettingsCallback, CallbackReceiver?)` | `undefined` | Visits every current player view. |
+| `ForEach(SettingsCallback, CallbackReceiver = undefined)` | `undefined` | Visits each entry in a snapshot of the current player views. |
 | `[Symbol.iterator]()` | Iterator | Iterator over a fresh entries array. |
 
-Collections require Loaded to be true; call `EnsureLoaded(Options, Callback)` first. Otherwise they throw instead of
-loading synchronously. They visit a snapshot of current entries and do not ensure missing player rows.
+Collection methods require `Loaded` to be true and throw otherwise. Call
+`EnsureLoaded(Options, Callback)` first and wait for completion. Collections
+snapshot the current player IDs or entries. Each returned player view still
+borrows the storage for later requests.
 
-`ForEach()` invokes `SettingsCallback(PlayerView, strPlayerUniqueID, Storage)` with CallbackReceiver as `this` through
-`Reflect.apply()`. `GetCachedSettings()` and `GetCachedPlayerValues(strPlayerUniqueID)` likewise read loaded cache only;
-the latter returns null for an absent player. Load/transaction helpers below the accessors are implementation details.
+`ForEach()` invokes `SettingsCallback(PlayerView, strPlayerUniqueID, Storage)`
+with `CallbackReceiver` as `this`. `GetCachedSettings()` and
+`GetCachedPlayerValues(strPlayerUniqueID)` also read the loaded cache
+directly. The latter returns `null` for an absent player.
 
 ## Inspect Configuration
 
-Constructors do not connect. This helper compares default, SQLite and MariaDB/MySQL configuration without opening a
-handle:
+The helper inspects configuration before opening a session. It reads the
+current root and explicitly selects SQLite and MySQL/MariaDB for the two
+new instances.
 
 ```js
-const {
-	DEFAULT_STORAGE,
-	ROOT,
-	SettingsStorage,
-} = require("settings/storage");
-
 function InspectStorageConfiguration(strMySQLConnectionString) {
 	if ((typeof strMySQLConnectionString !== "string") || (strMySQLConnectionString.length === 0)) {
 		throw new TypeError("A non-empty MySQL/MariaDB connection string is required.");
 	}
 
-	const SQLiteStorage = new SettingsStorage("MatchHistory", { DatabasePath: `${ROOT}/MatchHistory.sqlite3` });
-	const MariaDBStorage = new SettingsStorage("MatchHistoryMariaDB", { Backend: "mysql", ConnectionString: strMySQLConnectionString });
+	const { DEFAULT_STORAGE, ROOT, SettingsStorage } = require("settings/storage");
+	const SQLiteStorage = new SettingsStorage("MatchHistory", { Backend: "sqlite3", ConnectionString: null, DatabasePath: `${ROOT}/MatchHistory.sqlite3` });
+	const MariaDBStorage = new SettingsStorage("MatchHistoryMariaDB", { Backend: "mysql", ConnectionString: strMySQLConnectionString, DatabasePath: null });
 
 	return {
 		DefaultSOCIHandle: DEFAULT_STORAGE.Handle,
@@ -272,19 +296,21 @@ function InspectStorageConfiguration(strMySQLConnectionString) {
 module.exports = { InspectStorageConfiguration };
 ```
 
-Keep credentials outside plugin source. SOCI passes connection strings to the selected backend without
-SourceJS-specific parsing.
+Supply connection credentials at runtime. The returned configuration
+includes the connection strings, which SOCI passes to the selected backend.
 
 ## Store Every Supported Kind
 
-Use a unique namespace and database owned by the caller, then clean both SQL rows and the session:
+Use a unique namespace and SQLite database owned by the caller. The example
+writes and reloads all supported kinds, then clears the namespace and closes
+its session.
 
 ```js
 const { CreateStorage, ROOT } = require("settings/storage");
 
 async function ExerciseStoredValueKinds(strSettingsNamespace, strPlayerUniqueID, Options) {
-	const nLargeSignedValue = 9223372036854775807n;
-	const Storage = CreateStorage(strSettingsNamespace, { DatabasePath: `${ROOT}/${strSettingsNamespace}.sqlite3` });
+	const nLargeSignedValue = 9_223_372_036_854_775_807n;
+	const Storage = CreateStorage(strSettingsNamespace, { Backend: "sqlite3", ConnectionString: null, DatabasePath: `${ROOT}/${strSettingsNamespace}.sqlite3` });
 	const Wait = (Request) => new Promise((Resolve, Reject) => {
 		Request((RequestError, Result) => {
 			if (RequestError !== null) {
@@ -309,6 +335,7 @@ async function ExerciseStoredValueKinds(strSettingsNamespace, strPlayerUniqueID,
 			["NumberValue", 12.5],
 			["BigIntValue", nLargeSignedValue],
 		];
+
 		for (const [strSettingName, SettingsValue] of vecSettingsEntries) {
 			await Wait((Callback) => Storage.SetSetting(strPlayerUniqueID, strSettingName, SettingsValue, Options, Callback));
 		}
@@ -326,8 +353,9 @@ async function ExerciseStoredValueKinds(strSettingsNamespace, strPlayerUniqueID,
 			NumberValue: StoredSettingsValues.NumberValue,
 			StringValue: StoredSettingsValues.StringValue,
 		};
+
 		const bDeleted = await Wait((Callback) => Storage.DeleteSetting(strPlayerUniqueID, "StringValue", Options, Callback));
-		if (!bDeleted) {
+		if (bDeleted !== true) {
 			throw new Error("Stored string value was not deleted.");
 		}
 	} catch (WorkError) {
@@ -370,17 +398,21 @@ async function ExerciseStoredValueKinds(strSettingsNamespace, strPlayerUniqueID,
 module.exports = { ExerciseStoredValueKinds };
 ```
 
-The empty string and BigInt pass through the same encode, reload, and decode path used after a server restart.
+Reload reads the encoded values from SQL, including the empty string and
+`bigint`.
 
-The helper attempts both row cleanup and session close, retaining an original work failure before any cleanup failures.
-Successful cleanup rethrows a work failure unchanged, even `null` or `undefined`. On cleanup failure the AggregateError's
-`Storage` property retains the owned instance for the caller to retry cleanup; a failed Close can leave its Handle live.
-After a failed rollback, close the unsafe session before reopening it to remove rows. The helper does not delete the
-database file or promise that partially completed work is undone.
+The helper attempts both row cleanup and session close. If cleanup succeeds,
+it rethrows any work failure, including `null` or `undefined`. Otherwise the
+`AggregateError` contains the original failure, if any, followed by cleanup
+failures in order. Its `Storage` property keeps the instance reachable for a
+retry. After a failed rollback, close the failed session before reopening
+it to remove rows. The caller owns the database file.
 
 ## Edit The Live Cache
 
-`Reload()` preserves only top-level `Data` identity; reacquire nested records afterward:
+`Reload()` updates `Data` in place and replaces its nested player records.
+Reacquire a player record after each reload. Use a caller-owned namespace
+because the example clears it during cleanup.
 
 ```js
 const { SettingsStorage } = require("settings/storage");
@@ -407,6 +439,7 @@ async function ExerciseLiveSettingsCache(strSettingsNamespace, strPlayerUniqueID
 		const BeforeReload = await Wait((Callback) => Storage.GetPlayerValues(strPlayerUniqueID, Options, Callback));
 		BeforeReload.Theme = "dark";
 		BeforeReload.ShowDamage = true;
+
 		await Wait((Callback) => Storage.Save(Options, Callback));
 		await Wait((Callback) => Storage.Reload(Options, Callback));
 
@@ -457,12 +490,14 @@ async function ExerciseLiveSettingsCache(strSettingsNamespace, strPlayerUniqueID
 module.exports = { ExerciseLiveSettingsCache };
 ```
 
-Holding a nested record across reload gives a stale object. The next `GetPlayerValues(strPlayerUniqueID, Options, Callback)` delivers the
-current record attached to stable Data.
+After reload, `GetPlayerValues(strPlayerUniqueID, Options, Callback)`
+delivers the record currently attached to `Data`.
 
 ## Use Collection Operations
 
-Collection methods produce fresh arrays and views while player records remain live:
+Use a caller-owned namespace and two distinct player IDs. The example
+collects snapshot arrays and shows that each returned view borrows the same
+storage. It clears the namespace during cleanup.
 
 ```js
 const { SettingsStorage } = require("settings/storage");
@@ -518,6 +553,7 @@ async function ExerciseSettingsCollections(strSettingsNamespace, strFirstPlayerU
 			PlayerSettingsViewUniqueIDs: vecPlayerSettingsViewUniqueIDs,
 			PlayerUniqueIDs: Storage.Keys(),
 		};
+
 		WorkflowResult.FirstPlayerClearSucceeded = await Wait((Callback) => Storage.ClearPlayer(strFirstPlayerUniqueID, Options, Callback));
 		WorkflowResult.FirstPlayerWasRemoved = !await Wait((Callback) => Storage.HasPlayer(strFirstPlayerUniqueID, Options, Callback));
 		WorkflowResult.SettingsStorageWasCleared = await Wait((Callback) => Storage.ClearSettings(Options, Callback));
@@ -562,11 +598,14 @@ async function ExerciseSettingsCollections(strSettingsNamespace, strFirstPlayerU
 module.exports = { ExerciseSettingsCollections };
 ```
 
-ClearPlayer's callback receives true even for an absent ID; use HasPlayer's callback result when prior membership matters.
+`ClearPlayer()` reports `true` even for an absent ID. Query `HasPlayer()`
+before clearing when prior membership matters.
 
 ## Use The Low-Level SOCI Lifecycle
 
-Low-level inserts update SQL only. Reload before reading them through the cache:
+Use a caller-owned namespace for this workflow. The borrowed-session
+helpers write directly to SQL. Reload the cache after the transaction to
+read the inserted value.
 
 ```js
 const { SettingsStorage } = require("settings/storage");
@@ -591,6 +630,7 @@ async function ExerciseLowLevelSettingsStorage(strSettingsNamespace, strPlayerUn
 	try {
 		const hSOCIHandle = await Wait((Callback) => Storage.Open(Options, Callback));
 		await Wait((Callback) => Storage.CreateSchema(Options, Callback));
+
 		await Wait((Callback) => Storage.RunTransaction((hTransactionSOCIHandle, RequestOptions, CompleteTransaction) => {
 			Storage.EnsurePlayer(hTransactionSOCIHandle, strPlayerUniqueID, RequestOptions, (PlayerError) => {
 				if (PlayerError !== null) {
@@ -601,6 +641,7 @@ async function ExerciseLowLevelSettingsStorage(strSettingsNamespace, strPlayerUn
 				Storage.InsertValue(hTransactionSOCIHandle, strPlayerUniqueID, "Ready", true, RequestOptions, CompleteTransaction);
 			});
 		}, Options, Callback));
+
 		await Wait((Callback) => Storage.Reload(Options, Callback));
 
 		WorkflowResult = {
@@ -650,13 +691,17 @@ async function ExerciseLowLevelSettingsStorage(strSettingsNamespace, strPlayerUn
 module.exports = { ExerciseLowLevelSettingsStorage };
 ```
 
-`SettingsCacheIsLive` checks the exact top-level object identity. `OnLevelShutdown()` is named for lifecycle
-integration but must be called or registered by the plugin owner.
+`SettingsCacheIsLive` compares the result with the top-level `Data` object.
+`SOCIHandle` reports the number observed before cleanup. The session closes
+before the workflow resolves. Call `OnLevelShutdown()` explicitly from the
+plugin's lifecycle handler when it should save settings.
 
 ## Handle Transaction Failure
 
-A rejected transaction's error is delivered to its completion callback after rollback. The local Wait adapter turns
-that callback error into the awaited rejection:
+Use a caller-owned namespace. The example inserts a value, signals failure
+from transaction work, and verifies the value is absent after rollback and
+reload. The `Wait` adapter converts the completion error into a rejected
+Promise.
 
 ```js
 const { SettingsStorage } = require("settings/storage");
@@ -689,7 +734,9 @@ async function VerifySettingsRollback(strSettingsNamespace, strPlayerUniqueID, O
 						return;
 					}
 
-					Storage.InsertValue(hSOCIHandle, strPlayerUniqueID, "RejectedValue", 42, RequestOptions, (InsertError) => CompleteTransaction((InsertError === null) ? RejectedSettingsUpdateError : InsertError));
+					Storage.InsertValue(hSOCIHandle, strPlayerUniqueID, "RejectedValue", 42, RequestOptions, (InsertError) => {
+						CompleteTransaction((InsertError === null) ? RejectedSettingsUpdateError : InsertError);
+					});
 				});
 			}, Options, Callback));
 		} catch (TransactionError) {
@@ -745,45 +792,52 @@ async function VerifySettingsRollback(strSettingsNamespace, strPlayerUniqueID, O
 module.exports = { VerifySettingsRollback };
 ```
 
-If `soci.Rollback(hSOCIHandle, Options, Callback)` also fails, RunTransaction delivers an AggregateError. Its errors
-array contains the transaction operation error first and the rollback error second; close the session before reuse.
+The verification uses a missing-value sentinel for the setting. The read
+can create an empty player record. If rollback also fails,
+`RunTransaction()` delivers an `AggregateError` with the transaction error
+first and rollback error second. Close the session before reusing storage.
 
 ## PlayerSettingsView
 
 ### Constructor And Members
 
-`new PlayerSettingsView(SettingsStorageReference, strPlayerUniqueID)` requires a real SettingsStorage and stores both
-arguments. Construction and GetSettingsForPlayer perform no I/O and do not create/load a player row.
+`new PlayerSettingsView(SettingsStorageReference, strPlayerUniqueID)`
+requires a `SettingsStorage` instance and a non-empty ID string. The
+constructor and `GetSettingsForPlayer()` create the view in memory.
 
 | Member | Kind | Purpose |
 | --- | --- | --- |
-| `Storage` | Property | Exact owning storage instance. |
-| `UniqueID` | Property | Bound non-empty player identity. |
-| `Size` | Getter | Loaded cache's own enumerable string-key count; zero for an absent player. |
+| `Storage` | Getter | Exact borrowed storage instance. |
+| `UniqueID` | Getter | Bound non-empty player identity. |
+| `Size` | Getter | Number of own enumerable string keys in the cached record, or zero for an absent player. |
 | `Values(Options, Callback)` | Request | Delivers the current live record, ensuring the player if missing. |
-| `GetSetting(strSettingName, DefaultValue, Options, Callback)` | Request | Delivers the stored value/default; the default slot is required before the pair. |
-| `SetSetting(strSettingName, SettingsValue, Options, Callback)` | Request | Writes SQL and live cache; callback result true. |
+| `GetSetting(strSettingName, DefaultValue = null, Options, Callback)` | Request | Delivers the stored value or default. Pass the default argument before the required pair. |
+| `SetSetting(strSettingName, SettingsValue, Options, Callback)` | Request | Persists the value, updates the live cache, and delivers `true`. |
 | `HasSetting(strSettingName, Options, Callback)` | Request | Delivers the own-key test after ensuring the player. |
 | `DeleteSetting(strSettingName, Options, Callback)` | Request | Delivers true when deleted, false when absent. |
 | `ClearSettings(Options, Callback)` | Request | Calls ClearPlayer through the owning storage; callback result true. |
 | `Keys()` | Method | Fresh loaded-cache setting-name array; empty for an absent player. |
 | `Entries()` | Method | Fresh loaded-cache `[strSettingName, SettingsValue]` pairs; empty if absent. |
-| `ForEach(SettingsCallback, CallbackReceiver?)` | Method | Invokes the callback with the supplied receiver. |
+| `ForEach(SettingsCallback, CallbackReceiver = undefined)` | Method | Invokes the callback with the supplied receiver. |
 | `[Symbol.iterator]()` | Method | Iterator over a fresh entries array. |
 
-ForEach calls `SettingsCallback(SettingsValue, strSettingName, PlayerView)` for every current setting, with the supplied
-receiver as this. Size, Keys, Entries, ForEach and iteration require the storage to be loaded; they never load/recreate
-a player. `GetCachedValues()` reads the same cache and returns null when that player is absent.
+`ForEach()` calls `SettingsCallback(SettingsValue, strSettingName, PlayerView)`
+with the supplied receiver as `this`. `Size`, `Keys()`, `Entries()`,
+`ForEach()`, and iteration read the loaded cache. `GetCachedValues()` reads
+the same cache and returns `null` for an absent player.
 
-Keys, Entries, ForEach and iteration enumerate own enumerable string keys; symbols and non-enumerable properties are
-excluded. ForEach captures its entries before calling user code, so later cache changes do not alter that visit list.
-HasSetting tests ownership rather than enumerability and therefore also sees an own non-enumerable string property.
-The view borrows its storage: close only the owning storage when no users remain. Internal ValueStorage/ValueUniqueID
-fields are implementation state, not additional public accessors.
+Collection methods enumerate own enumerable string keys. `ForEach()` captures
+its entries before calling user code. `HasSetting()` tests ownership, so it
+also finds an own non-enumerable string property.
+
+Treat `ValueStorage` and `ValueUniqueID` as backing fields. The owner closes
+the storage after the views and pending operations finish using it.
 
 ### Work With One Player
 
-The workflow uses the direct constructor, factory method and every view operation:
+Use a caller-owned namespace. The workflow constructs a view directly,
+obtains another through the storage factory, and exercises reads, mutations,
+and collection methods.
 
 ```js
 const {
@@ -809,40 +863,42 @@ async function ExercisePlayerSettingsView(strSettingsNamespace, strPlayerUniqueI
 	let bOperationFailed = false;
 
 	try {
-		const View = new PlayerSettingsView(Storage, strPlayerUniqueID);
+		const PlayerView = new PlayerSettingsView(Storage, strPlayerUniqueID);
 		const FactoryPlayerSettingsView = Storage.GetSettingsForPlayer(strPlayerUniqueID);
-		await Wait((Callback) => View.SetSetting("Language", "ru", Options, Callback));
-		await Wait((Callback) => View.SetSetting("Volume", 75, Options, Callback));
+
+		await Wait((Callback) => PlayerView.SetSetting("Language", "ru", Options, Callback));
+		await Wait((Callback) => PlayerView.SetSetting("Volume", 75, Options, Callback));
 
 		const vecSettingVisits = [];
-		View.ForEach((SettingsValue, strSettingName, CurrentPlayerView) => {
-			vecSettingVisits.push({ SamePlayerSettingsView: CurrentPlayerView === View, SettingName: strSettingName, SettingValue: SettingsValue });
+		PlayerView.ForEach((SettingsValue, strSettingName, CurrentPlayerView) => {
+			vecSettingVisits.push({ SamePlayerSettingsView: CurrentPlayerView === PlayerView, SettingName: strSettingName, SettingValue: SettingsValue });
 		});
 
 		const vecIteratorSettingEntries = [];
-		for (const [strSettingName, SettingsValue] of View) {
+		for (const [strSettingName, SettingsValue] of PlayerView) {
 			vecIteratorSettingEntries.push([strSettingName, SettingsValue]);
 		}
 
-		const SettingsValues = await Wait((Callback) => View.Values(Options, Callback));
+		const SettingsValues = await Wait((Callback) => PlayerView.Values(Options, Callback));
 		const PlayerSettingsViewResult = {
-			ConstructorPlayerUniqueID: View.UniqueID,
+			ConstructorPlayerUniqueID: PlayerView.UniqueID,
 			FactoryPlayerUniqueID: FactoryPlayerSettingsView.UniqueID,
-			HasVolumeSetting: await Wait((Callback) => View.HasSetting("Volume", Options, Callback)),
+			HasVolumeSetting: await Wait((Callback) => PlayerView.HasSetting("Volume", Options, Callback)),
 			IteratorSettingEntries: vecIteratorSettingEntries,
-			LanguageSettingValue: await Wait((Callback) => View.GetSetting("Language", null, Options, Callback)),
-			SettingCount: View.Size,
-			SettingEntries: View.Entries(),
-			SettingNames: View.Keys(),
+			LanguageSettingValue: await Wait((Callback) => PlayerView.GetSetting("Language", null, Options, Callback)),
+			SettingCount: PlayerView.Size,
+			SettingEntries: PlayerView.Entries(),
+			SettingNames: PlayerView.Keys(),
 			SettingsValues: { Language: SettingsValues.Language, Volume: SettingsValues.Volume },
 			SettingVisits: vecSettingVisits,
-			SettingsStorageIsCurrent: View.Storage === Storage,
+			SettingsStorageIsCurrent: PlayerView.Storage === Storage,
 		};
-		PlayerSettingsViewResult.VolumeSettingWasDeleted = await Wait((Callback) => View.DeleteSetting("Volume", Options, Callback));
-		PlayerSettingsViewResult.PlayerSettingsWereCleared = await Wait((Callback) => View.ClearSettings(Options, Callback));
+
+		PlayerSettingsViewResult.VolumeSettingWasDeleted = await Wait((Callback) => PlayerView.DeleteSetting("Volume", Options, Callback));
+		PlayerSettingsViewResult.PlayerSettingsWereCleared = await Wait((Callback) => PlayerView.ClearSettings(Options, Callback));
 		PlayerSettingsViewResult.PlayerWasRemoved = !await Wait((Callback) => Storage.HasPlayer(strPlayerUniqueID, Options, Callback));
-		PlayerSettingsViewResult.EmptyCachedSizeAfterClear = View.Size;
-		PlayerSettingsViewResult.LanguageSettingValueAfterClear = await Wait((Callback) => View.GetSetting("Language", null, Options, Callback));
+		PlayerSettingsViewResult.EmptyCachedSizeAfterClear = PlayerView.Size;
+		PlayerSettingsViewResult.LanguageSettingValueAfterClear = await Wait((Callback) => PlayerView.GetSetting("Language", null, Options, Callback));
 		PlayerSettingsViewResult.PlayerWasRecreated = await Wait((Callback) => Storage.HasPlayer(strPlayerUniqueID, Options, Callback));
 
 		WorkflowResult = PlayerSettingsViewResult;
@@ -886,37 +942,38 @@ async function ExercisePlayerSettingsView(strSettingsNamespace, strPlayerUniqueI
 module.exports = { ExercisePlayerSettingsView };
 ```
 
-After ClearSettings completes, the same view remains usable. Cache-only inspection sees an absent player without
-recreating it. Values/GetSetting/HasSetting/SetSetting/DeleteSetting requests ensure a player record through the owning storage.
+After clearing, the cached size reports zero. The same view can issue later
+requests. `Values()`, `GetSetting()`, `HasSetting()`, `SetSetting()`, and
+`DeleteSetting()` can create the player record again through storage.
 
 ## Errors And Lifecycle
 
-- Constructor/public argument validation throws before scheduling; failures while opening, loading, decoding or
-  updating SQL/live records reach the request callback. Missing/invalid Options or Callback never schedules I/O.
-- CreateSchema requires a current Handle; a missing handle is a callback error. EnsurePlayer/InsertValue validate the
-  borrowed hSOCIHandle synchronously. Finish Open before direct low-level use; serialize borrowed-handle operations.
-- Record-changing transactions update the live record before commit so a failed JavaScript update can still roll back
-  SQL. The callback is delivered after commit/rollback; a failed commit restores the original live record when possible.
-  Avoid reading/mutating that record while the write is pending: provisional values can be visible. Restoration or
-  rollback failure yields an AggregateError; an unsuccessful SQL rollback requires Close before session reuse.
-- Reload preserves Data identity but replaces nested records only after complete validation. Close leaves Data intact
-  and sets Loaded to false. The next load-capable request reloads; cache-only iteration/getters throw until loading completes.
-- Default database I/O runs off the game thread. Result conversion and callbacks run on the game thread; keep result
-  sets/callback work bounded. Blocking intentionally stalls that thread and is suitable only for controlled idle/startup work.
-- Finish saves and Close plugin-owned sessions while their callbacks can still run, before tearing down the plugin/runtime.
-  Do not close or clear DEFAULT_STORAGE while other SourceJS modules may use it. A busy instance rejects Blocking close
-  just like any other Blocking request; queue a normal close and wait for its callback.
-- OnLevelShutdown is not automatically registered. Call/register it with the mandatory pair and wait for completion
-  if the plugin relies on direct cache edits being saved.
-- The standalone workflows attempt both clearing and closing their owned session. Cleanup failures produce an
-  AggregateError with the original operation failure first, when present, followed by cleanup failures; its Storage
-  property retains the owner for recovery. Successful cleanup preserves the original thrown value, including null
-  or undefined. A failed close may leave a live session: retain that owner and resolve the failure before discarding it.
+- Invalid constructor or request arguments throw before scheduling. Errors
+  opening a session, decoding data, or updating SQL and live records go to
+  the callback.
+- `CreateSchema()` reports a missing handle through the callback. Open the
+  session before direct use and serialize borrowed-handle operations.
+- A transactional mutation can expose provisional values in the live record
+  before commit. Wait for completion before using the result. If rollback
+  or cache restoration also fails, inspect the `AggregateError`. Close the
+  session before reuse after a failed SQL rollback.
+- `Reload()` replaces nested records after full validation. After `Close()`,
+  wait for a load before using cache-only getters or iteration.
+- Default database IO runs off the game thread. Result conversion and
+  callbacks run on the game thread, and blocking requests wait there.
+- Finish saves and close plugin-owned sessions before teardown while
+  callbacks can still run. For a busy instance, queue a default-mode close
+  and wait on its callback. Coordinate any use of shared `DEFAULT_STORAGE`.
+- Call `OnLevelShutdown()` explicitly with its options and callback if
+  shutdown must save direct cache edits.
+- The examples attempt both clearing and closing. A cleanup error aggregates
+  the work failure, if any, followed by the cleanup failures. Its `Storage`
+  property keeps the owner available for recovery if the session is live.
+  Successful cleanup preserves the exact original thrown value.
 
 ## Related Modules
 
 - [`soci`](soci.md) documents native SQL sessions, parameters and backend support.
-- [`settings/player`](settings-player.md) is the higher-level player facade; its storage integration must follow the
-  callback request contract above.
+- [`settings/player`](settings-player.md) provides the higher-level player facade and its callback request contract.
 - [`settings/types`](settings-types.md) stores typed player values through these backends.
 - [`listeners`](listeners.md) can invoke an owned storage's `OnLevelShutdown()` explicitly.

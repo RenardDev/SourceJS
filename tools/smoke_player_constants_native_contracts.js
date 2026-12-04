@@ -16,6 +16,9 @@ if (process.argv.length !== 2) {
 	process.exit(2);
 }
 
+const g_vecRecipientValidationSignatures = ["void GetRecipientsByTeamCallback(", "void SetRecipientFilterFromValue("];
+const g_vecPlayerConstantInstallerSignatures = ["bool InstallPlayerButtonConstants(", "bool InstallPlayerLifeStateConstants("];
+
 const g_strSource = g_FileSystem.readFileSync(g_Path.join(__dirname, "..", "src", "sourcejs", "modules", "ModuleBindings.cpp"), "utf8").replace(/\r\n/g, "\n");
 let g_unRegressionCount = 0;
 
@@ -54,29 +57,29 @@ function AssertExtractorContracts() {
 }
 
 function AssertPlayerContracts(strSource) {
-	for (const strSignature of ["void GetRecipientsByTeamCallback(", "void CreateRecipientFilterFromPlayerCallback(", "void CreateRecipientFilterFromValuesCallback("]) {
+	for (const strSignature of g_vecRecipientValidationSignatures) {
 		const strCallback = ExtractFunction(strSource, strSignature);
-		g_Assert.match(strCallback, /if \(\(CallbackInformation.Length\(\) > kIncludeBotsArgumentIndex\) && !CallbackInformation\[kIncludeBotsArgumentIndex\]->IsBoolean\(\)\) \{\s*ThrowError\(pIsolate, kIncludeBotsError\);\s*return;/);
+		g_Assert.match(strCallback, /const bool bHasIncludeBotsArgument = CallbackInformation.Length\(\) > kIncludeBotsArgumentIndex;\s*if \(bHasIncludeBotsArgument && !CallbackInformation\[kIncludeBotsArgumentIndex\]->IsBoolean\(\)\) \{\s*ThrowError\(pIsolate, (?:kIncludeBotsError|pszIncludeBotsError)\);\s*return;/);
 		g_Assert.match(strCallback, /if \(LocalRecipientFilter.IsEmpty\(\)\) \{\s*return;/);
 		g_Assert.ok(!strCallback.includes("BooleanValue("));
 	}
 
-	const strTeam = ExtractFunction(strSource, "void GetRecipientsByTeamCallback(");
-	g_Assert.match(strTeam, /if \(!GetTeamNumberFromValue\([^\n]+\)\) \{\s*ThrowError\(pIsolate, strErrorMessage.c_str\(\)\);\s*return;/);
-	g_Assert.match(strTeam, /if \(!CollectPlayerEntityIndices\([^\n]+\)\) \{\s*return;/);
+	const strTeamCallback = ExtractFunction(strSource, "void GetRecipientsByTeamCallback(");
+	g_Assert.match(strTeamCallback, /if \(!GetTeamNumberFromValue\([^\n]+\)\) \{\s*ThrowError\(pIsolate, strErrorMessage.c_str\(\)\);\s*return;/);
+	g_Assert.match(strTeamCallback, /if \(!CollectPlayerEntityIndices\([^\n]+\)\) \{\s*return;/);
 
-	const strMembership = ExtractFunction(strSource, "void DoesRecipientFilterContainRecipientCallback(");
-	g_Assert.match(strMembership, /if \(!GetEntityIndexFromValue\(pIsolate, LocalContext, CallbackInformation\[kRecipientValueArgumentIndex\], nEntityIndex\)\) \{\s*return;/);
-	g_Assert.ok(!strMembership.includes("GetValueIndex("));
+	const strMembershipCallback = ExtractFunction(strSource, "void DoesRecipientFilterContainRecipientCallback(");
+	g_Assert.match(strMembershipCallback, /if \(!GetEntityIndexFromValue\(pIsolate, LocalContext, CallbackInformation\[kRecipientValueArgumentIndex\], nEntityIndex\)\) \{\s*return;/);
+	g_Assert.ok(!strMembershipCallback.includes("GetValueIndex("));
 
-	const nCollectionIndex = strMembership.indexOf("!CollectRecipientEntityIndicesFromValue(");
-	const nResolutionIndex = strMembership.indexOf("!GetEntityIndexFromValue(");
+	const nCollectionIndex = strMembershipCallback.indexOf("!CollectRecipientEntityIndicesFromValue(");
+	const nResolutionIndex = strMembershipCallback.indexOf("!GetEntityIndexFromValue(");
 	g_Assert.ok((nCollectionIndex >= 0) && (nResolutionIndex > nCollectionIndex), "Recipient collection must exist before entity resolution");
 
 	const strResolution = ExtractFunction(strSource, "void ResolveRecipientPlayersCallback(");
 	g_Assert.match(strResolution, /if \(LocalRecipientPlayers.IsEmpty\(\)\) \{\s*return;/);
 
-	for (const strSignature of ["bool InstallPlayerButtonConstants(", "bool InstallPlayerLifeStateConstants("]) {
+	for (const strSignature of g_vecPlayerConstantInstallerSignatures) {
 		const strInstaller = ExtractFunction(strSource, strSignature);
 		g_Assert.equal((strInstaller.match(/SetRecordProperty\(/g) ?? []).length, 2);
 		g_Assert.ok(!strInstaller.includes("SetInteger("));
@@ -92,6 +95,7 @@ function AssertPlayerContracts(strSource) {
 	const strPrefix = ExtractConstantsPrefix(strSource);
 	g_Assert.ok(!/Set(?:Integer|Value|String)\(/.test(strPrefix));
 	g_Assert.equal((strPrefix.match(/SetRecordProperty\(/g) ?? []).length, 64);
+
 	for (const strGroup of ["FixAngle", "PlayerStates", "HideHUDFlags", "HitGroup", "ObserverMode", "PlayerAnimation"]) {
 		g_Assert.ok(strPrefix.includes('LocalPlayerConstantsModule, "' + strGroup + '"'));
 	}
@@ -115,7 +119,7 @@ AssertExtractorContracts();
 
 AssertPlayerContracts(g_strSource);
 
-for (const strSignature of ["void GetRecipientsByTeamCallback(", "void CreateRecipientFilterFromPlayerCallback(", "void CreateRecipientFilterFromValuesCallback("]) {
+for (const strSignature of g_vecRecipientValidationSignatures) {
 	AssertRegression(strSignature, "->IsBoolean()", "->IsNumber()");
 	AssertRegression(strSignature, "if (LocalRecipientFilter.IsEmpty())", "if (false)");
 }
@@ -126,7 +130,7 @@ AssertRegression("void DoesRecipientFilterContainRecipientCallback(", "if (!GetE
 AssertRegression("void DoesRecipientFilterContainRecipientCallback(", "!CollectRecipientEntityIndicesFromValue(", "!CollectRecipientEntityIndicesWithoutValidation(");
 AssertRegression("void ResolveRecipientPlayersCallback(", "if (LocalRecipientPlayers.IsEmpty())", "if (false)");
 
-for (const strSignature of ["bool InstallPlayerButtonConstants(", "bool InstallPlayerLifeStateConstants("]) {
+for (const strSignature of g_vecPlayerConstantInstallerSignatures) {
 	AssertRegression(strSignature, "if (!SetRecordProperty(", "if (!SetInteger(");
 	AssertRegression(strSignature, "return SetRecordProperty(", "return SetInteger(");
 }

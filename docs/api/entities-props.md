@@ -1,16 +1,35 @@
 # `require("entities/props")`
 
-> Warning: this is a large reference for a low-level live-memory API. A getter or setter with the wrong storage width can read unrelated bytes or corrupt an entity. Resolve and validate the `SendProp` first, restore temporary changes, never reuse entity state after its index has been recycled, and use the table of contents to keep type and ownership rules together.
+> AI navigation: start with Resolving metadata, then read the access and lifetime rules for the selected property type.
 
-`entities/props` exposes Source's server-class and send-table reflection plus direct typed access to an entity's network-property storage. The implementation uses the selected HL2SDK's `ServerClass`, `SendTable`, `SendProp`, `CBaseHandle`, and entity memory. It does not maintain a JavaScript SDK model. The package entry point is [packages/sourcejs/entities/props.js](../../packages/sourcejs/entities/props.js); the native implementation is [src/sourcejs/modules/ModuleBindings.cpp](../../src/sourcejs/modules/ModuleBindings.cpp).
+`entities/props` exposes Source's server-class and send-table reflection and
+typed access to live entity network properties. It uses `ServerClass`,
+`SendTable`, `SendProp`, and `CBaseHandle` from the selected HL2SDK.
+[Package entry point](../../packages/sourcejs/entities/props.js) · [Native implementation](../../src/sourcejs/modules/ModuleBindings.cpp)
 
-Call these engine-memory APIs on the server/game thread while the referenced metadata and entities are live. Reflection records and vector views neither pin entity lifetime nor synchronize with engine mutation.
+Call these APIs on the game thread while the referenced metadata and entities
+are live. Validate the selected `SendProp` and storage width before reading
+or writing. A width mismatch can read unrelated bytes or corrupt entity
+storage. Restore temporary changes before the original entity is removed,
+and discard reflection records and borrowed vector views when their storage
+or metadata expires.
 
-Selectors, component getters, and numeric conversions can execute JavaScript. Keep the entity and its storage alive throughout the operation and any temporary-value restoration; do not remove or recycle it from those callbacks. The current bindings do not pin entity lifetime across reentrant conversion, and arithmetic range checks do not establish liveness.
+Selectors, component getters, and numeric conversions can execute JavaScript
+during the operation. Keep the entity and its storage alive across those
+callbacks and any temporary-value restoration.
 
-Property resolution snapshots the entity handle, including its serial, and checks that handle and the base-entity address after descriptor getters before native property access. Whole-vector setters and the `float`/`double` setter paths check the same identity again after component getters or numeric conversion; this includes explicit generic dispatch and inferred `float` properties. A removed or replaced entity raises an error before the write, even when its replacement uses the same address. Revalidation does not repeat input getters or replace an exception thrown by conversion. These checks do not pin borrowed source vectors, extend the lifetime of returned views, or provide a post-conversion guarantee for every other typed setter.
+Property resolution captures the entity handle with its serial and verifies
+the handle and base-entity address after descriptor getters. Whole-vector,
+`float`, and `double` setters also recheck the identity after component
+getters or numeric conversion. This includes explicit generic dispatch and
+inferred `float` properties. Those setters throw before writing if the entity
+was removed or replaced, even if a replacement occupies the same address.
+Conversion exceptions propagate. The recheck uses the captured identity.
+Callers remain responsible for keeping borrowed source vectors
+and returned views live and for preventing reentrant removal in other setters.
 
-This module exists only when the selected SDK exposes server send properties. On an SDK without that capability, `require("entities/props")` throws because the native module is not installed.
+The module is available on SDKs that expose server send properties. On other
+SDKs, `require("entities/props")` throws.
 
 ## Table of contents
 
@@ -41,18 +60,28 @@ const {
 } = require("entities/props");
 const { LogInfo } = require("loggers");
 
-const g_ReportEntityPropertyCapabilities = function ReportEntityPropertyCapabilities() {
-	LogInfo("ReportEntityPropertyCapabilities Result=%j", { GetEntityPropertyIntegerType: typeof GetEntityPropertyInteger, GetEntitySendPropertyType: typeof GetEntitySendProperty, SetEntityPropertyIntegerType: typeof SetEntityPropertyInteger });
-};
+function ReportEntityPropertyCapabilities() {
+	LogInfo("ReportEntityPropertyCapabilities Result=%j", {
+		GetEntityPropertyIntegerType: typeof GetEntityPropertyInteger,
+		GetEntitySendPropertyType: typeof GetEntitySendProperty,
+		SetEntityPropertyIntegerType: typeof SetEntityPropertyInteger,
+	});
+}
 
-g_ReportEntityPropertyCapabilities();
+ReportEntityPropertyCapabilities();
 ```
 
-The package entry point returns the native module object for the current plugin context. It has no default export or alternate module path. It adds no higher-level wrapper.
+`require("entities/props")` returns the native module object for the current
+plugin context. The package adds `AddSendPropertyHook()` to that object. Use
+named imports for the individual operations a plugin needs.
 
 ## Export surface
 
-When installed, the module has exactly 66 top-level exports: 48 PascalCase functions, `SendPropType`, `SendPropFlags`, and sixteen standalone `SPROP_*` constants. The module does not install lower-camel function aliases or CamelCase constant aliases. `SendPropType.VECTOR_XY` and the `PropertiesEncodedAgainstTickCount` record field are selected-SDK capabilities rather than guaranteed members. Native functions are created as own properties without invoking inherited setters, and retain their runtime callback data.
+The installed module has 68 top-level exports. The native module contributes
+49 functions, `SendPropType`, `SendPropFlags`, and sixteen `SPROP_*` constants.
+The package contributes `AddSendPropertyHook()`. Native functions are installed
+as own properties with their runtime callback data. `SendPropType.VECTOR_XY`
+and the `PropertiesEncodedAgainstTickCount` record field depend on the SDK.
 
 ### Reflection
 
@@ -65,9 +94,15 @@ When installed, the module has exactly 66 top-level exports: 48 PascalCase funct
 | `GetSendTable(Value)` | Resolves an entity, server class, or send table and returns its `SendTable`; an unresolved value gives `null`. |
 | `GetServerClassProperty(Reference, PropertySelector)` | Resolves an integer direct-property index or a direct/recursive property name and returns its `SendProp`; an unresolved property gives `null`. |
 | `GetEntitySendProperty(Entity, strPropertyName)` | Resolves the property against the entity's actual server class, or returns `null`. |
-| `AddSendPropertyHook(nEntityIndex, strPropertyName, Callback)` | Registers a callback after the property's native value proxy, or returns `null` when the proxy cannot be hooked. |
 | `GetServerClassProperties(Value)` | Returns a flattened recursive `SendProp[]`; an unresolved value gives `[]`. |
 | `FindServerClassPropertyOffset(Reference, strPropertyName)` | Returns the property's complete byte offset relative to the supplied `SendTable`; for a root table or entity, this is relative to the entity base. Returns `-1` when the reference or property cannot be resolved. |
+
+### Proxy hooks
+
+| Export and signature | Result |
+| --- | --- |
+| `AddSendPropertyHook(nEntityIndex, strPropertyName, Callback)` | Returns a subscription to callbacks after the native value proxy, or `null` when it cannot hook the proxy. |
+| `CreateSendPropertyProxyHook(HookDefinition)` | Low-level native factory used by `AddSendPropertyHook()`. Returns a native hook object on success, or `null` if called off the game thread or if the native hook cannot be created. |
 
 ### Property values
 
@@ -83,60 +118,81 @@ Every successful typed setter returns `true`. Failed validation throws before th
 
 ### Constants
 
-- `SendPropType`: exact `INT`, `FLOAT`, `VECTOR`, optional `VECTOR_XY`, `STRING`, `ARRAY`, and `DATA_TABLE` type-ID keys.
-- `SendPropFlags`: exact `UNSIGNED`, `COORD`, `NO_SCALE`, `ROUND_DOWN`, `ROUND_UP`, `NORMAL`, `EXCLUDE`, `XYZE`, `INSIDE_ARRAY`, `PROXY_ALWAYS_YES`, `IS_VECTOR_ELEMENT`, `COLLAPSIBLE`, `COORD_MP`, `COORD_MP_LOW_PRECISION`, `COORD_MP_INTEGRAL`, and `CHANGES_OFTEN` flag keys.
-- Sixteen standalone `SPROP_*` constants matching the HL2SDK names exactly.
+- `SendPropType` contains `INT`, `FLOAT`, `VECTOR`, optional `VECTOR_XY`,
+  `STRING`, `ARRAY`, and `DATA_TABLE` type IDs.
+- `SendPropFlags` contains `UNSIGNED`, `COORD`, `NO_SCALE`, `ROUND_DOWN`,
+  `ROUND_UP`, `NORMAL`, `EXCLUDE`, `XYZE`, `INSIDE_ARRAY`, `PROXY_ALWAYS_YES`,
+  `IS_VECTOR_ELEMENT`, `COLLAPSIBLE`, `COORD_MP`, `COORD_MP_LOW_PRECISION`,
+  `COORD_MP_INTEGRAL`, and `CHANGES_OFTEN`.
+- Sixteen standalone `SPROP_*` constants use their HL2SDK names.
 
 ## Reflection records
 
-Reflection calls return point-in-time metadata records containing native addresses as `bigint`. The engine owns the pointed-to objects. Do not deallocate them, and reacquire metadata after a level or server-DLL transition.
+Reflection calls return metadata snapshots with borrowed native addresses
+as `bigint`. The engine owns the native objects. Reacquire metadata after
+a level or server DLL transition.
 
-`Kind` and `Address` are own properties, as are all metadata fields produced for `ServerClass`, `SendTable`, and `SendProp` records and the exported constant dictionaries. Property arrays receive own indexed entries; inherited JavaScript setters are not invoked while defining these fields or entries. Class-name and table-name lookup terminate on repeated server-class links without imposing a class-count limit. Recursive table traversal retains its existing depth limit.
+The native bindings define `Kind`, `Address`, and other metadata fields as
+own properties. Constant dictionaries and reflection array entries also use
+own properties, so construction bypasses inherited setters. Class-name and
+table-name lookup stop at repeated server-class links. Recursive send-table
+traversal applies a depth limit.
 
-`GetServerClasses()` validates each native class record, rejects invalid or cyclic links, and defines own array entries. Server-class, send-table record and entity selectors preserve getter-thrown JavaScript errors, including when a native C++ exception also unwinds the selector. This includes name, kind and address getters. A failed getter stops later fallback reads and class/table lookup; a getter failure during entity selection leaves the optional base-entity output unchanged. Reflection callbacks translate native C++ failures into JavaScript errors; numeric property lookup validates send-table and property storage before reading SDK metadata. These checks do not establish lifetime or protect against invalid-memory faults.
+`GetServerClasses()` checks each class record and rejects invalid or cyclic
+links. Numeric property lookup checks send-table and property storage before
+reading SDK metadata. Callers must still use live engine objects.
 
-Class/table orchestration and field-address resolution also preserve the original getter error through native C++ unwinding. Failed resolution leaves its class/table outputs or field-address/property-information outputs unchanged. Typed setters do not write the field after a selector failure; numeric offsets and named-property lookup keep their normal result and ownership rules.
+An exception from a selector getter stops fallback reads and lookups. The
+binding preserves the original JavaScript exception through native unwinding.
+If native code fails without a pending JavaScript exception, the binding
+reports a JavaScript error. Resolution writes its native output parameters
+only on success, and typed setters leave the property untouched if selection
+fails.
 
 ### `ServerClass`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `Kind` | `"serverclass"` | Record discriminator. |
-| `Address` | `bigint` | Native `ServerClass*`. |
-| `Name` | `string` | Network class name reported by the active server DLL. |
-| `ClassIndex` | `number` | Network class ID. |
+| `Address` | `bigint` | Borrowed native address of the server class. |
+| `Name` | `string` | Network class name reported by the active server DLL, or `""` if the SDK supplies no name. |
+| `ClassIndex` | `number` | Network class ID as reported by the SDK. |
 | `InstanceBaselineIndex` | `number` | Instance-baseline string-table index reported by the SDK. |
 | `Table` | `SendTable` | Root send table, including direct properties. |
-| `NextAddress` | `bigint` | Native address to the linked-list successor, or `0n`. |
+| `NextAddress` | `bigint` | Borrowed address of the next native server class, or `0n` at the end of the list. |
 
 ### `SendTable`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `Kind` | `"sendtable"` | Record discriminator. |
-| `Address` | `bigint` | Native `SendTable*`. |
-| `Name` | `string` | Table name such as `DT_BasePlayer`. |
-| `ServerClassName` | `string` | Owning class name, or `""` when no owning class is available. |
+| `Address` | `bigint` | Borrowed native address of the send table. |
+| `Name` | `string` | Table name such as `DT_BasePlayer`, or `""` when the SDK supplies no name. |
+| `ServerClassName` | `string` | Owning class name, or `""` when the name is unavailable. |
 | `PropertyCount` | `number` | Number of direct properties. |
 | `Initialized` | `boolean` | Current SDK initialization flag at record creation. |
 | `WriteFlag` | `boolean` | Current SDK write flag at record creation. |
-| `PropertiesEncodedAgainstTickCount` | `boolean` | Present only on SDKs that expose this query. |
-| `Properties` | `SendProp[]` | Direct properties. Nested table records stored on a `SendProp` deliberately have an empty array; call `GetServerClassProperties()` or `GetSendTable()` to expand them. |
+| `PropertiesEncodedAgainstTickCount` | `boolean` | SDK tick-count encoding flag. Present on builds that expose this query. |
+| `Properties` | `SendProp[]` | Direct properties. The nested table record on a `SendProp` has an empty array. |
+
+Pass the nested table record to `GetSendTable()` for a new table record with
+its direct properties, or to `GetServerClassProperties()` for a flattened
+list of its descendant properties.
 
 ### `SendProp`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `Kind` | `"sendprop"` | Record discriminator. |
-| `Address` | `bigint` | Native `SendProp*`. |
-| `ServerClassName` | `string` | Owning class name, or `""` when no owning class is available. |
-| `TableName` | `string` | Table that directly owns this property. |
-| `Index` | `number` | Direct index in `TableName`. |
-| `Name` | `string` | Direct property name. |
+| `Address` | `bigint` | Borrowed native address of the send property. |
+| `ServerClassName` | `string` | Owning class name, or `""` when the name is unavailable. |
+| `TableName` | `string` | Name of the table that directly owns this property, or `""` when the name is unavailable. |
+| `Index` | `number` | Zero-based property index in the owning table. |
+| `Name` | `string` | Direct property name, or `""` when the SDK supplies no name. |
 | `Path` | `string` | Recursive path from the requested root table. |
 | `Offset` | `number` | Cumulative byte offset from the requested root table; for an entity or server-class root, this is relative to the entity base. |
 | `TypeID` | `number` | Selected-SDK `SendPropType` value. |
-| `Type` | `string` | `int`, `float`, `vector`, `string`, `array`, `datatable`, or `unknown`; `vectorxy` is available only on SDKs that expose `DPT_VectorXY`. |
+| `Type` | `string` | `"int"`, `"float"`, `"vector"`, `"string"`, `"array"`, `"datatable"`, or `"unknown"`. `"vectorxy"` is available on SDKs that expose `DPT_VectorXY`. |
 | `Flags` | `number` | Bit mask of `SendPropFlags`. |
 | `BitCount` | `number` | Network bit count. |
 | `LowValue` | `number` | Lower network quantization bound. |
@@ -149,44 +205,55 @@ Class/table orchestration and field-address resolution also preserve the origina
 | `Signed` | `boolean` | Whether integer encoding is signed. |
 | `ExcludedProperty` | `boolean` | Whether this is an exclusion record. |
 | `InsideArray` | `boolean` | Whether this property describes an array element. |
-| `ArrayPropertyAddress` | `bigint` | Native array-element `SendProp*`, or `0n`. |
-| `ProxyFunctionAddress` | `bigint` | Non-`DataTable` send-property proxy address; `0n` for excluded properties or an absent proxy. |
-| `DataTableProxyFunctionAddress` | `bigint` | Data-table proxy function address; `0n` for other types, excluded properties, or an absent proxy. |
-| `ArrayLengthProxyFunctionAddress` | `bigint` | Array-length proxy function address; `0n` for non-array or excluded properties, or an absent proxy. |
-| `DataTable` | `SendTable \| null` | Nested table metadata for `DataTable` properties (its native address can be `0n`); otherwise `null`. |
+| `ArrayPropertyAddress` | `bigint` | Borrowed address of the array-element send property, or `0n`. |
+| `ProxyFunctionAddress` | `bigint` | Value proxy address. `0n` for data-table properties, excluded properties, or an absent value proxy. |
+| `DataTableProxyFunctionAddress` | `bigint` | Data-table proxy address. `0n` for other types, excluded properties, or an absent proxy. |
+| `ArrayLengthProxyFunctionAddress` | `bigint` | Array-length proxy address. `0n` for other types, excluded properties, or an absent proxy. |
+| `DataTable` | `SendTable \| null` | Nested table metadata for `"datatable"` properties, with native address `0n` when the table is absent. Other types use `null`. |
 
-These plain JavaScript metadata objects expose only the exact fields listed above. They neither own engine memory nor write through to SDK records. Property getters and setters access live entity storage, while vector results are live views; reacquire reflection metadata after its engine lifetime may have ended.
+Edits to these metadata snapshots stay in JavaScript. Property getters and
+setters access live entity storage, and vector property getters return
+borrowed live views. Reacquire metadata when the underlying engine state
+changes.
 
 ## SendProp proxy hooks
 
-`AddSendPropertyHook(nEntityIndex, strPropertyName, Callback)` resolves the entity's
-`SendProp::GetProxyFn()` and registers a post-hook using [`memory/hooks`](memory-hooks.md).
-The callback receives `{ EntityIndex, ElementIndex, PropertyName, Value }`. It can return
-a replacement number or vector array; `undefined` or `null` keeps the original.
-Supported types are `int`, `float`, `vectorxy` and `vector`. Use the full reflected
-property path if the short name is ambiguous.
-If the property has no value proxy, registration returns `null`. It does not
-install a default proxy or use the distinct SendTable proxy ABI.
+`AddSendPropertyHook(nEntityIndex, strPropertyName, Callback)` takes a positive
+entity index, a nonempty property name, and a function. Use the full reflected
+path if the short name is ambiguous. It resolves `SendProp::GetProxyFn()` and
+registers a post-hook for that property and entity index. An absent value proxy
+or failed hook registration returns `null`. The SDK uses a separate proxy ABI
+for send tables. [Native hook API](memory-hooks.md)
 
-The hook changes only the proxy's outgoing value, not the entity field. It applies to
-all normal recipients and does not change visibility, force an entity update, or
-invalidate cached snapshots. If the engine calls the proxy on a worker thread, the
-SendProp hook leaves the original value untouched; its private dispatch runs JavaScript
-only on the game thread and does not change ordinary `memory/hooks` dispatch.
-Run this feature on a server profile that packs entities on that thread when
-you need every proxy call to be intercepted.
+`Callback` receives `{ EntityIndex, ElementIndex, PropertyName, Value }`.
+Return `undefined` or `null` to keep the value. For `"int"`, return an integer
+within the property's signed or unsigned encoding range. For `"float"`, return
+a finite value representable as a native float. For `"vectorxy"` or `"vector"`,
+return an array of two or three such components respectively. The hook rejects
+unsupported property types and validates a replacement before writing it.
 
-The returned handle has `Remove()` to detach its callback. The underlying hook is
-shared by properties that use the same proxy and remains owned by the plugin until
-unload. Do not remove the underlying hook with `memory/hooks` or acquire it separately
-for the same address. The entity index is a slot, not a lifetime token; remove the
-callback when the entity leaves if it must not apply to a new occupant.
+The replacement applies to the outgoing value for normal recipients. Entity
+storage, visibility, and snapshot scheduling remain under engine control. The
+JavaScript hook runs on the game thread. Worker-thread calls use the original
+proxy value, so complete interception requires a server configuration that
+packs entities on the game thread.
+
+Call `Remove()` on the returned handle to detach its callback. It returns
+`true` on success or if previously removed, and `false` on failed removal.
+Properties sharing a proxy share the underlying native hook until plugin
+unload. Use the returned handle for cleanup so other subscriptions remain
+active. Entity indices can be reused. Remove the subscription when the entity
+leaves to keep it from affecting a later occupant of the slot.
+
+Run this example while entity index `4` has a value proxy for `m_iHealth`.
+It caps the transmitted health at `42` until the plugin unloads.
 
 ```js
 const { AddSendPropertyHook } = require("entities/props");
 
 function ReplaceOutgoingHealth(ProxyResult) {
-	return (ProxyResult.Value > 42) ? 42 : undefined;
+	const nMaximumOutgoingHealth = 42;
+	return (ProxyResult.Value > nMaximumOutgoingHealth) ? nMaximumOutgoingHealth : undefined;
 }
 
 const g_HealthHook = AddSendPropertyHook(4, "m_iHealth", ReplaceOutgoingHealth);
@@ -205,34 +272,49 @@ module.exports = { Unload };
 
 ## Resolving metadata
 
-The general `GetSendTable()`, `GetServerClassProperties()`, `GetServerClassProperty()`, and `FindServerClassPropertyOffset()` resolvers accept the forms below. Entity-specific `GetEntity*` operations still require an entity selector:
+`GetSendTable()`, `GetServerClassProperties()`, `GetServerClassProperty()`,
+and `FindServerClassPropertyOffset()` accept these references.
 
-- class name obtained from `ServerClass.Name`;
-- table name obtained from `ServerClass.Table.Name` or `SendTable.Name`;
-- `ServerClass` or `SendTable` record;
-- signed `Int32` entity index, live Entity object, or non-negative `BigInt` edict/`CBaseEntity*` address where the operation accepts an entity;
-- native `ServerClass*` or `SendTable*` address as `BigInt` for low-level extension integration. Bare class addresses are matched against the active server DLL's registered classes; other bare metadata addresses are treated as send tables. An unregistered class needs an explicit `{ Kind: "serverclass", Address: unAddress }` record; an address-only table record uses `Kind: "sendtable"`. Alignment, complete property-array arithmetic, and address-range overflow are checked, but ownership, actual allocation extent, and liveness are not: a stale or invalid address can still crash the process. Getter-thrown errors stop resolution instead of falling through to another representation.
+- A case-sensitive class name from `ServerClass.Name` or table name from
+  `ServerClass.Table.Name` or `SendTable.Name`.
+- A `ServerClass` or `SendTable` record.
+- An entity selector. Use a signed 32-bit entity index as `number`, a live
+  Entity wrapper, or a non-negative `bigint` address of a live edict or
+  base entity. Entity-specific `GetEntity*` operations use this form.
+- A native metadata address as `bigint` for extension integration. The
+  resolver matches bare class addresses against registered server classes.
+  Other bare metadata addresses are interpreted as send tables. Tag a
+  class address explicitly with `{ Kind: "serverclass", Address: unAddress }`
+  or a table address with `{ Kind: "sendtable", Address: unAddress }`.
 
-Names are case-sensitive. A function with a dedicated required name argument requires a non-empty string and throws when that validation fails. A class/table resolver value that does not resolve, including an empty string or unsupported representation, returns `null`, `[]`, or `-1` according to the function table above; missing required arguments throw.
+For native addresses, the resolver checks alignment and property-array address
+arithmetic. The caller must ensure that the engine object and the entire array
+are still live and allocated at those addresses. A stale address can crash the
+process. A selector getter that throws stops resolution immediately.
+
+A class or table reference that fails to resolve, including an empty string
+or unsupported representation, returns `null`, `[]`, or `-1` according to the
+operation. Dedicated name arguments must be nonempty strings when evaluated.
+Missing required arguments throw.
 
 ```js
 const {
-	FindServerClassByName,
-	FindServerClassPropertyOffset,
-	GetSendTable,
 	GetServerClassProperties,
-	GetServerClassProperty,
 	GetServerClasses,
+	FindServerClassByName,
+	GetSendTable,
+	GetServerClassProperty,
+	FindServerClassPropertyOffset,
 } = require("entities/props");
 const { LogInfo } = require("loggers");
 
-const g_HasServerClassProperties = function HasServerClassProperties(ServerClass) {
+function HasServerClassProperties(ServerClass) {
 	return GetServerClassProperties(ServerClass.Table).length > 0;
-};
+}
 
-const g_ReportResolvedServerClassMetadata = function ReportResolvedServerClassMetadata() {
+function ReportResolvedServerClassMetadata() {
 	const vecServerClasses = GetServerClasses();
-	const SelectedServerClass = vecServerClasses.find(g_HasServerClassProperties);
+	const SelectedServerClass = vecServerClasses.find(HasServerClassProperties);
 	if (SelectedServerClass === undefined) {
 		throw new Error("The server exposes no class with reflected send properties.");
 	}
@@ -244,24 +326,40 @@ const g_ReportResolvedServerClassMetadata = function ReportResolvedServerClassMe
 	}
 
 	const vecServerClassProperties = GetServerClassProperties(SendTable);
+	if (vecServerClassProperties.length === 0) {
+		throw new Error("The resolved send table exposes no properties.");
+	}
+
 	const ServerClassProperty = vecServerClassProperties[0];
 	const ResolvedServerClassProperty = GetServerClassProperty(SendTable, ServerClassProperty.Path);
 	const nVerifiedPropertyOffset = FindServerClassPropertyOffset(SendTable, ServerClassProperty.Path);
-	if ((ResolvedServerClassProperty === null) || (ResolvedServerClassProperty.Offset !== ServerClassProperty.Offset) || (nVerifiedPropertyOffset !== ServerClassProperty.Offset)) {
+	if ((ResolvedServerClassProperty === null) ||
+		(ResolvedServerClassProperty.Offset !== ServerClassProperty.Offset) ||
+		(nVerifiedPropertyOffset !== ServerClassProperty.Offset)) {
 		throw new Error("Recursive SendProp resolution returned inconsistent metadata.");
 	}
 
-	LogInfo("ReportResolvedServerClassMetadata Result=%j", { VerifiedPropertyOffset: nVerifiedPropertyOffset, ClassName: ResolvedServerClass.Name, PropertyPath: ServerClassProperty.Path, TableName: SendTable.Name, ServerClassCount: vecServerClasses.length });
-};
+	LogInfo("ReportResolvedServerClassMetadata Result=%j", {
+		VerifiedPropertyOffset: nVerifiedPropertyOffset,
+		ClassName: ResolvedServerClass.Name,
+		PropertyPath: ServerClassProperty.Path,
+		TableName: SendTable.Name,
+		ServerClassCount: vecServerClasses.length,
+	});
+}
 
-g_ReportResolvedServerClassMetadata();
+ReportResolvedServerClassMetadata();
 ```
 
-`GetServerClassProperty(Reference, nPropertyIndex)` reads a direct property. `GetServerClassProperty(Reference, strPropertyNameOrPath)` and `FindServerClassPropertyOffset()` recurse through data tables and the conventional `baseclass` chain. `GetServerClassProperties()` returns each nested property with its accumulated `Path` and `Offset`.
+`GetServerClassProperty(Reference, nPropertyIndex)` looks up a direct property.
+`GetServerClassProperty(Reference, strPropertyNameOrPath)` and
+`FindServerClassPropertyOffset()` recurse through data tables, including the
+conventional `baseclass` chain. `GetServerClassProperties()` includes each
+nested property with its accumulated `Path` and `Offset`.
 
 ## Property identifiers
 
-Every value accessor accepts one of these property forms:
+Property value accessors accept these forms for `PropertyReference`.
 
 | Form | Example | Use |
 | --- | --- | --- |
@@ -269,27 +367,41 @@ Every value accessor accepts one of these property forms:
 | Byte offset | `HealthProperty.Offset` | Use only after validating metadata for this exact class/SDK. |
 | Reflection record | `HealthProperty` | Uses the record's `Offset`. |
 | Minimal offset object | `{ Offset: GameData.HealthOffset }` | Extension/gamedata integration with a reviewed layout. |
+| Name/path object | `{ Path: "baseclass.m_vecOrigin" }` or `{ Name: "m_iHealth" }` | Resolves against the live send table when the object supplies no usable `Offset`. |
 
-The name/path form is safest because it resolves against the live entity's server class. Numeric offsets, reflection records, and minimal offset objects use an integer offset directly; they bypass type and class validation and do not check that the offset is nonnegative or that the selected storage range belongs to the entity. Signed offset arithmetic rejects native-address overflow, underflow, and a resulting zero address before committing a field address. Getter-thrown errors stop entity/property resolution and preserve the original error instead of falling through to another selector or replacing it with a lookup error.
+Use the name or path to resolve against the live entity's server class. A
+numeric offset or usable `Offset` field selects storage by signed byte offset.
+The caller must validate the field type, class layout, and complete storage
+range. Address calculation rejects native overflow, underflow, and a zero
+address. If an `Offset`, `Path`, or `Name` getter throws, resolution stops
+and propagates that exception.
 
-Integer, native-address, floating-point, character, and Boolean accessors check address-range overflow for the complete scalar width and copy bytes without requiring aligned typed access. Boolean reads reject bytes that are neither the selected native ABI's `false` nor `true` representation. Native C++ exceptions during these operations become JavaScript errors; this is not protection against invalid-memory faults. Range checks do not establish allocation extent, ownership, or liveness.
+Integer, native-address, floating-point, character, and boolean accessors
+check address arithmetic for the entire scalar width and copy bytes with
+support for unaligned fields. Boolean reads require the native ABI's one-byte
+representation of `false` or `true`. Native C++ exceptions become JavaScript
+errors. Callers must still ensure that the addressed storage is allocated,
+belongs to the entity, and stays live throughout the operation.
+
+Run the example with a live player at index `1` whose `m_iHealth` field
+uses the native storage read by `GetEntityPropertyInteger()`.
 
 ```js
 const { Entity } = require("entities/entity");
 const {
-	GetEntityPropertyInteger,
-	GetEntitySendProperty,
-	GetEntitySendTable,
 	GetEntityServerClass,
+	GetEntitySendTable,
+	GetEntitySendProperty,
+	GetEntityPropertyInteger,
 } = require("entities/props");
 const { LogInfo } = require("loggers");
 
-const g_ReportEntityPropertyIdentifiers = function ReportEntityPropertyIdentifiers() {
+function ReportEntityPropertyIdentifiers() {
 	const strHealthPropertyName = "m_iHealth";
-	const nPlayerEntityIndex = 1;
-	const PlayerEntity = Entity(nPlayerEntityIndex);
+	const unPlayerEntityIndex = 1;
+	const PlayerEntity = Entity(unPlayerEntityIndex);
 	if (PlayerEntity === null) {
-		throw new Error(`Entity index ${nPlayerEntityIndex} is not live.`);
+		throw new Error(`Entity index ${unPlayerEntityIndex} is not live.`);
 	}
 
 	const EntityServerClass = GetEntityServerClass(PlayerEntity);
@@ -306,54 +418,83 @@ const g_ReportEntityPropertyIdentifiers = function ReportEntityPropertyIdentifie
 		throw new Error("SendProp identifiers resolved different storage.");
 	}
 
-	LogInfo("ReportEntityPropertyIdentifiers Result=%j", { HealthByRecord: nHealthByRecord, PropertyPath: HealthProperty.Path, ServerClassName: EntityServerClass.Name, TableName: EntitySendTable.Name });
-};
+	LogInfo("ReportEntityPropertyIdentifiers Result=%j", {
+		HealthByRecord: nHealthByRecord,
+		PropertyPath: HealthProperty.Path,
+		ServerClassName: EntityServerClass.Name,
+		TableName: EntitySendTable.Name,
+	});
+}
 
-g_ReportEntityPropertyIdentifiers();
+ReportEntityPropertyIdentifiers();
 ```
 
 ## Generic access
 
-`GetEntityProperty(Entity, PropertyReference, strPropertyType = undefined)` and `SetEntityProperty(Entity, PropertyReference, Value, strPropertyType = undefined)` infer storage from `SendProp` metadata only when the property is resolved by name or path. Omitting `strPropertyType` or passing `undefined` or `null` requests inference:
+`GetEntityProperty(Entity, PropertyReference, strPropertyType = undefined)`
+and `SetEntityProperty(Entity, PropertyReference, Value, strPropertyType = undefined)`
+infer storage when `strPropertyType` is omitted, `undefined`, or `null`.
+Name and path lookups provide metadata for inference. Raw offsets and
+selectors with a usable `Offset` use a signed 32-bit integer by default.
 
-- integer storage using a recognized standard engine send proxy: its actual signed or unsigned 8/16/32/64-bit native field; 8/16/32-bit fields return `number`, while 64-bit fields return exact `bigint` and require `bigint` on writes;
-- `DPT_Float`: 32-bit float;
-- `DPT_Vector` / `DPT_VectorXY`: live vector view;
-- `DPT_String`: inline NUL-terminated string storage, read as a JavaScript string;
-- `DPT_DataTable`: `GetEntityProperty()` returns the nested-storage address as `bigint`, while `SetEntityProperty()` throws because a data table has no unambiguous scalar write;
-- other resolved metadata without a recognized standard integer proxy, including a custom/unknown integer proxy or an unavailable standard-proxy table: inference throws; supply an explicit canonical type for known native storage instead of treating every field as a 32-bit integer;
-- numeric offset or object containing `Offset`: signed 32-bit integer because no metadata is retained.
+| Resolved metadata | Inferred access |
+| --- | --- |
+| Standard engine integer send proxy | Native signed or unsigned 8-, 16-, 32-, or 64-bit field. The first three widths use `number`. A 64-bit read or write uses `bigint`. |
+| `DPT_Float` | Native 32-bit float. |
+| `DPT_Vector` or `DPT_VectorXY` | Reads return a live vector view. Writes assign vector components. |
+| `DPT_String` | Inline NUL-terminated storage. Reads return a JavaScript string and writes follow the `stringarray` contract. |
+| `DPT_DataTable` | Reads return the address of the nested storage as `bigint`. Writes throw because a data table has no scalar storage type. |
+| Other metadata | Inference throws. Provide the canonical type for the known storage layout. |
 
-Native integer width and signedness come from the engine's `GetStandardSendProxies()` table, not a local SDK copy, network bit count or `SPROP_UNSIGNED`. An SDK without standard 64-bit proxies cannot infer those fields; explicit `longlong`/`ulonglong` access remains available. Integer inference uses the already resolved field address once, so choosing its codec does not evaluate entity/property selectors again.
+Integer inference uses the engine's `GetStandardSendProxies()` table for
+native width and signedness. The network bit count and `SPROP_UNSIGNED`
+describe the wire encoding. Custom proxies and missing standard proxies
+cannot supply the native storage type. Use explicit `"longlong"` or
+`"ulonglong"` for known 64-bit fields on SDKs without standard 64-bit proxies.
+Inferred integer access uses the resolved address without rereading selectors.
 
-Inferred metadata integers validate their complete width and copy bytes without requiring aligned typed access. The metadata-free integer getter retains its native `int` alignment requirement; inferred float reads require float alignment. Writes validate their complete width and copy bytes. Explicit typed access retains its own contract. Native C++ exceptions during type selection or access become JavaScript errors; field-range checks do not establish allocation extent or liveness.
+Inferred integers with metadata support unaligned fields and check the full
+storage width. The default integer read for a raw offset requires native
+`int` alignment, and inferred float reads require `float` alignment. Scalar
+writes check the complete width before copying bytes. Native C++ exceptions
+become JavaScript errors. The caller must ensure the field belongs to an
+allocated, live entity.
 
-Pass one canonical type name when metadata does not describe the actual storage:
+The explicit type names are case-sensitive. Use `"bool"`, `"char"`, `"uchar"`,
+`"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"longlong"`,
+`"ulonglong"`, `"float"`, `"double"`, `"stringaddress"`, `"stringarray"`,
+`"address"`, `"vector"`, `"vectorxy"`, or `"entity"`. Explicit `"address"`
+reads return the address value stored in the field as `bigint`. Inferred
+data-table reads return the field storage address itself.
 
-`bool`, `char`, `uchar`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `longlong`, `ulonglong`, `float`, `double`, `stringaddress`, `stringarray`, `address`, `vector`, `vectorxy`, or `entity`.
+Explicit `"vectorxy"` exposes `Address` as `bigint` and components `X` and `Y`.
+Writes set only the first two float components, including with a raw offset.
+The vector parser reads array indices `0` through `2` or object fields `X`,
+`Y`, and `Z`, with `Pitch`, `Yaw`, and `Roll` as the respective fallbacks.
+At least one component is required, and omitted components become zero.
 
-Only the listed canonical type names are accepted.
-
-Reads using explicit `"address"` type and inferred `DPT_DataTable` reads return addresses as `bigint`.
-
-An explicit `"vectorxy"` type exposes only `Address` (a `bigint`), `X`, and `Y`, and writes only the first two float components, including when `PropertyReference` is a raw numeric offset. Vector setters use the shared vector parser: an array supplies indices `0` through `2`, while an object supplies `X`, `Y`, and `Z` (with `Pitch`, `Yaw`, and `Roll` as the respective fallback keys). At least one component is required; omitted components become zero.
+Run the example with a live player at index `1` and a verified native
+`"int"` layout for `m_iHealth`. It reads, writes, verifies, and restores
+the field synchronously while that player remains live.
 
 ```js
 const { Entity } = require("entities/entity");
 const {
-	GetEntityProperty,
 	GetEntitySendProperty,
+	GetEntityProperty,
 	SetEntityProperty,
 } = require("entities/props");
 
-const g_VerifyGenericEntityPropertyAccess = function VerifyGenericEntityPropertyAccess() {
+function VerifyGenericEntityPropertyAccess() {
+	const unPlayerEntityIndex = 1;
 	const strHealthPropertyName = "m_iHealth";
+	const strHealthPropertyType = "int";
 	const nPrimaryTemporaryHealth = 1;
 	const nSecondaryTemporaryHealth = 2;
-	const nPlayerEntityIndex = 1;
-	const PlayerEntity = Entity(nPlayerEntityIndex);
+
+	const PlayerEntity = Entity(unPlayerEntityIndex);
 	if (PlayerEntity === null) {
-		throw new Error(`Entity index ${nPlayerEntityIndex} is not live.`);
+		throw new Error(`Entity index ${unPlayerEntityIndex} is not live.`);
 	}
 
 	const HealthProperty = GetEntitySendProperty(PlayerEntity, strHealthPropertyName);
@@ -361,96 +502,103 @@ const g_VerifyGenericEntityPropertyAccess = function VerifyGenericEntityProperty
 		throw new Error("The live entity has no m_iHealth SendProp.");
 	}
 
-	const nPreviousHealth = GetEntityProperty(PlayerEntity, HealthProperty, "int");
+	const nPreviousHealth = GetEntityProperty(PlayerEntity, HealthProperty, strHealthPropertyType);
 	const nTemporaryHealth = (nPreviousHealth === nPrimaryTemporaryHealth) ? nSecondaryTemporaryHealth : nPrimaryTemporaryHealth;
 
 	try {
-		if (!SetEntityProperty(PlayerEntity, HealthProperty, nTemporaryHealth, "int")) {
+		if (!SetEntityProperty(PlayerEntity, HealthProperty, nTemporaryHealth, strHealthPropertyType)) {
 			throw new Error("The temporary health write failed.");
 		}
 
-		if (GetEntityProperty(PlayerEntity, HealthProperty, "int") !== nTemporaryHealth) {
+		if (GetEntityProperty(PlayerEntity, HealthProperty, strHealthPropertyType) !== nTemporaryHealth) {
 			throw new Error("The temporary health value was not written to live entity memory.");
 		}
 	} finally {
-		if (!SetEntityProperty(PlayerEntity, HealthProperty, nPreviousHealth, "int")) {
+		if (!SetEntityProperty(PlayerEntity, HealthProperty, nPreviousHealth, strHealthPropertyType)) {
 			throw new Error("The original health value could not be restored.");
 		}
 	}
-};
+}
 
-g_VerifyGenericEntityPropertyAccess();
+VerifyGenericEntityPropertyAccess();
 ```
 
 ## Typed access
 
-Typed functions do not compare the chosen C++ width with `SendProp.TypeID`. They intentionally expose raw entity storage. Resolve a property, confirm the SDK layout, then call the matching pair.
+Typed functions use the storage width selected by the function. Resolve the
+property, confirm the actual SDK layout, and call the matching pair.
 
 | Explicit type | Read / write | Getter result and setter input |
 | --- | --- | --- |
 | `bool` | `GetEntityPropertyBoolean` / `SetEntityPropertyBoolean` | strict `boolean` |
-| `char` | `GetEntityPropertyCharacter` / `SetEntityPropertyCharacter` | one-character string result, or `""` for a stored zero byte; setter accepts an exact-range integer `number` or uses the first byte of a string (`""` writes zero) |
-| `uchar` | `GetEntityPropertyUnsignedCharacter` / `SetEntityPropertyUnsignedCharacter` | integer `number` result; setter accepts an exact-range non-negative `number` or `bigint` |
-| `short` | `GetEntityPropertyShort` / `SetEntityPropertyShort` | integer `number` result; setter accepts an exact-range signed `number` or `bigint` |
-| `ushort` | `GetEntityPropertyUnsignedShort` / `SetEntityPropertyUnsignedShort` | integer `number` result; setter accepts an exact-range non-negative `number` or `bigint` |
-| `int` | `GetEntityPropertyInteger` / `SetEntityPropertyInteger` | integer `number` result; setter accepts an exact-range signed `number` or `bigint` |
-| `uint` | `GetEntityPropertyUnsignedInteger` / `SetEntityPropertyUnsignedInteger` | non-negative integer `number` result; setter accepts an exact-range non-negative `number` or `bigint` |
-| `long` | `GetEntityPropertyLong` / `SetEntityPropertyLong` | `number` result for 32-bit `long`, `bigint` for 64-bit `long`; setter accepts an exact-range `number` or `bigint` when 32-bit and requires an exact-range `bigint` when 64-bit |
-| `ulong` | `GetEntityPropertyUnsignedLong` / `SetEntityPropertyUnsignedLong` | unsigned counterpart of `long`, including its width-dependent result; setter accepts an exact-range non-negative `number` or `bigint` when 32-bit and requires an exact-range non-negative `bigint` when 64-bit |
-| `longlong` | `GetEntityPropertyLongLong` / `SetEntityPropertyLongLong` | `bigint` result; setter requires an exact-range `bigint` |
-| `ulonglong` | `GetEntityPropertyUnsignedLongLong` / `SetEntityPropertyUnsignedLongLong` | non-negative `bigint` result; setter requires an exact-range non-negative `bigint` |
-| `float` | `GetEntityPropertyFloat` / `SetEntityPropertyFloat` | `number` result; setter applies JavaScript numeric conversion, requires a finite in-range result, and stores it as a 32-bit float |
-| `double` | `GetEntityPropertyDouble` / `SetEntityPropertyDouble` | `number` result; setter applies JavaScript numeric conversion and requires a finite result stored as a 64-bit float |
-| `stringaddress` | `GetEntityPropertyStringAddress` / `SetEntityPropertyStringAddress` | getter returns the C string at the field's stored address, or `""` when that address is null; setter accepts a string and retains each copied value until module shutdown so the stored native address remains valid |
-| `stringarray` | `GetEntityPropertyStringArray` / `SetEntityPropertyStringArray` | JavaScript string read from a NUL-terminated buffer; setter requires a string and copies at most `ArrayLength - 1` bytes when resolved metadata has a positive `ArrayLength`, or 255 bytes otherwise; copying stops at the first NUL and the remaining buffer is zero-padded, including the final terminator |
-| `address` | `GetEntityPropertyAddress` / `SetEntityPropertyAddress` | `bigint` address result; setter requires a non-negative `bigint` within the native address range |
-| `vector` | `GetEntityPropertyVector` / `SetEntityPropertyVector` | live `{ Address: bigint, X, Y }` result with `Z` unless resolved metadata identifies `DPT_VectorXY`; setter accepts the shared array or `X`/`Y`/`Z` object input described above |
-| `entity` | `GetEntityPropertyEntity` / `SetEntityPropertyEntity` | live `Entity` or `null`; setter accepts a live entity, an entity-reference object with `Index` that resolves to a live edict, or a non-invalid packed 32-bit handle (directly or through `Handle`, `Value`, or `IntHandle`), which need not resolve to a live entity at write time; a numeric `uint32` is a handle, not an entity index |
+| `char` | `GetEntityPropertyCharacter` / `SetEntityPropertyCharacter` | Reads a string decoded from the stored byte, or `""` for a zero byte. Writes accept an integer `number` in the native `char` range or the first UTF-8 byte of a string. `""` writes zero. |
+| `uchar` | `GetEntityPropertyUnsignedCharacter` / `SetEntityPropertyUnsignedCharacter` | Reads a non-negative integer `number`. Writes accept an in-range non-negative `number` or `bigint`. |
+| `short` | `GetEntityPropertyShort` / `SetEntityPropertyShort` | Reads an integer `number`. Writes accept an in-range integer `number` or `bigint`. |
+| `ushort` | `GetEntityPropertyUnsignedShort` / `SetEntityPropertyUnsignedShort` | Reads a non-negative integer `number`. Writes accept an in-range non-negative `number` or `bigint`. |
+| `int` | `GetEntityPropertyInteger` / `SetEntityPropertyInteger` | Reads an integer `number`. Writes accept an in-range integer `number` or `bigint`. |
+| `uint` | `GetEntityPropertyUnsignedInteger` / `SetEntityPropertyUnsignedInteger` | Reads a non-negative integer `number`. Writes accept an in-range non-negative `number` or `bigint`. |
+| `long` | `GetEntityPropertyLong` / `SetEntityPropertyLong` | With a 32-bit native `long`, reads return `number` and writes accept an in-range integer `number` or `bigint`. With 64-bit `long`, reads and writes use `bigint`. |
+| `ulong` | `GetEntityPropertyUnsignedLong` / `SetEntityPropertyUnsignedLong` | Same width-dependent rules as `long`, with non-negative values in the native unsigned range. |
+| `longlong` | `GetEntityPropertyLongLong` / `SetEntityPropertyLongLong` | Reads `bigint`. Writes require an in-range `bigint`. |
+| `ulonglong` | `GetEntityPropertyUnsignedLongLong` / `SetEntityPropertyUnsignedLongLong` | Reads non-negative `bigint`. Writes require an in-range non-negative `bigint`. |
+| `float` | `GetEntityPropertyFloat` / `SetEntityPropertyFloat` | Reads `number`. Writes apply JavaScript numeric conversion and store a finite in-range result as a 32-bit float. |
+| `double` | `GetEntityPropertyDouble` / `SetEntityPropertyDouble` | Reads `number`. Writes apply JavaScript numeric conversion and store a finite result as a 64-bit float. |
+| `stringaddress` | `GetEntityPropertyStringAddress` / `SetEntityPropertyStringAddress` | Reads the C string at the stored address, or `""` for a null address. Writes require a string and retain its native copy until module shutdown. |
+| `stringarray` | `GetEntityPropertyStringArray` / `SetEntityPropertyStringArray` | Reads a NUL-terminated buffer as a JavaScript string. Writes require a string and copy up to `ArrayLength - 1` bytes for a positive reflected `ArrayLength`, or 255 bytes otherwise. Copying stops at the first NUL and zero-pads the remaining buffer, including the final terminator. |
+| `address` | `GetEntityPropertyAddress` / `SetEntityPropertyAddress` | Reads the stored address as `bigint`. Writes require a non-negative `bigint` in the native address range. |
+| `vector` | `GetEntityPropertyVector` / `SetEntityPropertyVector` | Reads a live view with `Address` (`bigint`), `X`, and `Y`, plus `Z` for three-component storage. Writes accept the array or object component inputs described above. |
+| `entity` | `GetEntityPropertyEntity` / `SetEntityPropertyEntity` | Reads a live `Entity` or `null`. Writes accept a live entity, an object with `Index` resolving to a live edict, or a valid packed `uint32` handle supplied directly or as `Handle`, `Value`, or `IntHandle`. A packed handle can be written before it resolves to an entity. |
 
-The following helper is a practical way to centralize a reviewed layout without adding another SourceJS API surface. It references every typed pair and uses the `int` pair for a real health property:
+The helper below maps storage types to their typed accessors. The example uses
+the `int` pair for a verified native health property.
 
-The helper rejects non-finite original floating-point values before a temporary write, because the public setters cannot restore them. It snapshots vector components, raw entity-handle bits, string-address fields, and character bytes rather than retaining live wrappers or round-tripping those representations through strings. Inline string arrays are restored as string values, not byte-for-byte backups of padding or invalid UTF-8. The callback must remain synchronous and must not invalidate the target or borrowed storage; restoration can itself fail and does not make this a transaction.
+The helper rejects non-finite original floating-point values before a temporary
+write because the public setters require finite values. It snapshots vector
+components, raw entity-handle bits, string addresses, and character bytes.
+Inline string arrays round-trip as text. Their padding and any invalid UTF-8
+can change on restoration. Keep the callback synchronous and the target and
+borrowed storage live throughout the operation. The restoration step can fail.
 
 ```js
 const { Entity } = require("entities/entity");
 const {
 	GetEntityPropertyBoolean,
-	GetEntityPropertyCharacter,
-	GetEntityPropertyDouble,
-	GetEntityPropertyEntity,
-	GetEntityPropertyFloat,
-	GetEntityPropertyInteger,
-	GetEntityPropertyLong,
-	GetEntityPropertyLongLong,
-	GetEntityPropertyAddress,
-	GetEntityPropertyShort,
-	GetEntityPropertyStringArray,
-	GetEntityPropertyStringAddress,
-	GetEntityPropertyUnsignedCharacter,
-	GetEntityPropertyUnsignedInteger,
-	GetEntityPropertyUnsignedLong,
-	GetEntityPropertyUnsignedLongLong,
-	GetEntityPropertyUnsignedShort,
-	GetEntityPropertyVector,
-	GetEntitySendProperty,
 	SetEntityPropertyBoolean,
+	GetEntityPropertyCharacter,
 	SetEntityPropertyCharacter,
-	SetEntityPropertyDouble,
-	SetEntityPropertyEntity,
-	SetEntityPropertyFloat,
-	SetEntityPropertyInteger,
-	SetEntityPropertyLong,
-	SetEntityPropertyLongLong,
-	SetEntityPropertyAddress,
-	SetEntityPropertyShort,
-	SetEntityPropertyStringArray,
-	SetEntityPropertyStringAddress,
+	GetEntityPropertyUnsignedCharacter,
 	SetEntityPropertyUnsignedCharacter,
-	SetEntityPropertyUnsignedInteger,
-	SetEntityPropertyUnsignedLong,
-	SetEntityPropertyUnsignedLongLong,
+	GetEntityPropertyShort,
+	SetEntityPropertyShort,
+	GetEntityPropertyUnsignedShort,
 	SetEntityPropertyUnsignedShort,
+	GetEntityPropertyInteger,
+	SetEntityPropertyInteger,
+	GetEntityPropertyUnsignedInteger,
+	SetEntityPropertyUnsignedInteger,
+	GetEntityPropertyLong,
+	SetEntityPropertyLong,
+	GetEntityPropertyUnsignedLong,
+	SetEntityPropertyUnsignedLong,
+	GetEntityPropertyLongLong,
+	SetEntityPropertyLongLong,
+	GetEntityPropertyUnsignedLongLong,
+	SetEntityPropertyUnsignedLongLong,
+	GetEntityPropertyFloat,
+	SetEntityPropertyFloat,
+	GetEntityPropertyDouble,
+	SetEntityPropertyDouble,
+	GetEntityPropertyStringAddress,
+	SetEntityPropertyStringAddress,
+	GetEntityPropertyStringArray,
+	SetEntityPropertyStringArray,
+	GetEntityPropertyAddress,
+	SetEntityPropertyAddress,
+	GetEntityPropertyVector,
 	SetEntityPropertyVector,
+	GetEntityPropertyEntity,
+	SetEntityPropertyEntity,
+	GetEntitySendProperty,
 } = require("entities/props");
 
 const g_EntityPropertyAccessors = Object.freeze({
@@ -474,7 +622,7 @@ const g_EntityPropertyAccessors = Object.freeze({
 	entity: [GetEntityPropertyEntity, SetEntityPropertyEntity],
 });
 
-const g_CopyEntityPropertyValue = function CopyEntityPropertyValue(strPropertyStorageType, EntityPropertyValue) {
+function CopyEntityPropertyValue(strPropertyStorageType, EntityPropertyValue) {
 	if (((strPropertyStorageType === "float") || (strPropertyStorageType === "double")) && !Number.isFinite(EntityPropertyValue)) {
 		throw new RangeError("Temporary property access cannot restore a non-finite floating-point value.");
 	}
@@ -489,9 +637,9 @@ const g_CopyEntityPropertyValue = function CopyEntityPropertyValue(strPropertySt
 	}
 
 	return EntityPropertyValue;
-};
+}
 
-const g_WithTemporaryEntityProperty = function WithTemporaryEntityProperty(EntityReference, EntityPropertyReference, strPropertyStorageType, TemporaryEntityPropertyValue, Callback) {
+function WithTemporaryEntityProperty(EntityReference, EntityPropertyReference, strPropertyStorageType, TemporaryEntityPropertyValue, Callback) {
 	if ((EntityReference === null) || (typeof EntityReference !== "object") || !EntityReference.Valid || (typeof Callback !== "function")) {
 		throw new TypeError("Temporary property access requires a live Entity and a synchronous callback.");
 	}
@@ -506,8 +654,7 @@ const g_WithTemporaryEntityProperty = function WithTemporaryEntityProperty(Entit
 		throw new TypeError("Unknown property storage type; use a canonical storage-type string.");
 	}
 
-	const vecEntityPropertyAccessors = g_EntityPropertyAccessors[strPropertyStorageType];
-	const [ReadEntityProperty, WriteEntityProperty] = vecEntityPropertyAccessors;
+	const [ReadEntityProperty, WriteEntityProperty] = g_EntityPropertyAccessors[strPropertyStorageType];
 	let ReadPreviousEntityProperty = ReadEntityProperty;
 	let RestoreEntityProperty = WriteEntityProperty;
 
@@ -525,7 +672,7 @@ const g_WithTemporaryEntityProperty = function WithTemporaryEntityProperty(Entit
 	}
 
 	const CurrentEntityPropertyValue = ReadPreviousEntityProperty(EntityReference, EntityPropertyReference);
-	const PreviousEntityPropertyValue = g_CopyEntityPropertyValue(strPropertyStorageType, CurrentEntityPropertyValue);
+	const PreviousEntityPropertyValue = CopyEntityPropertyValue(strPropertyStorageType, CurrentEntityPropertyValue);
 
 	try {
 		if (!WriteEntityProperty(EntityReference, EntityPropertyReference, TemporaryEntityPropertyValue)) {
@@ -534,70 +681,102 @@ const g_WithTemporaryEntityProperty = function WithTemporaryEntityProperty(Entit
 
 		return Callback(ReadEntityProperty(EntityReference, EntityPropertyReference));
 	} finally {
-		if (EntityReference.Valid && (EntityReference.HandleValue === nEntityHandleValue) && (EntityReference.NetworkSerialNumber === nEntityNetworkSerialNumber)) {
+		if (EntityReference.Valid &&
+			(EntityReference.HandleValue === nEntityHandleValue) &&
+			(EntityReference.NetworkSerialNumber === nEntityNetworkSerialNumber)) {
 			if (!RestoreEntityProperty(EntityReference, EntityPropertyReference, PreviousEntityPropertyValue)) {
 				throw new Error(`Unable to restore ${strPropertyStorageType} property value.`);
 			}
 		}
 	}
-};
+}
 
-const g_VerifyTemporaryHealthProperty = function VerifyTemporaryHealthProperty() {
+function VerifyTemporaryHealthProperty() {
+	const unPlayerEntityIndex = 1;
 	const strHealthPropertyName = "m_iHealth";
 	const nPrimaryTemporaryHealth = 1;
 	const nSecondaryTemporaryHealth = 2;
-	const nPlayerEntityIndex = 1;
-	const Player = Entity(nPlayerEntityIndex);
-	if (Player === null) {
-		throw new Error(`Entity index ${nPlayerEntityIndex} is not live.`);
+
+	const PlayerEntity = Entity(unPlayerEntityIndex);
+	if (PlayerEntity === null) {
+		throw new Error(`Entity index ${unPlayerEntityIndex} is not live.`);
 	}
 
-	const HealthProperty = GetEntitySendProperty(Player, strHealthPropertyName);
+	const HealthProperty = GetEntitySendProperty(PlayerEntity, strHealthPropertyName);
 	if (HealthProperty === null) {
 		throw new Error("The live entity has no m_iHealth SendProp.");
 	}
 
-	const nCurrentHealth = GetEntityPropertyInteger(Player, HealthProperty);
+	const nCurrentHealth = GetEntityPropertyInteger(PlayerEntity, HealthProperty);
 	const nTemporaryHealth = (nCurrentHealth === nPrimaryTemporaryHealth) ? nSecondaryTemporaryHealth : nPrimaryTemporaryHealth;
 
-	const VerifyTemporaryHealth = function VerifyTemporaryHealth(nHealth) {
+	function VerifyTemporaryHealth(nHealth) {
 		if (nHealth !== nTemporaryHealth) {
 			throw new Error("The typed health write was not visible in live memory.");
 		}
-	};
+	}
 
-	g_WithTemporaryEntityProperty(Player, HealthProperty, "int", nTemporaryHealth, VerifyTemporaryHealth);
-};
+	WithTemporaryEntityProperty(PlayerEntity, HealthProperty, "int", nTemporaryHealth, VerifyTemporaryHealth);
+}
 
-g_VerifyTemporaryHealthProperty();
+VerifyTemporaryHealthProperty();
 ```
 
-`g_EntityPropertyAccessors` is a plugin-owned dispatch table, not an alternate SourceJS API. `g_WithTemporaryEntityProperty()` requires a live `Entity` object, saves its `HandleValue` and `NetworkSerialNumber`, and invokes its callback synchronously. It restores the saved value on return or exception only while the entity is still valid and both saved identity fields match. The helper copies finite vector components and selects raw unsigned-integer, address, or unsigned-character access for restoring entity handles, string addresses, or character bytes. A `stringaddress` temporary write still retains a new string, but restoration reinstalls the original native address, including `0n`. If the callback removes or replaces the entity, restoration is skipped rather than writing into a replacement. This check is not a permanent lifetime pin or an unlimited-generation identity guarantee; do not pass an asynchronous callback or retain borrowed values beyond the call. The helper is demonstrated only with `int`; use another pair only after reviewing that type's range, ownership, lifetime, and round-trip constraints for the active SDK.
+`g_EntityPropertyAccessors` is the example plugin's dispatch table.
+`WithTemporaryEntityProperty()` saves the live entity's `HandleValue` and
+`NetworkSerialNumber` before writing. It calls `Callback` synchronously and
+attempts restoration on return or exception while the entity remains valid
+and both identity fields match. Keep the target and borrowed values live
+throughout the call. Review the active SDK's range, ownership, and lifetime
+rules before applying the helper to a field other than the demonstrated `int`.
 
-An ordinary `GetEntityPropertyEntity()` result can be `null` or a live wrapper that later resolves to a different owner. The helper therefore snapshots and restores the field through the unsigned-integer pair, preserving all original packed bits even when the ordinary getter would return `null`; this deliberately differs from the typed entity setter's non-invalid-handle requirement. The explicit handle workflow below shows direct restoration of a previously resolvable, non-invalid handle. If restoration itself fails, its error takes precedence over a callback result or exception because it is thrown from `finally`.
+The helper copies finite vector components and saves the original entity
+handle bits, string address, or character byte through the matching raw
+accessor pair. That preserves every packed handle bit even when the typed
+entity getter returns `null`. A temporary `"stringaddress"` write retains a
+new string until module shutdown, while restoration reinstates the original
+address, including `0n`.
+
+A restoration error thrown from `finally` takes precedence over the callback's
+result or exception. The separate entity-handle workflow below shows how to
+restore a previously resolved valid handle through the typed API.
 
 ## Live vectors
 
-`GetEntityPropertyVector()` returns a native-memory view. Reading or assigning `X`, `Y`, and `Z` accesses entity memory immediately. When a name or path resolves to `DPT_VectorXY`, the view exposes only `X` and `Y`. A `SendProp` record is consumed as a direct `Offset`, so the typed getter cannot infer `VectorXY` from that record and assumes three components; pass the record's `Path` instead, or use generic access with the explicit `"vectorxy"` type. The `Address` field is a `bigint` identifying the first float. The view does not install lower-camel component or address aliases.
+`GetEntityPropertyVector()` returns a borrowed view. Reading or assigning a
+component accesses entity memory immediately. The own `Address` field is the
+address of the first float as `bigint`.
 
-`SetEntityPropertyVector()` accepts the shared vector input described above: array indices `0` through `2`, or object fields `X`, `Y`, and `Z` with `Pitch`, `Yaw`, and `Roll` fallbacks. Only a name/path-resolved `DPT_VectorXY` limits the typed setter to two components; record and numeric-offset forms require generic access with the explicit `"vectorxy"` type to avoid a three-float write.
+Both typed accessors use two components when a name or path resolves to
+`DPT_VectorXY`. The view then exposes `X` and `Y`. The typed accessors use
+three components for a numeric offset or a `SendProp` record's `Offset`.
+For two-component storage, pass the record's `Path` or use the generic
+accessors with explicit type `"vectorxy"`.
 
-Vector views check native float alignment and address-range overflow for all exposed components before installing accessors. Writes validate the complete two- or three-component range and required native alignment before copying component bytes; failed validation commits no component bytes from that setter. Selector getters and component conversions can execute JavaScript first, and their side effects are not rolled back. `Address` is an own property, so an inherited setter is not invoked while creating the view. Components remain borrowed: these checks do not prove ownership, allocation extent, or entity liveness.
+`SetEntityPropertyVector()` reads a component array or an object with `X`,
+`Y`, and `Z`, with `Pitch`, `Yaw`, and `Roll` as fallbacks. It validates the
+components, rechecks entity identity after those reads, and checks the full
+native range and alignment before writing. JavaScript side effects during
+selector or component evaluation persist if validation fails.
+
+View creation checks float alignment and address arithmetic for all exposed
+components. Keep the underlying storage allocated and live while the view is
+in use.
 
 ```js
 const { Entity } = require("entities/entity");
 const {
-	GetEntityPropertyVector,
 	GetEntitySendProperty,
+	GetEntityPropertyVector,
 	SetEntityPropertyVector,
 } = require("entities/props");
 const { LogInfo } = require("loggers");
 
-const g_VerifyLiveVectorAccess = function VerifyLiveVectorAccess() {
-	const nEntityIndex = 1;
-	const EntityValue = Entity(nEntityIndex);
+function VerifyLiveVectorAccess() {
+	const unEntityIndex = 1;
+	const EntityValue = Entity(unEntityIndex);
 	if (EntityValue === null) {
-		throw new Error(`Entity index ${nEntityIndex} is not live.`);
+		throw new Error(`Entity index ${unEntityIndex} is not live.`);
 	}
 
 	const OriginProperty = GetEntitySendProperty(EntityValue, "m_vecOrigin");
@@ -628,40 +807,59 @@ const g_VerifyLiveVectorAccess = function VerifyLiveVectorAccess() {
 	}
 
 	LogInfo("VerifyLiveVectorAccess Address=0x%s Result=%j", Origin.Address.toString(16).toUpperCase(), { X: Origin.X, Y: Origin.Y, Z: Origin.Z });
-};
+}
 
-g_VerifyLiveVectorAccess();
+VerifyLiveVectorAccess();
 ```
 
-Do not keep a vector view after the entity is removed or the same index is reused.
+Release the vector view before the entity can be removed or its index reused.
 
 ## Entity handles
 
-Entity-valued properties store `CBaseHandle`, not a raw entity address.
+Entity-valued properties store a serial-aware `CBaseHandle`.
+`GetEntityPropertyEntity()` returns the live `Entity` when its serial matches.
+It returns `null` for an invalid or unresolved handle. Use the SDK's invalid
+handle representation when interpreting stored bytes. The packed value `0`
+can identify an entity.
 
-- `GetEntityPropertyEntity()` returns the current live Entity when the serial-aware handle resolves.
-- An invalid handle or a handle that no longer resolves to a live entity with the same serial returns `null`. Raw `0` is not a universal null-handle sentinel; do not substitute it for the SDK's invalid handle representation.
-- `SetEntityPropertyEntity()` accepts a live `Entity` object or an entity-reference object with `Index` that resolves to a live edict.
-- A numeric `uint32` or a handle object containing `Handle`, `Value`, or `IntHandle` is interpreted as a packed `CBaseHandle`; it is checked only for the non-invalid handle state and need not resolve to a live entity at write time.
-- Never pass a plain entity index as that packed handle, and never write an index with `SetEntityPropertyInteger()`; either form loses the required serial number.
+`SetEntityPropertyEntity()` accepts a live `Entity` or an object whose
+`Index` identifies a live edict. It also accepts a packed `uint32` directly
+or through `Handle`, `Value`, or `IntHandle`. A packed value must pass the
+SDK's handle validity check and can be written before it resolves to an
+entity. Use the entity wrapper or `{ Index: nEntityIndex }` when starting
+with an entity index so the setter can obtain the correct serial number.
 
-The JavaScript packed handle stays a `uint32`. The native field uses the selected SDK's `CBaseHandle` storage width: some Linux x64 SDKs store the handle in a 64-bit `unsigned long`. Reads check and copy the complete native field without requiring aligned typed access; writes also require native `CBaseHandle` alignment and validate the entire field before committing. Getter-thrown errors during handle/reference selection retain their original JavaScript identity and do not fall through to another selector. After reading handle/reference properties, the setter rechecks the destination entity's serial and base address before writing; a recycled destination is rejected without committing field bytes. Native C++ exceptions become JavaScript errors; invalid-memory faults are not caught.
+The JavaScript handle is a `uint32`. The native field uses the selected
+SDK's `CBaseHandle` width, which can be a 64-bit `unsigned long` on Linux x64.
+The typed getter copies the full native field and supports unaligned storage.
+The typed setter checks native `CBaseHandle` alignment, the full field
+range, and the destination's identity after reading handle/reference
+properties. The raw unsigned-integer restoration in the temporary-value
+helper requires a verified 32-bit native field.
+
+Selector getters that throw stop the setter and preserve the original
+JavaScript exception. A recycled destination is rejected before the write.
+The binding translates native C++ exceptions into JavaScript errors. Use
+allocated, live entity storage throughout the operation.
+
+Run the example with a verified 32-bit native `m_hOwnerEntity` field.
 
 ```js
 const { GetAllEntities } = require("entities");
 const {
+	GetEntitySendProperty,
 	GetEntityPropertyEntity,
 	GetEntityPropertyUnsignedInteger,
-	GetEntitySendProperty,
 	SetEntityPropertyEntity,
 } = require("entities/props");
 
-const g_VerifyEntityHandleAccess = function VerifyEntityHandleAccess() {
+function VerifyEntityHandleAccess() {
 	const strOwnerPropertyName = "m_hOwnerEntity";
 	const vecLiveEntities = GetAllEntities();
 	let OwnedEntity = null;
 	let OwnerProperty = null;
 	let PreviousOwnerEntity = null;
+
 	for (const CandidateEntity of vecLiveEntities) {
 		const CandidateOwnerProperty = GetEntitySendProperty(CandidateEntity, strOwnerPropertyName);
 		if (CandidateOwnerProperty === null) {
@@ -681,11 +879,11 @@ const g_VerifyEntityHandleAccess = function VerifyEntityHandleAccess() {
 		throw new Error("No live entity currently has a resolvable m_hOwnerEntity handle.");
 	}
 
-	const VerifyReplacementOwnerEntity = function VerifyReplacementOwnerEntity(EntityValue) {
+	function IsReplacementOwnerCandidate(EntityValue) {
 		return (EntityValue.Index !== OwnedEntity.Index) && (EntityValue.Index !== PreviousOwnerEntity.Index);
-	};
+	}
 
-	const ReplacementOwnerEntity = vecLiveEntities.find(VerifyReplacementOwnerEntity);
+	const ReplacementOwnerEntity = vecLiveEntities.find(IsReplacementOwnerCandidate);
 	if (ReplacementOwnerEntity === undefined) {
 		throw new Error("No distinct live entity is available for the handle write example.");
 	}
@@ -704,48 +902,72 @@ const g_VerifyEntityHandleAccess = function VerifyEntityHandleAccess() {
 			throw new Error("The temporary owner handle did not resolve to the replacement entity.");
 		}
 	} finally {
-		if (OwnedEntity.Valid && (OwnedEntity.HandleValue === nOwnedEntityHandleValue) && (OwnedEntity.NetworkSerialNumber === nOwnedEntityNetworkSerialNumber)) {
+		if (OwnedEntity.Valid &&
+			(OwnedEntity.HandleValue === nOwnedEntityHandleValue) &&
+			(OwnedEntity.NetworkSerialNumber === nOwnedEntityNetworkSerialNumber)) {
 			if (!SetEntityPropertyEntity(OwnedEntity, OwnerProperty, unPreviousOwnerHandle)) {
 				throw new Error("The original owner handle could not be restored.");
 			}
 		}
 	}
-};
+}
 
-g_VerifyEntityHandleAccess();
+VerifyEntityHandleAccess();
 ```
 
-The example snapshots the original packed 32-bit owner handle with `GetEntityPropertyUnsignedInteger()` before writing. Restoring that number preserves the original index and serial even if the previous owner's wrapper later resolves to a replacement or the old owner is removed; a stale restored handle subsequently reads as `null`. Restoration is skipped if the entity containing the property is no longer valid or its saved `HandleValue` or `NetworkSerialNumber` differs. These finite-generation checks are not permanent lifetime pins. A plugin that needs to represent a null handle should use a reviewed native/gamedata path rather than inventing an index value.
+`GetEntityPropertyUnsignedInteger()` captures the original packed owner
+handle before the write. Restoring that value preserves the owner's index
+and serial even if the old owner is removed. Reading a restored stale handle
+returns `null`. The example restores only while the entity containing the
+field is valid and its `HandleValue` and `NetworkSerialNumber` still match.
 
 ## Strings and addresses
 
-The two string families represent different C++ layouts:
+`"stringarray"` accesses an inline NUL-terminated `char[]`. For a property
+resolved by name or path, the setter uses the reflected `SendProp.ArrayLength`
+when it is positive. Other selectors and metadata without a positive length
+use a 256-byte capacity. Use that fallback only with a verified layout that
+provides the full buffer. The setter checks the entire address range before
+copying, truncates to leave room for the terminator, and zero-fills the rest.
 
-- `stringarray` reads/writes an inline null-terminated `char[]`. The getter's borrowed C-string contract requires valid terminated native storage: selectors supply no read capacity, and address arithmetic cannot prove termination or allocation extent. When the property is resolved by name or path, the setter uses the reflected `SendProp.ArrayLength` as its bound. A `SendProp` record, minimal offset object, or raw numeric offset is consumed as a direct offset and instead uses the fallback 256-byte bound, which is safe only when your reviewed layout actually provides that storage. The setter checks address-range overflow for the entire bound before copying, preserving truncation, zero padding, and final termination.
-- `stringaddress` reads/writes a `char const*`. Each setter call appends assigned text to game-thread-confined, lazily initialized module-lifetime SourceJS storage so the new address stays valid; repeated writes retain every appended string, and the target field must genuinely be an address field. Both accessors check address-range overflow and copy the address bytes without requiring aligned typed access; a stored null address reads as an empty string. Native allocation failures become JavaScript errors without committing a field write. Clear borrowed native references before module shutdown.
+`"stringaddress"` accesses a `char const*` field. The setter retains each
+assigned string in game-thread-confined SourceJS storage until module shutdown,
+including strings from prior assignments. Allocation failure throws before
+writing the field. The accessors check the field's address range and copy the
+stored address bytes with support for unaligned fields. A null address reads as
+`""`. Clear native references to retained strings before module shutdown.
 
-Both string getters assume a readable null-terminated sequence at the resolved location; `stringaddress` additionally trusts the stored address value. Neither getter validates the readable range or terminator.
+Both getters require a readable NUL-terminated sequence. For `"stringaddress"`,
+that sequence must be at the stored address. Supply live storage with a
+terminator within its allocation.
 
-`address` reads/writes a native `void*` field as JavaScript `bigint`. The getter preserves the full native address. A setter value must be a non-negative `bigint` no greater than the selected platform's `uintptr_t` maximum; numbers, strings, and objects are rejected.
+`"address"` accesses a native address-sized field. Reads return the complete
+stored address as `bigint`. Writes require a non-negative `bigint` in the
+selected platform's `uintptr_t` range.
 
 ```js
 const {
 	GetEntityPropertyAddress,
 	GetEntityPropertyStringArray,
 	GetEntityPropertyStringAddress,
-	SetEntityPropertyAddress,
 	SetEntityPropertyStringArray,
 	SetEntityPropertyStringAddress,
+	SetEntityPropertyAddress,
 } = require("entities/props");
 
-const g_InspectReviewedNativeFields = function InspectReviewedNativeFields(EntityValue, NativeFieldLayout) {
-	return { UserDataAddress: GetEntityPropertyAddress(EntityValue, NativeFieldLayout.UserDataAddressProperty), BufferText: GetEntityPropertyStringArray(EntityValue, NativeFieldLayout.BufferProperty), AddressText: GetEntityPropertyStringAddress(EntityValue, NativeFieldLayout.TextAddressProperty) };
-};
+function InspectReviewedNativeFields(EntityValue, NativeFieldLayout) {
+	return {
+		UserDataAddress: GetEntityPropertyAddress(EntityValue, NativeFieldLayout.UserDataAddressProperty),
+		BufferText: GetEntityPropertyStringArray(EntityValue, NativeFieldLayout.BufferProperty),
+		AddressText: GetEntityPropertyStringAddress(EntityValue, NativeFieldLayout.TextAddressProperty),
+	};
+}
 
-const g_UpdateReviewedNativeFields = function UpdateReviewedNativeFields(EntityValue, NativeFieldLayout, NativeFieldValues) {
+function UpdateReviewedNativeFields(EntityValue, NativeFieldLayout, NativeFieldValues) {
 	const BufferProperty = NativeFieldLayout.BufferProperty;
 	const TextAddressProperty = NativeFieldLayout.TextAddressProperty;
 	const UserDataAddressProperty = NativeFieldLayout.UserDataAddressProperty;
+
 	if (!SetEntityPropertyStringArray(EntityValue, BufferProperty, NativeFieldValues.BufferText)) {
 		throw new Error("The inline string write failed.");
 	}
@@ -757,29 +979,44 @@ const g_UpdateReviewedNativeFields = function UpdateReviewedNativeFields(EntityV
 	if (!SetEntityPropertyAddress(EntityValue, UserDataAddressProperty, NativeFieldValues.UserDataAddress)) {
 		throw new Error("The native address write failed.");
 	}
-};
+}
 
-module.exports = { InspectReviewedNativeFields: g_InspectReviewedNativeFields, UpdateReviewedNativeFields: g_UpdateReviewedNativeFields };
+module.exports = { InspectReviewedNativeFields, UpdateReviewedNativeFields };
 ```
 
-This pattern is intended for an extension or gamedata profile that supplies exact offsets. `NativeFieldValues.UserDataAddress` must be a non-negative `bigint` within the native address range. If `BufferProperty` is a direct offset form, the reviewed field must provide at least the 256-byte fallback capacity; prefer a name/path for a reflected `SendProp` so the native setter can use its real bound. Do not guess offsets from another SDK branch. The three writes are sequential, not transactional: a later failure leaves earlier fields changed. Call these helpers only while the entity and reviewed storage remain live, and manage restoration according to each field's ownership contract.
+Use this pattern with fields verified by an extension or gamedata profile
+for the active SDK. `NativeFieldValues.UserDataAddress` must be a non-negative
+`bigint` within the native address range. Use a reflected name or path when
+it supplies the buffer length. A direct offset requires space for the
+256-byte fallback capacity.
+
+Each write takes effect immediately. If a later write fails, earlier changes
+remain in place. Keep the entity and its storage live and restore values as
+required by each field's ownership contract.
 
 ## Variants
 
-`CreateEntityPropertyVariant()`, `CreateEntityPropertyVariant(strType)`, and `CreateEntityPropertyVariant(strType, Value)` create a plain JavaScript descriptor for code that needs to carry a property storage type and value together. An omitted type defaults to `"int"`, and an omitted value defaults to `null`. An explicitly supplied type must be a non-empty canonical string, so `undefined` or `null` in the first argument is not treated as omission; an explicitly supplied `undefined` value is stored unchanged. The descriptor does not allocate or point to a native `DVariant`. `Type` and `Value` are own properties; descriptor creation does not invoke inherited setters.
+`CreateEntityPropertyVariant()`, `CreateEntityPropertyVariant(strType)`, and
+`CreateEntityPropertyVariant(strType, Value)` return a JavaScript descriptor
+with own `Type` and `Value` properties. Creation bypasses inherited setters.
 
-The type must be one of the canonical names accepted by `GetEntityProperty()` and `SetEntityProperty()`. The returned record exposes only `Type` and `Value`; the value is stored unchanged and is not checked against the selected type.
+Omitting the type selects `"int"`. A supplied type must be one of the
+canonical names accepted by `GetEntityProperty()` and `SetEntityProperty()`.
+Explicit `undefined` and `null` in the first argument throw. Omitting the
+second argument stores `null`. A supplied value, including `undefined`, is
+stored as passed. Callers validate it against the type when applying it.
 
 ```js
 const { CreateEntityPropertyVariant } = require("entities/props");
 const { LogInfo } = require("loggers");
 
-const g_VerifyEntityPropertyVariants = function VerifyEntityPropertyVariants() {
+function VerifyEntityPropertyVariants() {
 	const nHealthValue = 100;
 	const DestinationValue = { X: 256, Y: -32, Z: 64 };
 	const HealthVariant = CreateEntityPropertyVariant("int", nHealthValue);
 	const DestinationVariant = CreateEntityPropertyVariant("vector", DestinationValue);
 	const EmptyVariant = CreateEntityPropertyVariant();
+
 	if ((HealthVariant.Type !== "int") || (HealthVariant.Value !== nHealthValue)) {
 		throw new Error("CreateEntityPropertyVariant() returned unexpected health fields.");
 	}
@@ -793,12 +1030,13 @@ const g_VerifyEntityPropertyVariants = function VerifyEntityPropertyVariants() {
 	}
 
 	LogInfo("VerifyEntityPropertyVariants Result=%j", { DestinationVariant, EmptyVariant, HealthVariant });
-};
+}
 
-g_VerifyEntityPropertyVariants();
+VerifyEntityPropertyVariants();
 ```
 
-For Source input `variant_t` values, use the native datamap API described in [entities/datamaps](entities-datamaps.md). The two representations have different ownership.
+For native Source input `variant_t` values, use the datamap API.
+[entities/datamaps](entities-datamaps.md)
 
 ## Send property constants
 
@@ -809,7 +1047,7 @@ For Source input `variant_t` values, use the native datamap API described in [en
 | `INT` | `DPT_Int` |
 | `FLOAT` | `DPT_Float` |
 | `VECTOR` | `DPT_Vector` |
-| `VECTOR_XY` | `DPT_VectorXY`; omitted where unavailable |
+| `VECTOR_XY` | `DPT_VectorXY` on builds that expose it |
 | `STRING` | `DPT_String` |
 | `ARRAY` | `DPT_Array` |
 | `DATA_TABLE` | `DPT_DataTable` |
@@ -819,11 +1057,11 @@ For Source input `variant_t` values, use the native datamap API described in [en
 | Member | Standalone constant | HL2SDK meaning |
 | --- | --- | --- |
 | `UNSIGNED` | `SPROP_UNSIGNED` | Integer data is encoded as unsigned. |
-| `COORD` | `SPROP_COORD` | Float/vector data uses world-coordinate encoding; the bit count is ignored. |
+| `COORD` | `SPROP_COORD` | Float or vector data uses world-coordinate encoding independently of the bit count. |
 | `NO_SCALE` | `SPROP_NOSCALE` | Floating-point data is encoded without scaling into a range. |
 | `ROUND_DOWN` | `SPROP_ROUNDDOWN` | Floating-point high bound is reduced by one quantization unit. |
-| `ROUND_UP` | `SPROP_ROUNDUP` | Floating-point low bound is adjusted by one quantization unit. |
-| `NORMAL` | `SPROP_NORMAL` | Vector data is treated as a normal; see the SDK-specific bit-reuse caveat below. |
+| `ROUND_UP` | `SPROP_ROUNDUP` | Floating-point low bound increases by one quantization unit. |
+| `NORMAL` | `SPROP_NORMAL` | Normal encoding for vectors. TF2 also uses this bit for variable-length integers. |
 | `EXCLUDE` | `SPROP_EXCLUDE` | Exclusion descriptor that identifies another property to exclude. |
 | `XYZE` | `SPROP_XYZE` | Vector data uses XYZ/exponent encoding. |
 | `INSIDE_ARRAY` | `SPROP_INSIDEARRAY` | Array element descriptor omitted from the engine's flattened network property list and referenced by its array. |
@@ -835,28 +1073,31 @@ For Source input `variant_t` values, use the native datamap API described in [en
 | `COORD_MP_INTEGRAL` | `SPROP_COORD_MP_INTEGRAL` | Multiplayer coordinate encoding rounded to integral boundaries. |
 | `CHANGES_OFTEN` | `SPROP_CHANGES_OFTEN` | Marks a frequently changed field so it is moved earlier in the send table and gets a smaller index. |
 
-These flags describe engine send/encoding behavior. `GetServerClassProperties()` walks stored `SendTable` entries, not the engine's flattened network list; it does not filter out an entry merely because `INSIDE_ARRAY` or `EXCLUDE` is set. Bit positions differ between SDKs, and TF2's `SPROP_VARINT` reuses `SPROP_NORMAL` rather than receiving a separate module export. Interpret a flag with the property's `TypeID` and the selected SDK, not its bit value alone.
+`GetServerClassProperties()` walks stored `SendTable` entries, including
+entries with `INSIDE_ARRAY` or `EXCLUDE`. Use both the selected SDK and the
+property's `TypeID` to interpret a flag. Bit positions vary across SDKs.
+The TF2 SDK aliases `SPROP_VARINT` to the exported `SPROP_NORMAL` value.
 
 ```js
 const {
-	SendPropFlags,
-	SendPropType,
-	SPROP_CHANGES_OFTEN,
-	SPROP_COLLAPSIBLE,
+	SPROP_UNSIGNED,
 	SPROP_COORD,
-	SPROP_COORD_MP,
-	SPROP_COORD_MP_INTEGRAL,
-	SPROP_COORD_MP_LOWPRECISION,
-	SPROP_EXCLUDE,
-	SPROP_INSIDEARRAY,
-	SPROP_IS_A_VECTOR_ELEM,
-	SPROP_NORMAL,
 	SPROP_NOSCALE,
-	SPROP_PROXY_ALWAYS_YES,
 	SPROP_ROUNDDOWN,
 	SPROP_ROUNDUP,
-	SPROP_UNSIGNED,
+	SPROP_NORMAL,
+	SPROP_EXCLUDE,
 	SPROP_XYZE,
+	SPROP_INSIDEARRAY,
+	SPROP_PROXY_ALWAYS_YES,
+	SPROP_IS_A_VECTOR_ELEM,
+	SPROP_COLLAPSIBLE,
+	SPROP_COORD_MP,
+	SPROP_COORD_MP_LOWPRECISION,
+	SPROP_COORD_MP_INTEGRAL,
+	SPROP_CHANGES_OFTEN,
+	SendPropType,
+	SendPropFlags,
 } = require("entities/props");
 const { LogInfo } = require("loggers");
 
@@ -881,7 +1122,7 @@ const g_vecSendPropertyFlagExports = Object.freeze([
 	["CHANGES_OFTEN", SPROP_CHANGES_OFTEN],
 ]);
 
-const g_VerifySendPropertyConstants = function VerifySendPropertyConstants() {
+function VerifySendPropertyConstants() {
 	for (const strTypeMember of g_vecRequiredSendPropertyTypeMembers) {
 		if (!Object.hasOwn(SendPropType, strTypeMember)) {
 			throw new Error(`Missing send-property type member: ${strTypeMember}.`);
@@ -889,30 +1130,33 @@ const g_VerifySendPropertyConstants = function VerifySendPropertyConstants() {
 	}
 
 	for (const [strFlagMember, unStandaloneFlagValue] of g_vecSendPropertyFlagExports) {
-		if (SendPropFlags[strFlagMember] !== unStandaloneFlagValue) {
+		if ((typeof unStandaloneFlagValue !== "number") ||
+			!Object.hasOwn(SendPropFlags, strFlagMember) ||
+			(SendPropFlags[strFlagMember] !== unStandaloneFlagValue)) {
 			throw new Error(`Mismatched send-property flag: ${strFlagMember}.`);
 		}
 	}
 
 	LogInfo("VerifySendPropertyConstants Result=%j", { SendPropertyTypeMembers: Object.keys(SendPropType) });
-};
+}
 
-g_VerifySendPropertyConstants();
+VerifySendPropertyConstants();
 ```
 
-Use bitwise tests on `SendProp.Flags`:
+Use a bitwise test to check a flag on a reflected property.
 
 ```js
 const { GetEntitySendProperty, SendPropFlags } = require("entities/props");
 const { Entity } = require("entities/entity");
 const { LogInfo } = require("loggers");
 
-const g_InspectHealthSendProperty = function InspectHealthSendProperty() {
+function InspectHealthSendProperty() {
+	const unEntityIndex = 1;
 	const strHealthPropertyName = "m_iHealth";
-	const nEntityIndex = 1;
-	const EntityValue = Entity(nEntityIndex);
+
+	const EntityValue = Entity(unEntityIndex);
 	if (EntityValue === null) {
-		throw new Error(`Entity index ${nEntityIndex} is not live.`);
+		throw new Error(`Entity index ${unEntityIndex} is not live.`);
 	}
 
 	const HealthProperty = GetEntitySendProperty(EntityValue, strHealthPropertyName);
@@ -922,10 +1166,16 @@ const g_InspectHealthSendProperty = function InspectHealthSendProperty() {
 
 	const bHealthIsUnsigned = (HealthProperty.Flags & SendPropFlags.UNSIGNED) !== 0;
 	const bHealthChangesOften = (HealthProperty.Flags & SendPropFlags.CHANGES_OFTEN) !== 0;
-	LogInfo("InspectHealthSendProperty Result=%j", { HealthChangesOften: bHealthChangesOften, HealthIsUnsigned: bHealthIsUnsigned, PropertyPath: HealthProperty.Path, PropertyType: HealthProperty.Type });
-};
 
-g_InspectHealthSendProperty();
+	LogInfo("InspectHealthSendProperty Result=%j", {
+		HealthChangesOften: bHealthChangesOften,
+		HealthIsUnsigned: bHealthIsUnsigned,
+		PropertyPath: HealthProperty.Path,
+		PropertyType: HealthProperty.Type,
+	});
+}
+
+InspectHealthSendProperty();
 ```
 
 ## Practical workflows
@@ -936,16 +1186,16 @@ g_InspectHealthSendProperty();
 const { Entity } = require("entities/entity");
 const {
 	GetEntitySendTable,
-	GetServerClassProperties,
 	SendPropType,
+	GetServerClassProperties,
 } = require("entities/props");
 const { LogInfo } = require("loggers");
 
-const g_FindEveryVectorPropertyOnOneEntity = function FindEveryVectorPropertyOnOneEntity() {
-	const nEntityIndex = 1;
-	const EntityValue = Entity(nEntityIndex);
+function FindEveryVectorPropertyOnOneEntity() {
+	const unEntityIndex = 1;
+	const EntityValue = Entity(unEntityIndex);
 	if (EntityValue === null) {
-		throw new Error(`Entity index ${nEntityIndex} is not live.`);
+		throw new Error(`Entity index ${unEntityIndex} is not live.`);
 	}
 
 	const SendTable = GetEntitySendTable(EntityValue);
@@ -959,41 +1209,48 @@ const g_FindEveryVectorPropertyOnOneEntity = function FindEveryVectorPropertyOnO
 	}
 
 	for (const Property of GetServerClassProperties(SendTable)) {
-		if (setVectorTypeIDs.has(Property.TypeID)) {
-			LogInfo("FindVectorProperty Address=0x%s Result=%j", Property.Address.toString(16).toUpperCase(), { PropertyPath: Property.Path, PropertyOffset: Property.Offset });
+		if (!setVectorTypeIDs.has(Property.TypeID)) {
+			continue;
 		}
-	}
-};
 
-g_FindEveryVectorPropertyOnOneEntity();
+		const strPropertyAddress = Property.Address.toString(16).toUpperCase();
+		LogInfo("FindVectorProperty Address=0x%s Result=%j", strPropertyAddress, { PropertyPath: Property.Path, PropertyOffset: Property.Offset });
+	}
+}
+
+FindEveryVectorPropertyOnOneEntity();
 ```
 
 ### Apply and restore a movement multiplier
 
+Run the example with a live player at index `1` and a verified native float
+field for `m_flLaggedMovementValue`. Keep the player live through restoration.
+
 ```js
 const { Entity } = require("entities/entity");
 const {
-	GetEntityPropertyFloat,
 	GetEntitySendProperty,
+	GetEntityPropertyFloat,
 	SetEntityPropertyFloat,
 } = require("entities/props");
 
-const g_ApplyAndRestoreMovementMultiplier = function ApplyAndRestoreMovementMultiplier() {
+function ApplyAndRestoreMovementMultiplier() {
+	const unPlayerEntityIndex = 1;
 	const strMovementPropertyName = "m_flLaggedMovementValue";
 	const flNormalMovementMultiplier = 1;
 	const flReducedMovementMultiplier = 0.75;
-	const nPlayerEntityIndex = 1;
-	const Player = Entity(nPlayerEntityIndex);
-	if (Player === null) {
-		throw new Error(`Entity index ${nPlayerEntityIndex} is not live.`);
+
+	const PlayerEntity = Entity(unPlayerEntityIndex);
+	if (PlayerEntity === null) {
+		throw new Error(`Entity index ${unPlayerEntityIndex} is not live.`);
 	}
 
-	const MovementProperty = GetEntitySendProperty(Player, strMovementPropertyName);
+	const MovementProperty = GetEntitySendProperty(PlayerEntity, strMovementPropertyName);
 	if ((MovementProperty === null) || (MovementProperty.Type !== "float")) {
 		throw new Error("The live entity has no float m_flLaggedMovementValue SendProp.");
 	}
 
-	const flPreviousMultiplier = GetEntityPropertyFloat(Player, MovementProperty);
+	const flPreviousMultiplier = GetEntityPropertyFloat(PlayerEntity, MovementProperty);
 	if (!Number.isFinite(flPreviousMultiplier)) {
 		throw new RangeError("The original movement multiplier must be finite before a temporary write.");
 	}
@@ -1001,53 +1258,49 @@ const g_ApplyAndRestoreMovementMultiplier = function ApplyAndRestoreMovementMult
 	const flTemporaryMultiplier = (flPreviousMultiplier === flReducedMovementMultiplier) ? flNormalMovementMultiplier : flReducedMovementMultiplier;
 
 	try {
-		if (!SetEntityPropertyFloat(Player, MovementProperty, flTemporaryMultiplier)) {
+		if (!SetEntityPropertyFloat(PlayerEntity, MovementProperty, flTemporaryMultiplier)) {
 			throw new Error("The temporary movement multiplier write failed.");
 		}
 
-		if (GetEntityPropertyFloat(Player, MovementProperty) !== flTemporaryMultiplier) {
+		if (GetEntityPropertyFloat(PlayerEntity, MovementProperty) !== flTemporaryMultiplier) {
 			throw new Error("The temporary movement multiplier was not written to live memory.");
 		}
 	} finally {
-		if (!SetEntityPropertyFloat(Player, MovementProperty, flPreviousMultiplier)) {
+		if (!SetEntityPropertyFloat(PlayerEntity, MovementProperty, flPreviousMultiplier)) {
 			throw new Error("The original movement multiplier could not be restored.");
 		}
 	}
-};
+}
 
-g_ApplyAndRestoreMovementMultiplier();
+ApplyAndRestoreMovementMultiplier();
 ```
 
 ### Diagnose property differences between classes
 
 ```js
 const {
-	FindServerClassByName,
 	GetServerClassProperties,
+	FindServerClassByName,
 	GetServerClasses,
 } = require("entities/props");
 const { LogInfo } = require("loggers");
 
-const g_DiagnosePropertyDifferencesBetweenClasses = function DiagnosePropertyDifferencesBetweenClasses() {
+function HasServerClassProperties(ServerClass) {
+	return GetServerClassProperties(ServerClass).length > 0;
+}
+
+function CollectServerClassPropertyPaths(strServerClassName) {
+	const ServerClass = FindServerClassByName(strServerClassName);
+	if (ServerClass === null) {
+		throw new Error(`Server class disappeared during comparison: ${strServerClassName}.`);
+	}
+
+	return new Set(GetServerClassProperties(ServerClass).map(Property => Property.Path));
+}
+
+function DiagnosePropertyDifferencesBetweenClasses() {
 	const unMinimumComparableServerClassCount = 2;
 	const unMaximumReportedPropertyPathCount = 20;
-
-	const GetServerClassPropertyPath = function GetServerClassPropertyPath(ServerClassProperty) {
-		return ServerClassProperty.Path;
-	};
-
-	const HasServerClassProperties = function HasServerClassProperties(ServerClass) {
-		return GetServerClassProperties(ServerClass).length > 0;
-	};
-
-	const GetServerClassPropertyPaths = function GetServerClassPropertyPaths(strServerClassName) {
-		const ServerClass = FindServerClassByName(strServerClassName);
-		if (ServerClass === null) {
-			throw new Error(`Server class disappeared during comparison: ${strServerClassName}.`);
-		}
-
-		return new Set(GetServerClassProperties(ServerClass).map(GetServerClassPropertyPath));
-	};
 
 	const vecComparableServerClasses = GetServerClasses().filter(HasServerClassProperties);
 	if (vecComparableServerClasses.length < unMinimumComparableServerClassCount) {
@@ -1056,38 +1309,46 @@ const g_DiagnosePropertyDifferencesBetweenClasses = function DiagnosePropertyDif
 
 	const FirstServerClass = vecComparableServerClasses[0];
 	const SecondServerClass = vecComparableServerClasses[1];
-	const setFirstServerClassPropertyPaths = GetServerClassPropertyPaths(FirstServerClass.Name);
-	const setSecondServerClassPropertyPaths = GetServerClassPropertyPaths(SecondServerClass.Name);
+	const setFirstServerClassPropertyPaths = CollectServerClassPropertyPaths(FirstServerClass.Name);
+	const setSecondServerClassPropertyPaths = CollectServerClassPropertyPaths(SecondServerClass.Name);
 	const vecFirstServerClassOnlyPropertyPaths = [];
+
 	for (const strPropertyPath of setFirstServerClassPropertyPaths) {
 		if (!setSecondServerClassPropertyPaths.has(strPropertyPath)) {
 			vecFirstServerClassOnlyPropertyPaths.push(strPropertyPath);
 		}
 	}
 
-	LogInfo("DiagnosePropertyDifferencesBetweenClasses Result=%j", { FirstServerClassOnlyPropertyPaths: vecFirstServerClassOnlyPropertyPaths.slice(0, unMaximumReportedPropertyPathCount), FirstServerClassName: FirstServerClass.Name, SecondServerClassName: SecondServerClass.Name });
-};
+	LogInfo("DiagnosePropertyDifferencesBetweenClasses Result=%j", {
+		FirstServerClassOnlyPropertyPaths: vecFirstServerClassOnlyPropertyPaths.slice(0, unMaximumReportedPropertyPathCount),
+		FirstServerClassName: FirstServerClass.Name,
+		SecondServerClassName: SecondServerClass.Name,
+	});
+}
 
-g_DiagnosePropertyDifferencesBetweenClasses();
+DiagnosePropertyDifferencesBetweenClasses();
 ```
 
 ## Errors and ownership
 
-- Missing native send-property capability: `require("entities/props")` throws naturally.
-- Missing `IServerGameDLL`: reflection operations that require that interface throw instead of returning fabricated empty metadata.
-- Malformed names, property types, values, vectors, addresses, indexes, or argument counts: JavaScript exception raised by the native binding.
-- Valid lookup with no match: `null`, `[]`, or `-1` as documented.
-- Reflection addresses belong to the engine and must not be freed.
-- Vector objects are borrowed live views and become invalid with their entity.
-- String-address writes retain each assigned string until module shutdown to keep its address stable; use them only for genuine `char const*` fields.
-- `SetEntityProperty*` writes engine memory immediately. SourceJS does not automatically replicate unrelated state, trigger game callbacks, or restore values when a plugin unloads.
-- Raw offsets and width-specific accessors are selected-SDK ABI operations. Validate them again after game updates.
+- Import throws when the SDK lacks native send-property support. Reflection
+  operations that require `IServerGameDLL` throw when it is unavailable.
+- Argument validation failures throw JavaScript exceptions. A valid lookup
+  with no match returns `null`, `[]`, or `-1` according to the operation.
+- The engine owns reflection addresses. Use borrowed vector views only
+  while the entity and its storage are live.
+- Use string-address writes for verified `char const*` fields. The assigned
+  string's address stays valid until module shutdown.
+- `SetEntityProperty*` writes engine memory immediately. Replication and
+  callbacks follow the engine's normal processing. Restore temporary values
+  explicitly in the plugin before the target storage becomes invalid.
+- Revalidate raw offsets and native storage widths after a game update.
 
 ## Related modules
 
-- [entities/classes](entities-classes.md): higher-level class collection and generators over the same reflection records.
-- [entities/entity](entities-entity.md): focused Entity factory and decorated property methods.
-- [entities/datamaps](entities-datamaps.md): non-networked fields, native `variant_t`, inputs, and outputs.
-- [entities/helpers](entities-helpers.md): entity/edict/base-handle/address conversion matrix.
-- [mathlib](mathlib.md): reusable live native vector and matrix types outside entity send-property storage.
-- [memory/manager](memory-manager.md): reviewed declarative layouts for extension-owned native structures.
+- Class collections and generators built on the same reflection records. [entities/classes](entities-classes.md)
+- The Entity factory and decorated property methods. [entities/entity](entities-entity.md)
+- Non-networked fields, native `variant_t`, inputs, and outputs. [entities/datamaps](entities-datamaps.md)
+- Conversions between entities, edicts, base handles, and addresses. [entities/helpers](entities-helpers.md)
+- Reusable native vector and matrix types. [mathlib](mathlib.md)
+- Declarative layouts for extension-owned native structures. [memory/manager](memory-manager.md)

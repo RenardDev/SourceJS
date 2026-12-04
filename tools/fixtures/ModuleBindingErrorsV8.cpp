@@ -47,6 +47,13 @@ namespace SourceJS {
 
 		static_assert(std::numeric_limits<unsigned int>::digits == 32);
 
+		struct ProfilerScope {
+			ProfilerScope(std::string_view, std::string_view, std::string_view, std::uint32_t) noexcept;
+		};
+
+		ProfilerScope::ProfilerScope(std::string_view, std::string_view, std::string_view, std::uint32_t) noexcept {
+		}
+
 		// Constructor-free handle facade: SDK method names/validity are exact;
 		// entry/serial packing is synthetic, not an SDK layout or engine claim.
 		struct CBaseHandle {
@@ -87,6 +94,23 @@ namespace SourceJS {
 			float x;
 			float y;
 			float z;
+		};
+
+		// Match the SDK field spellings used by the snapshot; this is not an ABI model.
+		struct CUserCmd {
+			int command_number;
+			int tick_count;
+			Vector viewangles;
+			float forwardmove;
+			float sidemove;
+			float upmove;
+			int buttons;
+			unsigned char impulse;
+			int weaponselect;
+			int weaponsubtype;
+			short mousedx;
+			short mousedy;
+			int random_seed;
 		};
 
 		Vector::Vector() {
@@ -1895,7 +1919,12 @@ namespace SourceJS {
 		}
 
 #if defined(_WIN32) || defined(__linux__)
+		enum class NativeGameDataMethod : std::size_t {
+			Ignite = 0
+		};
+
 		struct PlayerActionDefinition {
+			NativeGameDataMethod m_Method;
 			char const* m_pszName;
 			char const* m_pszELFSymbolSuffix;
 		};
@@ -3657,6 +3686,12 @@ namespace SourceJS {
 #define SOURCEJS_FIXTURE_OWNS_CLIENT_TEXTMESSAGE
 #define SOURCEJS_HAS_CLIENT_TEXTMESSAGE 1
 #endif
+		// The extracted message lookup uses the fixture's engine provider in place of the SDK game DLL.
+		struct UserMessageIndexLookup {
+			IVEngineServer const* m_pServerGameDLL;
+			int m_nType;
+		};
+
 @ENGINE_TEXT_MESSAGE_HELPERS@
 		namespace EnginePlayerInformationFixture {
 			constexpr std::size_t kStringCapacity = 16;
@@ -4116,6 +4151,11 @@ namespace SourceJS {
 		struct FixtureKeyValuesClientEdict {
 			bool IsFree() const {
 				return m_bFree;
+			}
+
+			FixtureKeyValuesNetworkable* GetUnknown() const {
+				// The fixture uses one object for both SDK interfaces.
+				return m_pNetworkable;
 			}
 
 			FixtureKeyValuesNetworkable* GetNetworkable() {
@@ -6391,7 +6431,9 @@ namespace SourceJS {
 			};
 
 			constexpr unsigned int kOriginComponentCount = 3;
-			constexpr unsigned int kStandardDispatchCount = 5;
+			constexpr unsigned int kInformationLookupCount = 1;
+			constexpr unsigned int kStandardDispatchCount = 2;
+			constexpr unsigned int kClientLanguageDispatchCount = 5;
 			constexpr unsigned int kNetworkInformationDispatchCount = 6;
 			constexpr PlayerPropertyProbe kProbes[] = {
 				{ "Name", PlayerLiveProperty::Name, "'FixturePlayer'", "''", kStandardDispatchCount },
@@ -6405,7 +6447,7 @@ namespace SourceJS {
 				{ "MaximumHealth", PlayerLiveProperty::MaximumHealth, "100", "0", kStandardDispatchCount },
 				{ "Connected", PlayerLiveProperty::Connected, "true", "false", kStandardDispatchCount },
 				{ "FakeClient", PlayerLiveProperty::FakeClient, "false", "false", kStandardDispatchCount },
-				{ "Language", PlayerLiveProperty::Language, "'FixtureLanguage'", "''", kStandardDispatchCount },
+				{ "Language", PlayerLiveProperty::Language, "'FixtureLanguage'", "''", kClientLanguageDispatchCount },
 				{ "Dead", PlayerLiveProperty::Dead, "false", "false", kStandardDispatchCount },
 				{ "Origin", PlayerLiveProperty::Origin, "'{\"X\":1.25,\"Y\":-2.5,\"Z\":3.75}'", "'{}'", kStandardDispatchCount },
 				{ "Weapon", PlayerLiveProperty::Weapon, "'FixtureWeapon'", "''", kStandardDispatchCount },
@@ -6433,7 +6475,14 @@ namespace SourceJS {
 
 			for (auto const& pszName : { "Name", "NetworkID", "Weapon", "Model", "Language", "RemoteAddress" }) {
 				std::string const strExpression = std::string("PlayerRecord.") + pszName;
-				const unsigned int unDispatchCount = (std::string(pszName) == "RemoteAddress") ? kNetworkInformationDispatchCount : kStandardDispatchCount;
+				const std::string_view strvName = pszName;
+				unsigned int unDispatchCount = kStandardDispatchCount;
+				if (strvName == "RemoteAddress") {
+					unDispatchCount = kNetworkInformationDispatchCount;
+				} else if (strvName == "Language") {
+					unDispatchCount = kClientLanguageDispatchCount;
+				}
+
 				CheckNativeExpression(pIsolate, strExpression.c_str(), "''", "Player property", unDispatchCount);
 			}
 
@@ -6454,11 +6503,11 @@ namespace SourceJS {
 			g_bPlayerEdictFree = false;
 
 			g_bPlayerEngineAvailable = false;
-			CheckNativeExpression(pIsolate, "PlayerRecord.RemoteAddress", "''", "Player property", 4);
+			CheckNativeExpression(pIsolate, "PlayerRecord.RemoteAddress", "''", "Player property", kInformationLookupCount);
 			g_bPlayerEngineAvailable = true;
 
 			g_bNullPlayerNetworkInformation = true;
-			CheckNativeExpression(pIsolate, "PlayerRecord.RemoteAddress", "''", "Player property", kStandardDispatchCount);
+			CheckNativeExpression(pIsolate, "PlayerRecord.RemoteAddress", "''", "Player property", kNetworkInformationDispatchCount - 1);
 			g_bNullPlayerNetworkInformation = false;
 
 			CheckCountedValidation(pIsolate, "(() => { const Descriptor = Object.getOwnPropertyDescriptor(Object.prototype, 'X'); Object.defineProperty(Object.prototype, 'X', { configurable: true, set() { throw new Error('Inherited setter must not run'); } }); try { const Origin = PlayerRecord.Origin; return (Object.keys(Origin).join(',') === 'X,Y,Z') && (Origin.X === 1.25) && (Origin.Y === -2.5) && (Origin.Z === 3.75); } finally { if (Descriptor) { Object.defineProperty(Object.prototype, 'X', Descriptor); } else { delete Object.prototype.X; } } })()", kStandardDispatchCount);
@@ -6478,7 +6527,7 @@ namespace SourceJS {
 			}
 
 			InstallPlayerGetter(pIsolate, LocalMetadata, "Name", static_cast<PlayerLiveProperty>(kFixturePlayerPropertyMetadataStride - 1));
-			CheckCountedValidation(pIsolate, "(() => { try { PlayerMetadata.Name; return false; } catch (Failure) { return Failure.message === 'Unknown Player property.'; } })()", 4);
+			CheckCountedValidation(pIsolate, "(() => { try { PlayerMetadata.Name; return false; } catch (Failure) { return Failure.message === 'Unknown Player property.'; } })()", kInformationLookupCount);
 			InstallPlayerGetter(pIsolate, LocalMetadata, "Name", PlayerLiveProperty::Name, -1);
 			CheckWithoutBackend(pIsolate, "PlayerMetadata.Name === ''");
 		}
@@ -6711,8 +6760,81 @@ namespace SourceJS {
 			Require(unProbeCount == kExpectedProbeCount, "Execute all available Entity method construction prototype probes");
 		}
 
+		void CheckPlayerCommandSnapshot(v8::Isolate* const pIsolate) {
+			constexpr char const* kFieldNames[] = {
+				"CommandNumber",
+				"TickCount",
+				"Buttons",
+				"ForwardMove",
+				"SideMove",
+				"UpMove",
+				"Impulse",
+				"WeaponSelect",
+				"WeaponSubtype",
+				"MouseDeltaX",
+				"MouseDeltaY",
+				"RandomSeed",
+				"Pitch",
+				"Yaw",
+				"Roll",
+				"ViewAngles",
+			};
+
+			CUserCmd const Command = {
+				.command_number = 23,
+				.tick_count = 42,
+				.viewangles = { 1.25f, -2.5f, 3.75f },
+				.forwardmove = 125.5f,
+				.sidemove = -24.25f,
+				.upmove = 6.5f,
+				.buttons = -2147483643,
+				.impulse = 255,
+				.weaponselect = 8,
+				.weaponsubtype = 2,
+				.mousedx = -32768,
+				.mousedy = 32767,
+				.random_seed = 19,
+			};
+			v8::Local<v8::Context> const LocalContext = pIsolate->GetCurrentContext();
+			auto const CreateRecord = [pIsolate, LocalContext, &Command]() {
+				return MakePlayerCommandSnapshot(pIsolate, LocalContext, Command);
+			};
+
+			for (auto const& pszName : kFieldNames) {
+				for (auto const& bAccessor : { true, false }) {
+					CheckRecordPrototypeConstruction(pIsolate, LocalContext, pszName, bAccessor, CreateRecord, "Player command snapshot initializes its own fields");
+				}
+			}
+
+			v8::Local<v8::Object> const LocalRecord = CreateRecord();
+			Require(!LocalRecord.IsEmpty() && SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "PlayerCommandRecord", LocalRecord), "Publish Player command snapshot for value checks");
+			Require(Evaluate(pIsolate, R"js(
+(() => {
+	const { ViewAngles, ...Properties } = PlayerCommandRecord;
+	const Expected = {
+		CommandNumber: 23,
+		TickCount: 42,
+		Buttons: -2147483643,
+		ForwardMove: 125.5,
+		SideMove: -24.25,
+		UpMove: 6.5,
+		Impulse: 255,
+		WeaponSelect: 8,
+		WeaponSubtype: 2,
+		MouseDeltaX: -32768,
+		MouseDeltaY: 32767,
+		RandomSeed: 19,
+	};
+
+	return (Object.keys(Properties).length === Object.keys(Expected).length) && Object.entries(Expected).every(([strName, dblValue]) => Properties[strName] === dblValue) && (Object.keys(ViewAngles).length === 3) && (ViewAngles.Pitch === 1.25) && (ViewAngles.Yaw === -2.5) && (ViewAngles.Roll === 3.75);
+})()
+)js")->IsTrue(), "Preserve Player command snapshot values and angle axes");
+		}
+
 		void CheckPlayerRecordConstruction(v8::Isolate* const pIsolate) {
 			constexpr int kPlayerIndex = 4;
+			constexpr int kLastCachedPlayerIndex = 128;
+			constexpr int kFirstUncachedPlayerIndex = kLastCachedPlayerIndex + 1;
 			constexpr char const* kMethodNames[] = {
 				"Slay",
 				"ExecuteClientCommand",
@@ -6741,8 +6863,13 @@ namespace SourceJS {
 			constexpr std::size_t kExpectedProbeCount = 16;
 #endif
 
+			static_assert(CanCachePlayerBlueprint(kLastCachedPlayerIndex) && !CanCachePlayerBlueprint(kFirstUncachedPlayerIndex), "Keep the Player blueprint eligibility boundary");
+
 			v8::Local<v8::Context> const LocalContext = pIsolate->GetCurrentContext();
-			auto const CreateRecord = [pIsolate, LocalContext]() -> v8::Local<v8::Object> {
+			auto const CreateFreshRecord = [pIsolate, LocalContext]() -> v8::Local<v8::Object> {
+				return BuildPlayerObject(pIsolate, LocalContext, kPlayerIndex, LiveRecordMode::FRESH, {});
+			};
+			auto const CreateCachedRecord = [pIsolate, LocalContext]() -> v8::Local<v8::Object> {
 				return MakePlayerObject(pIsolate, LocalContext, kPlayerIndex);
 			};
 
@@ -6770,14 +6897,112 @@ namespace SourceJS {
 			for (auto const& pszMethodName : kMethodNames) {
 				for (auto const& bAccessor : { true, false }) {
 					std::string const strFailure = std::string("Initialize Player records with own methods: Field=") + pszMethodName + (bAccessor ? " Accessor" : " NonWritable");
-					v8::Local<v8::Object> const LocalRecord = CheckRecordPrototypeConstruction(pIsolate, LocalContext, pszMethodName, bAccessor, CreateRecord, strFailure.c_str());
-					Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "PlayerConstructionRecord", LocalRecord), "Publish Player construction probe result");
+					v8::Local<v8::Object> const LocalFreshRecord = CheckRecordPrototypeConstruction(pIsolate, LocalContext, pszMethodName, bAccessor, CreateFreshRecord, strFailure.c_str());
+					Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "PlayerConstructionRecord", LocalFreshRecord), "Publish fresh Player construction probe result");
+					Require(Evaluate(pIsolate, strValidation.c_str())->IsTrue(), strFailure.c_str());
+
+					v8::Local<v8::Object> const LocalCachedRecord = CheckRecordPrototypeConstruction(pIsolate, LocalContext, pszMethodName, bAccessor, CreateCachedRecord, strFailure.c_str());
+					Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "PlayerConstructionRecord", LocalCachedRecord), "Publish cached Player construction probe result");
 					Require(Evaluate(pIsolate, strValidation.c_str())->IsTrue(), strFailure.c_str());
 					++unProbeCount;
 				}
 			}
 
 			Require(unProbeCount == kExpectedProbeCount, "Execute all available Player method construction prototype probes");
+
+			v8::Local<v8::Object> const LocalFresh = CreateFreshRecord();
+			v8::Local<v8::Object> const LocalFirst = CreateCachedRecord();
+			EntityRecordMethodNames const arrEntityMethodNames = MakeEntityRecordMethodNames(pIsolate);
+			PlayerRecordMethodNames const arrPlayerMethodNames = MakePlayerRecordMethodNames(pIsolate);
+			v8::Local<v8::Object> const LocalSecond = MakePlayerObject(pIsolate, LocalContext, kPlayerIndex, &arrEntityMethodNames, &arrPlayerMethodNames);
+			v8::Local<v8::Object> const LocalOtherIndex = MakePlayerObject(pIsolate, LocalContext, kPlayerIndex + 1, &arrEntityMethodNames, &arrPlayerMethodNames);
+			Require(!LocalFresh.IsEmpty() && !LocalFirst.IsEmpty() && !LocalSecond.IsEmpty() && !LocalOtherIndex.IsEmpty(), "Create fresh and cached Player records");
+			Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "FreshPlayer", LocalFresh), "Publish fresh Player record");
+			Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "FirstPlayer", LocalFirst), "Publish first cached Player record");
+			Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "SecondPlayer", LocalSecond), "Publish second cached Player record");
+			Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "OtherPlayer", LocalOtherIndex), "Publish Player record from another index");
+			Require(Evaluate(pIsolate, R"js(
+(() => {
+	const vecExpectedKeys = Reflect.ownKeys(FreshPlayer);
+	for (const Record of [FirstPlayer, SecondPlayer, OtherPlayer]) {
+		const vecKeys = Reflect.ownKeys(Record);
+		if ((vecKeys.length !== vecExpectedKeys.length) || !vecKeys.every((Key, unIndex) => Key === vecExpectedKeys[unIndex]) || (Object.getPrototypeOf(Record) !== Object.getPrototypeOf(FreshPlayer))) {
+			return false;
+		}
+	}
+
+	if ((FirstPlayer === SecondPlayer) || (FirstPlayer.Slay === SecondPlayer.Slay) || (FirstPlayer.Slay === OtherPlayer.Slay)) {
+		return false;
+	}
+
+	if ((typeof SecondPlayer.RemoveEntity !== "function") || (FirstPlayer.RemoveEntity === SecondPlayer.RemoveEntity) || (SecondPlayer.RemoveEntity === OtherPlayer.RemoveEntity)) {
+		return false;
+	}
+
+	for (const strKey of ["Slay", "ExecuteClientCommand", "SetName", "Say", "SayTeam", "Kick", "Ban", "ChangeTeam", "GiveNamedItem"]) {
+		const FreshDescriptor = Object.getOwnPropertyDescriptor(FreshPlayer, strKey);
+		const CachedDescriptor = Object.getOwnPropertyDescriptor(FirstPlayer, strKey);
+		if (!FreshDescriptor && !CachedDescriptor) {
+			continue;
+		}
+
+		if (!FreshDescriptor || !CachedDescriptor || (typeof CachedDescriptor.value !== "function") || (CachedDescriptor.value === FreshDescriptor.value) || (CachedDescriptor.value === OtherPlayer[strKey]) || (CachedDescriptor.value === SecondPlayer[strKey]) || (CachedDescriptor.value.name !== FreshDescriptor.value.name) || (CachedDescriptor.value.length !== FreshDescriptor.value.length) || !CachedDescriptor.writable || !CachedDescriptor.configurable || !CachedDescriptor.enumerable) {
+			return false;
+		}
+	}
+
+	FirstPlayer.Slay.Probe = true;
+	delete FirstPlayer.Slay;
+	Object.setPrototypeOf(FirstPlayer, null);
+	Object.freeze(FirstPlayer);
+
+	return (typeof SecondPlayer.Slay === "function") && !Object.hasOwn(SecondPlayer.Slay, "Probe") && (SecondPlayer.Index === 4) && (OtherPlayer.Index === 5);
+})();
+)js")->IsTrue(), "Preserve Player key order, index, prototype and method isolation across clones");
+
+			v8::Local<v8::Object> const LocalAssigned = CreateCachedRecord();
+			v8::Local<v8::Object> const LocalFrozen = CreateCachedRecord();
+			v8::Local<v8::Object> const LocalBorrowed = CreateCachedRecord();
+			Require(!LocalAssigned.IsEmpty() && !LocalFrozen.IsEmpty() && !LocalBorrowed.IsEmpty(), "Create untouched cached Player records");
+			Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "AssignedPlayer", LocalAssigned), "Publish Player for a write before reading a method");
+			Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "FrozenPlayer", LocalFrozen), "Publish Player for freeze before reading a method");
+			Require(Evaluate(pIsolate, "(Reflect.set(AssignedPlayer, 'Slay', 29) && (AssignedPlayer.Slay === 29)) && (Reflect.deleteProperty(AssignedPlayer, 'RemoveEntity') && !Object.hasOwn(AssignedPlayer, 'RemoveEntity'))")->IsTrue(), "Preserve Player method assignments and deletion before first access");
+			Require(Evaluate(pIsolate, R"js(
+(() => {
+	Object.freeze(FrozenPlayer);
+	const Descriptor = Object.getOwnPropertyDescriptor(FrozenPlayer, "Slay");
+	return Object.isFrozen(FrozenPlayer) && (typeof Descriptor.value === "function") && (Descriptor.value === FrozenPlayer.Slay)
+		&& Descriptor.enumerable && !Descriptor.configurable && !Descriptor.writable && (Descriptor.value.name === FreshPlayer.Slay.name)
+		&& (Descriptor.value.length === FreshPlayer.Slay.length) && (Descriptor.value !== FreshPlayer.Slay);
+})()
+)js")->IsTrue(), "Preserve frozen Player method identity and data descriptors without reading methods before freeze");
+
+			v8::Local<v8::Object> const LocalUncached = MakePlayerObject(pIsolate, LocalContext, kFirstUncachedPlayerIndex, &arrEntityMethodNames, &arrPlayerMethodNames);
+			v8::Local<v8::Object> const LocalSameUncachedIndex = MakePlayerObject(pIsolate, LocalContext, kFirstUncachedPlayerIndex, &arrEntityMethodNames, &arrPlayerMethodNames);
+			Require(!LocalUncached.IsEmpty() && !LocalSameUncachedIndex.IsEmpty(), "Create Player records outside the blueprint cache with shared method names");
+			Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "UncachedPlayer", LocalUncached), "Publish uncached Player record");
+			Require(SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "SameUncachedPlayerIndex", LocalSameUncachedIndex), "Publish another Player record outside the cache");
+			Require(Evaluate(pIsolate, R"js(
+(() => {
+	const Descriptor = Object.getOwnPropertyDescriptor(UncachedPlayer, "Slay");
+	return (UncachedPlayer.Index === 129) && (SameUncachedPlayerIndex.Index === UncachedPlayer.Index)
+		&& (typeof Descriptor.value === "function") && (Descriptor.value === UncachedPlayer.Slay)
+		&& Descriptor.enumerable && Descriptor.configurable && Descriptor.writable
+		&& (UncachedPlayer.Slay !== SameUncachedPlayerIndex.Slay) && (UncachedPlayer.RemoveEntity !== SameUncachedPlayerIndex.RemoveEntity);
+})()
+)js")->IsTrue(), "Preserve Player method descriptors and independent functions outside the cache");
+
+			v8::Local<v8::Map> const LocalCache = GetOrCreateLiveRecordBlueprintCache(pIsolate, LocalContext, LiveRecordContextSlot::PLAYER);
+			Require(!LocalCache.IsEmpty() && (LocalCache->Size() == 2), "Reuse one private Player blueprint per cached index");
+			v8::Local<v8::Value> const LocalOwnerFunctionPrototype = Evaluate(pIsolate, "Function.prototype");
+			v8::Local<v8::Context> const LocalOtherContext = v8::Context::New(pIsolate);
+			Require(!LocalOtherContext.IsEmpty(), "Create a second context for Player cache isolation");
+			v8::Context::Scope OtherContextScope(LocalOtherContext);
+			v8::Local<v8::Map> const LocalOtherCache = GetOrCreateLiveRecordBlueprintCache(pIsolate, LocalOtherContext, LiveRecordContextSlot::PLAYER);
+			Require(!LocalOtherCache.IsEmpty() && (LocalOtherCache != LocalCache) && (LocalOtherCache->Size() == 0), "Keep Player blueprints local to one context");
+			Require(SetRecordProperty(pIsolate, LocalOtherContext, LocalOtherContext->Global(), "BorrowedPlayer", LocalBorrowed), "Publish Player into the borrowing realm");
+			Require(SetRecordProperty(pIsolate, LocalOtherContext, LocalOtherContext->Global(), "OwnerFunctionPrototype", LocalOwnerFunctionPrototype), "Publish original function prototype");
+			Require(Evaluate(pIsolate, "(Object.getPrototypeOf(BorrowedPlayer.Slay) === OwnerFunctionPrototype) && (Object.getPrototypeOf(BorrowedPlayer.Slay) !== Function.prototype)")->IsTrue(), "Materialize Player methods in the record's own realm");
 		}
 
 		void CheckPlayerPropertyInstallation(v8::Isolate* const pIsolate) {
@@ -6800,6 +7025,7 @@ namespace SourceJS {
 			Require(!bInstalled, "Reject empty property-name handle");
 
 			CheckEntityRecordConstruction(pIsolate);
+			CheckPlayerCommandSnapshot(pIsolate);
 			CheckPlayerRecordConstruction(pIsolate);
 
 			v8::Local<v8::Object> const LocalPlayer = MakePlayerObject(pIsolate, LocalContext, kPlayerIndex);
@@ -7081,6 +7307,17 @@ namespace SourceJS {
 				g_MessageFault = MessageFault::None;
 				Require(LocalFailed.IsEmpty() && InstallationFailure.HasCaught() && InstallationFailure.Exception()->IsTrue(), "Preserve pending exception during native property installation");
 			}
+
+			v8::Local<v8::Object> const LocalFirstEntity = MakeEntityObject(pIsolate, LocalContext, 4);
+			v8::Local<v8::Object> const LocalSecondEntity = MakeEntityObject(pIsolate, LocalContext, 4);
+			Require(!LocalFirstEntity.IsEmpty() && !LocalSecondEntity.IsEmpty(), "Create two independent native entity records");
+			Require(SetValue(pIsolate, LocalContext, LocalContext->Global(), "FirstFactoryEntity", LocalFirstEntity), "Publish the first actual entity record");
+			Require(SetValue(pIsolate, LocalContext, LocalContext->Global(), "SecondFactoryEntity", LocalSecondEntity), "Publish the second actual entity record");
+			CheckWithoutBackend(pIsolate, R"JS((() => {
+				const First = Object.getOwnPropertyDescriptor(FirstFactoryEntity, "RemoveEntity");
+				const Second = Object.getOwnPropertyDescriptor(SecondFactoryEntity, "RemoveEntity");
+				return (FirstFactoryEntity !== SecondFactoryEntity) && (typeof First?.value === "function") && (typeof Second?.value === "function") && (First.value !== Second.value) && First.writable && First.enumerable && First.configurable && Second.writable && Second.enumerable && Second.configurable;
+			})())JS");
 
 			v8::Local<v8::Object> const LocalWeapon = MakeWeaponObject(pIsolate, LocalContext, 4);
 			Require(!LocalWeapon.IsEmpty() && SetValue(pIsolate, LocalContext, LocalContext->Global(), "FactoryWeapon", LocalWeapon), "Publish actual Weapon factory");
@@ -8393,6 +8630,25 @@ namespace SourceJS {
 			std::vector<std::string> const vecTags = SplitTags("alpha,Beta,alpha,, \t");
 			Require((vecTags.size() == 2) && HasTag(vecTags, "alpha") && !HasTag(vecTags, "beta") && (JoinTags(vecTags) == "alpha,Beta"), "Preserve exact first-occurrence ordering and case-sensitive tag helpers");
 
+			Require(SetFunction(pIsolate, LocalContext, LocalContext->Global(), "NativeAddServerTag", AddServerTagCallback, v8::Undefined(pIsolate)), "Install actual tag addition callback");
+			Require(SetFunction(pIsolate, LocalContext, LocalContext->Global(), "NativeRemoveServerTag", RemoveServerTagCallback, v8::Undefined(pIsolate)), "Install actual tag removal callback");
+
+			g_pszExpectedConVarString = "alpha,Beta,\xC3\xA9,Gamma";
+			g_unBackendCalls = 0;
+			Require(Evaluate(pIsolate, "NativeAddServerTag(' Gamma ')")->IsTrue() && (g_unBackendCalls == 3), "Append a trimmed new tag once");
+
+			g_pszExpectedConVarString = "Unexpected tag write";
+			g_unBackendCalls = 0;
+			Require(Evaluate(pIsolate, "NativeAddServerTag(' Beta ')")->IsTrue() && (g_unBackendCalls == 2), "Skip writing a duplicate tag");
+
+			g_pszExpectedConVarString = "alpha,\xC3\xA9";
+			g_unBackendCalls = 0;
+			Require(Evaluate(pIsolate, "NativeRemoveServerTag(' Beta ')")->IsTrue() && (g_unBackendCalls == 3), "Remove an exact tag and preserve the remaining order");
+
+			g_pszExpectedConVarString = "alpha,Beta,\xC3\xA9";
+			g_unBackendCalls = 0;
+			Require(Evaluate(pIsolate, "NativeRemoveServerTag('beta')")->IsTrue() && (g_unBackendCalls == 3), "Keep case-sensitive removal and normalize the list even when the tag is absent");
+
 			v8::Local<v8::Object> const LocalFlags = v8::Object::New(pIsolate);
 			Require(InstallCVarFlagConstants(pIsolate, LocalContext, LocalFlags), "Execute actual conditional flag installer");
 			Require(!InstallCVarFlagConstants(nullptr, LocalContext, LocalFlags) && !InstallCVarFlagConstants(pIsolate, {}, LocalFlags) && !InstallCVarFlagConstants(pIsolate, LocalContext, {}), "Reject invalid flag-installer contexts/handles");
@@ -8428,7 +8684,7 @@ namespace SourceJS {
 							LinkedListCVar LinkedRegistry {};
 							v8::Local<v8::Array> const LocalRecords = v8::Array::New(pIsolate);
 							std::uint32_t unRecordIndex = 0;
-							const bool bAppended = bIterator ? CVarsAppendList(pIsolate, LocalContext, &IteratorRegistry, LocalRecords, unRecordIndex) : CVarsAppendList(pIsolate, LocalContext, &LinkedRegistry, LocalRecords, unRecordIndex);
+							const bool bAppended = bIterator ? AppendConCommandBaseRecords(pIsolate, LocalContext, &IteratorRegistry, LocalRecords, unRecordIndex) : AppendConCommandBaseRecords(pIsolate, LocalContext, &LinkedRegistry, LocalRecords, unRecordIndex);
 							const std::uint32_t unExpectedCount = bIterator ? kFixtureCommandRecordCount : 1;
 							if (!bAppended || (unRecordIndex != unExpectedCount) || (LocalRecords->Length() != unExpectedCount)) {
 								return {};
@@ -8464,7 +8720,7 @@ OwnCommandRecords.every((Record, unIndex) => {
 			UnsupportedCVar UnsupportedRegistry {};
 			v8::Local<v8::Array> const LocalIteratorRecords = v8::Array::New(pIsolate);
 			std::uint32_t unIteratorRecordIndex = 0;
-			Require(CVarsAppendList(pIsolate, LocalContext, &IteratorRegistry, LocalIteratorRecords, unIteratorRecordIndex) && (unIteratorRecordIndex == kFixtureCommandRecordCount) && (LocalIteratorRecords->Length() == kFixtureCommandRecordCount), "Execute actual iterator enumeration");
+			Require(AppendConCommandBaseRecords(pIsolate, LocalContext, &IteratorRegistry, LocalIteratorRecords, unIteratorRecordIndex) && (unIteratorRecordIndex == kFixtureCommandRecordCount) && (LocalIteratorRecords->Length() == kFixtureCommandRecordCount), "Execute actual iterator enumeration");
 			Require(SetValue(pIsolate, LocalContext, LocalContext->Global(), "IteratorRecords", LocalIteratorRecords), "Publish actual iterator records");
 			Require(Evaluate(pIsolate, "IteratorRecords.every(Record => Record.Exists && Record.IsCommand && (typeof Record.Address === 'bigint') && (Record.Name === 'fixture_command'))")->IsTrue(), "Preserve command record properties and BigInt addresses");
 
@@ -8472,14 +8728,14 @@ OwnCommandRecords.every((Record, unIndex) => {
 			g_unConstCommandNextCalls = 0;
 			v8::Local<v8::Array> const LocalLinkedRecords = v8::Array::New(pIsolate);
 			std::uint32_t unLinkedRecordIndex = 0;
-			Require(CVarsAppendList(pIsolate, LocalContext, &LinkedRegistry, LocalLinkedRecords, unLinkedRecordIndex) && (unLinkedRecordIndex == 1) && (LocalLinkedRecords->Length() == 1), "Execute actual legacy mutable list enumeration");
+			Require(AppendConCommandBaseRecords(pIsolate, LocalContext, &LinkedRegistry, LocalLinkedRecords, unLinkedRecordIndex) && (unLinkedRecordIndex == 1) && (LocalLinkedRecords->Length() == 1), "Execute actual legacy mutable list enumeration");
 			Require((g_unMutableCommandNextCalls == 0) && (g_unConstCommandNextCalls == 1), "Follow the SDK's const list view without modifying its links");
 
 			{
 				v8::TryCatch EnumerationFailure(pIsolate);
 				v8::Local<v8::Array> const LocalUnsupportedRecords = v8::Array::New(pIsolate);
 				std::uint32_t unUnsupportedRecordIndex = 0;
-				Require(!CVarsAppendList(pIsolate, LocalContext, &UnsupportedRegistry, LocalUnsupportedRecords, unUnsupportedRecordIndex) && EnumerationFailure.HasCaught() && (unUnsupportedRecordIndex == 0) && (LocalUnsupportedRecords->Length() == 0), "Reject unsupported enumeration without a partial array");
+				Require(!AppendConCommandBaseRecords(pIsolate, LocalContext, &UnsupportedRegistry, LocalUnsupportedRecords, unUnsupportedRecordIndex) && EnumerationFailure.HasCaught() && (unUnsupportedRecordIndex == 0) && (LocalUnsupportedRecords->Length() == 0), "Reject unsupported enumeration without a partial array");
 			}
 
 			{
@@ -8487,7 +8743,7 @@ OwnCommandRecords.every((Record, unIndex) => {
 				v8::Local<v8::Array> const LocalCapacityRecords = v8::Array::New(pIsolate);
 				std::uint32_t unCapacityRecordIndex = std::numeric_limits<std::uint32_t>::max();
 				g_unBackendCalls = 0;
-				Require(!CVarsAppendList(pIsolate, LocalContext, &LinkedRegistry, LocalCapacityRecords, unCapacityRecordIndex) && CapacityFailure.HasCaught() && (unCapacityRecordIndex == std::numeric_limits<std::uint32_t>::max()) && (LocalCapacityRecords->Length() == 0) && (g_unBackendCalls == 0), "Reject overflowing array indices before native record construction");
+				Require(!AppendConCommandBaseRecords(pIsolate, LocalContext, &LinkedRegistry, LocalCapacityRecords, unCapacityRecordIndex) && CapacityFailure.HasCaught() && (unCapacityRecordIndex == std::numeric_limits<std::uint32_t>::max()) && (LocalCapacityRecords->Length() == 0) && (g_unBackendCalls == 0), "Reject overflowing array indices before native record construction");
 			}
 
 			Require(SetFunction(pIsolate, LocalContext, LocalContext->Global(), "NativeConCommandRecords", GetConCommandBaseRecordsCallback, v8::Undefined(pIsolate)), "Install actual enumeration callback");
@@ -9175,6 +9431,24 @@ OwnCommandRecords.every((Record, unIndex) => {
 				Require(Evaluate(pIsolate, strProbe.c_str())->IsTrue() && (g_unBackendCalls == 0), "Reject missing required arguments and NUL paths before SDK access");
 			}
 
+			Require(Evaluate(pIsolate, R"JS(
+				(() => {
+					const strEmptyText = FixtureResourceCreateEventResourceTextCallback('FixtureEvent', {});
+					const WithoutVariables = FixtureResourceDescribeEventResourceCallback('FixtureEvent');
+					const WithUndefined = FixtureResourceDescribeEventResourceCallback('FixtureEvent', undefined);
+
+					return (FixtureResourceCreateEventResourceTextCallback('FixtureEvent') === strEmptyText)
+						&& (FixtureResourceCreateEventResourceTextCallback('FixtureEvent', undefined) === strEmptyText)
+						&& (WithoutVariables.Variables.length === 0) && (WithoutVariables.Text === strEmptyText)
+						&& (WithUndefined.Variables.length === 0) && (WithUndefined.Text === strEmptyText);
+				})()
+			)JS")->IsTrue(), "Treat omitted and undefined event resource variables like an empty object");
+
+			for (auto const& pszCallback : { "FixtureResourceCreateEventResourceTextCallback", "FixtureResourceDescribeEventResourceCallback" }) {
+				std::string const strProbe = std::string("(() => { try { ") + pszCallback + "('FixtureEvent', null); } catch (Failure) { return Failure.message.includes('expects Variables to be an object'); } return false; })()";
+				Require(Evaluate(pIsolate, strProbe.c_str())->IsTrue(), "Reject explicit null with the resource variables diagnostic");
+			}
+
 			Require(Evaluate(pIsolate, "(() => { const Descriptor = { EventName: 'FixtureEvent', EventVariables: undefined }; return FixtureResourceCustomEventFireMethodCallback.call(Descriptor, { Value: true }, true) === true; })()")->IsTrue(), "Preserve undefined custom variables and the real receiver method");
 
 			for (auto const& pszReceiver : { "{}", "{ get EventName() { throw true; } }", "{ EventName: 'FixtureEvent', get EventVariables() { throw true; } }" }) {
@@ -9239,12 +9513,27 @@ OwnCommandRecords.every((Record, unIndex) => {
 
 			Require(Evaluate(pIsolate, "(FixtureCollectionGetPlayerCallback(0) === null) && (FixtureCollectionGetPlayerCallback(99) === null) && (FixtureCollectionGetAllPlayersCallback()[0].Index === 4) && (FixtureCollectionGetPlayersByTeamCallback(3).length === 0) && (FixtureCollectionGetPlayersByTeamCallback('FixtureTeam').length === 0) && (FixtureCollectionGetTeamNumberCallback() === -1) && (FixtureCollectionGetTeamNumberCallback(null) === -1) && (FixtureCollectionGetTeamNumberCallback('UnknownTeam') === -1) && (FixtureCollectionGetTeamNameCallback(99) === '')")->IsTrue(), "Preserve player/null sentinels, team filters and configured aliases");
 
+			Require(Evaluate(pIsolate, R"js(
+(() => {
+	const ListedPlayer = FixtureCollectionGetAllPlayersCallback()[0];
+	const DirectPlayer = FixtureCollectionGetPlayerCallback(4);
+	const vecDirectKeys = Reflect.ownKeys(DirectPlayer);
+	const vecListedKeys = Reflect.ownKeys(ListedPlayer);
+	globalThis.FixtureListedPlayer = ListedPlayer;
+
+	return (ListedPlayer !== DirectPlayer) && (ListedPlayer.Index === DirectPlayer.Index) && ListedPlayer.Connected
+		&& (vecListedKeys.length === vecDirectKeys.length) && vecListedKeys.every((Key, unIndex) => Key === vecDirectKeys[unIndex])
+		&& (typeof ListedPlayer.ChangeTeam === "function") && (ListedPlayer.ChangeTeam !== DirectPlayer.ChangeTeam);
+})()
+)js")->IsTrue(), "Produce independent native Player objects with the same fields and methods in direct lookups and scans");
+
 			g_bPlayerFakeClient = true;
 			Require(Evaluate(pIsolate, "(FixtureCollectionGetBotPlayersCallback().length === 1) && (FixtureCollectionGetHumanPlayersCallback().length === 0)")->IsTrue(), "Select bot/human collections through actual filters");
 			g_bPlayerFakeClient = false;
 
 			g_bPlayerConnected = false;
 			Require(Evaluate(pIsolate, "FixtureCollectionGetAllPlayersCallback().length === 0")->IsTrue(), "Exclude disconnected player information");
+			Require(Evaluate(pIsolate, "FixtureListedPlayer.Connected === false")->IsTrue(), "Read current connection state from a retained scan result");
 			g_bPlayerConnected = true;
 
 			g_bPlayerAvailable = false;
@@ -9600,6 +9889,30 @@ OwnCommandRecords.every((Record, unIndex) => {
 			Require(SetFunction(pIsolate, LocalContext, LocalContext->Global(), "FixtureGetAllEntities", GetAllEntitiesCallback, v8::Undefined(pIsolate)), "Install the actual current entity collection callback");
 			Require(Evaluate(pIsolate, "(() => { const vecEntities = FixtureGetAllEntities(); return (vecEntities.length === 1) && (vecEntities[0].Index === 4); })()")->IsTrue(), "Compact occupied entities into a dense array with their original indexes");
 
+			Require(Evaluate(pIsolate, R"js(
+(() => {
+	const First = FixtureGetAllEntities()[0];
+	const Method = First.RemoveEntity;
+	const vecKeys = Reflect.ownKeys(First);
+	First.RemoveEntity.Probe = true;
+	delete First.RemoveEntity;
+	Object.setPrototypeOf(First, null);
+	Object.freeze(First);
+
+	const Second = FixtureGetAllEntities()[0];
+	const Descriptor = Object.getOwnPropertyDescriptor(Second, "RemoveEntity");
+	const vecSecondKeys = Reflect.ownKeys(Second);
+	return (First !== Second) && (Second.Index === 4) && (Object.getPrototypeOf(Second) === Object.prototype) &&
+		(vecKeys.length === vecSecondKeys.length) && vecKeys.every((Key, unIndex) => Key === vecSecondKeys[unIndex]) &&
+		(Descriptor.value !== Method) && (typeof Descriptor.value === "function") && !Object.hasOwn(Descriptor.value, "Probe") &&
+		Descriptor.configurable && Descriptor.enumerable && Descriptor.writable;
+})()
+)js")->IsTrue(), "Bulk entity records keep their own shape, properties and unshared functions after mutation");
+
+			v8::Local<v8::Map> const LocalEntityCache = GetOrCreateLiveRecordBlueprintCache(pIsolate, LocalContext, LiveRecordContextSlot::ENTITY);
+			v8::Local<v8::Map> const LocalPlayerCache = GetOrCreateLiveRecordBlueprintCache(pIsolate, LocalContext, LiveRecordContextSlot::PLAYER);
+			Require(!LocalEntityCache.IsEmpty() && !LocalPlayerCache.IsEmpty() && (LocalEntityCache != LocalPlayerCache), "Keep entity and Player blueprint caches separate");
+
 			for (auto const& Fault : { MessageFault::CppException, MessageFault::PendingCppException }) {
 				std::string const strExpected = (Fault == MessageFault::PendingCppException) ? "Failure === true" : "(Failure instanceof Error) && (Failure.message === 'GetAllEntitiesCallback failed with a C++ exception.')";
 				std::string const strProbe = std::string("(() => { try { FixtureGetAllEntities(); } catch (Failure) { return ") + strExpected + "; } return false; })()";
@@ -9644,7 +9957,8 @@ OwnCommandRecords.every((Record, unIndex) => {
 			constexpr int kConnectedEntityIndex = 4;
 			constexpr int kPendingExceptionValue = 1;
 			constexpr char kEngineFailureMessage[] = "Synthetic engine failure";
-			constexpr unsigned int kPostAppendFaultCall = kFixtureMaximumEntityCount + 3;
+			constexpr unsigned int kGlobalsAndEdictsCallCount = kFixtureMaximumEntityCount + 1;
+			constexpr unsigned int kPostAppendFaultCall = kGlobalsAndEdictsCallCount + 1;
 			constexpr GameEventCallbackProbe kCallbackProbes[] = {
 				{ "GetEntitiesByClassNameCallback", GetEntitiesByClassNameCallback, "'weapon_fixture'", "FixtureEntityClassGetEntitiesByClassNameCallback('weapon_fixture')[0].Index === 4" },
 				{ "FindEntityByClassNameCallback", FindEntityByClassNameCallback, "'weapon_fixture'", "FixtureEntityClassFindEntityByClassNameCallback('weapon_fixture').Index === 4" },
@@ -9706,10 +10020,55 @@ OwnCommandRecords.every((Record, unIndex) => {
 			}
 
 			g_bEdictAvailable = false;
+			Require(Evaluate(pIsolate, "(FixtureEntityClassGetAllDictionaryEntitiesCallback().Count === 0) && (FixtureEntityClassGetEntityDictionaryKeysCallback().length === 0)")->IsTrue(), "Return a zero count and no keys when the dictionary has no current edicts");
 			Require(Evaluate(pIsolate, "(FixtureEntityClassGetEntityDictionaryValuesCallback().length === 0) && (FixtureEntityClassGetEntityDictionaryEntriesCallback().length === 0)")->IsTrue(), "Return dense empty arrays when the dictionary has no current edicts");
 			g_bEdictAvailable = true;
 
 			Require(Evaluate(pIsolate, "(() => { let unSetterCalls = 0; Object.defineProperty(Array.prototype, '0', { configurable: true, set() { ++unSetterCalls; } }); try { const vecValues = FixtureEntityClassGetEntityDictionaryValuesCallback(); const vecEntries = FixtureEntityClassGetEntityDictionaryEntriesCallback(); return (unSetterCalls === 0) && Object.hasOwn(vecValues, '0') && Object.hasOwn(vecEntries, '0') && Object.hasOwn(vecEntries[0], '0') && Object.hasOwn(vecEntries[0], '1'); } finally { delete Array.prototype[0]; } })()")->IsTrue(), "Create dictionary values and both entry fields as own data properties");
+			Require(Evaluate(pIsolate, "(() => { let unSetterCalls = 0; Object.defineProperty(Object.prototype, '4', { configurable: true, set() { ++unSetterCalls; } }); try { const Dictionary = FixtureEntityClassGetAllDictionaryEntitiesCallback(); const Descriptor = Object.getOwnPropertyDescriptor(Dictionary, '4'); return (unSetterCalls === 0) && Descriptor.writable && Descriptor.configurable && Descriptor.enumerable && (Descriptor.value.Index === 4); } finally { delete Object.prototype[4]; } })()")->IsTrue(), "Create numeric dictionary keys as ordinary own data properties without calling inherited setters");
+			Require(Evaluate(pIsolate, "(() => { const Dictionary = FixtureEntityClassGetAllDictionaryEntitiesCallback(); const vecValues = FixtureEntityClassGetEntityDictionaryValuesCallback(); const vecEntries = FixtureEntityClassGetEntityDictionaryEntriesCallback(); const Record = Dictionary[4]; const Value = vecValues[0]; const Entry = vecEntries[0][1]; Record.Probe = true; return (Record !== Value) && (Value !== Entry) && (Record.RemoveEntity !== Value.RemoveEntity) && (Value.RemoveEntity !== Entry.RemoveEntity) && !Object.hasOwn(Value, 'Probe') && !Object.hasOwn(Entry, 'Probe'); })()")->IsTrue(), "Dictionary calls create independent records and methods across each output form");
+
+			const int nPreviousAdditionalIndex = g_nAdditionalEdictIndex;
+			g_nAdditionalEdictIndex = kDefaultAdditionalEdictIndex;
+			g_bAdditionalEdictAvailable = true;
+			v8::Local<v8::Value> const LocalBatchResult = Evaluate(pIsolate, R"((() => {
+	const Fresh = FixtureEntityClassGetEntityFromDictionaryCallback(4);
+	const strKeys = Object.keys(Fresh).join(",");
+	let unInheritedCalls = 0;
+	Object.defineProperty(Object.prototype, "RemoveEntity", { configurable: true, set() { ++unInheritedCalls; } });
+	try {
+		const Dictionary = FixtureEntityClassGetAllDictionaryEntitiesCallback();
+		const vecForms = [
+			[Dictionary[3], Dictionary[4]],
+			FixtureEntityClassGetEntityDictionaryValuesCallback(),
+			FixtureEntityClassGetEntityDictionaryEntriesCallback().map(Entry => Entry[1]),
+			FixtureEntityClassGetEntitiesByClassNameCallback("weapon_fixture"),
+			FixtureEntityClassGetEntityClassInstancesByNameCallback("weapon_fixture"),
+		];
+		const setMethods = new Set([Fresh.RemoveEntity]);
+		for (const vecRecords of vecForms) {
+			if (vecRecords.map(Record => Record.Index).join(",") !== "3,4") {
+				return false;
+			}
+
+			for (const Record of vecRecords) {
+				const Descriptor = Object.getOwnPropertyDescriptor(Record, "RemoveEntity");
+				if ((Object.keys(Record).join(",") !== strKeys) || (typeof Descriptor?.value !== "function") || !Descriptor.writable || !Descriptor.enumerable || !Descriptor.configurable || setMethods.has(Descriptor.value)) {
+					return false;
+				}
+
+				setMethods.add(Descriptor.value);
+			}
+		}
+
+		return (Dictionary.Count === 2) && (unInheritedCalls === 0);
+	} finally {
+		delete Object.prototype.RemoveEntity;
+	}
+})())");
+			g_bAdditionalEdictAvailable = false;
+			g_nAdditionalEdictIndex = nPreviousAdditionalIndex;
+			Require(LocalBatchResult->IsTrue(), "Retain method keys, own data descriptors and fresh function identity across entry scopes and collection calls");
 
 			g_bEntityBaseAddressAvailable = true;
 			g_bEntityHandleAvailable = true;
@@ -9751,7 +10110,9 @@ OwnCommandRecords.every((Record, unIndex) => {
 			g_pszEntityClassName = "weapon_fixture";
 
 			std::vector<int> vecEntityIndices = { kMissingEntityIndex };
-			Require(CollectEntityIndices(pIsolate, vecEntityIndices, "", "Fixture entity indices") && (vecEntityIndices == std::vector<int> { kMissingEntityIndex, kConnectedEntityIndex }), "Append accepted indexes without discarding previous output");
+			g_unBackendCalls = 0;
+			Require(CollectEntityIndices(pIsolate, vecEntityIndices, "Fixture entity indices") && (vecEntityIndices == std::vector<int> { kMissingEntityIndex, kConnectedEntityIndex }), "Append accepted indexes without discarding previous output");
+			Require(g_unBackendCalls == kGlobalsAndEdictsCallCount, "Read only globals and edicts when collecting dictionary indexes");
 			v8::Local<v8::Array> const LocalEntities = MakeEntityArrayFromIndices(pIsolate, LocalContext, vecEntityIndices);
 			Require(!LocalEntities.IsEmpty() && (LocalEntities->Length() == 1), "Skip absent indexes while rebuilding a compact entity array");
 			Require(ContainsString({ "first", "second" }, "second") && !ContainsString({ "first", "second" }, "missing"), "Match complete class names in the actual string helper");
@@ -9766,7 +10127,7 @@ OwnCommandRecords.every((Record, unIndex) => {
 				bool bCppFailureCaught = false;
 
 				try {
-					CollectEntityIndices(pIsolate, vecEntityIndices, "", "Fixture entity indices");
+					CollectEntityIndices(pIsolate, vecEntityIndices, "Fixture entity indices");
 				} catch (std::runtime_error const& Failure) {
 					bCppFailureCaught = (Fault == BackendFault::RuntimeError) && (std::strcmp(Failure.what(), kEngineFailureMessage) == 0);
 				} catch (const int nFailure) {
@@ -10020,7 +10381,7 @@ OwnCommandRecords.every((Record, unIndex) => {
 				EntityDatamapsGetSignedProperty<std::int32_t>,
 				EntityDatamapsGetUnsignedProperty<std::uint32_t>,
 				EntityDatamapsGetBooleanProperty,
-				EntityDatamapsGetCharProperty,
+				EntityDatamapsGetCharacterProperty,
 				EntityDatamapsGetFloatProperty,
 				EntityDatamapsGetDoubleProperty,
 				EntityDatamapsGetStringIDProperty,
@@ -10046,7 +10407,7 @@ OwnCommandRecords.every((Record, unIndex) => {
 				EntityDatamapsSetSignedProperty<std::int32_t>,
 				EntityDatamapsSetUnsignedProperty<std::uint32_t>,
 				EntityDatamapsSetBooleanProperty,
-				EntityDatamapsSetCharProperty,
+				EntityDatamapsSetCharacterProperty,
 				EntityDatamapsSetFloatProperty,
 				EntityDatamapsSetDoubleProperty,
 				EntityDatamapsSetStringIDProperty,
@@ -14549,8 +14910,10 @@ OwnCommandRecords.every((Record, unIndex) => {
 				auto* const pIsolate = CallbackInformation.GetIsolate();
 				v8::Local<v8::Context> const LocalContext = pIsolate->GetCurrentContext();
 				const int nMode = CallbackInformation[0].As<v8::Int32>()->Value();
+				const bool bCachePropertyNames = CallbackInformation[1]->IsTrue();
+				TraceEntityPropertyNames const PropertyNames = bCachePropertyNames ? MakeTraceEntityPropertyNames(pIsolate) : TraceEntityPropertyNames {};
 				FixtureTraceRecordEntity Entity((nMode == 0) ? kValidHandle : kInvalidHandle);
-				v8::Local<v8::Object> const LocalEntity = MakeTraceEntityObject(pIsolate, LocalContext, (nMode == 2) ? nullptr : &Entity);
+				v8::Local<v8::Object> const LocalEntity = MakeTraceEntityObject(pIsolate, LocalContext, (nMode == 2) ? nullptr : &Entity, bCachePropertyNames ? &PropertyNames : nullptr);
 				if (LocalEntity.IsEmpty()) {
 					ThrowError(pIsolate, "Fixture trace entity creation failed.");
 					return;
@@ -14578,8 +14941,9 @@ OwnCommandRecords.every((Record, unIndex) => {
 						});
 					}
 
-					for (let unMode = 0; unMode < 3; ++unMode) {
-						const Entity = FixtureCreateTraceEntity(unMode);
+					for (let unCase = 0; unCase < 6; ++unCase) {
+						const unMode = unCase % 3;
+						const Entity = FixtureCreateTraceEntity(unMode, unCase >= 3);
 						if ((Object.getPrototypeOf(Entity) !== Object.prototype) || (Object.keys(Entity).length !== vecNames.length) || !vecNames.every(strName => {
 							const Descriptor = Object.getOwnPropertyDescriptor(Entity, strName);
 							return Descriptor && Object.hasOwn(Descriptor, "value") && Descriptor.writable && Descriptor.enumerable && Descriptor.configurable;
@@ -14609,6 +14973,36 @@ OwnCommandRecords.every((Record, unIndex) => {
 		}
 
 		void CheckTraceOwnedResultProperties(v8::Isolate* const pIsolate) {
+			constexpr v8::FunctionCallback kCreateIndexArray = [](v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) -> void {
+				constexpr std::size_t kIndexPatternLength = 7;
+
+				auto* const pIsolate = CallbackInformation.GetIsolate();
+				v8::Local<v8::Context> const LocalContext = pIsolate->GetCurrentContext();
+				if (!CallbackInformation[0]->IsInt32()) {
+					return;
+				}
+
+				const int nIndexCount = CallbackInformation[0].As<v8::Int32>()->Value();
+				if (nIndexCount < 0) {
+					return;
+				}
+
+				const std::size_t unIndexCount = static_cast<std::size_t>(nIndexCount);
+				std::vector<int> vecIndexes(unIndexCount);
+				for (std::size_t unIndex = 0; unIndex < unIndexCount; ++unIndex) {
+					vecIndexes[unIndex] = static_cast<int>(unIndex % kIndexPatternLength) - 1;
+				}
+
+				v8::Local<v8::Array> const LocalIndexes = MakeTraceEntityIndexArray(pIsolate, LocalContext, vecIndexes);
+				if (!LocalIndexes.IsEmpty()) {
+					CallbackInformation.GetReturnValue().Set(LocalIndexes);
+				}
+			};
+
+			v8::Local<v8::Context> const LocalContext = pIsolate->GetCurrentContext();
+			v8::Local<v8::Function> LocalCreateIndexArray {};
+			Require(v8::Function::New(LocalContext, kCreateIndexArray).ToLocal(&LocalCreateIndexArray) && SetRecordProperty(pIsolate, LocalContext, LocalContext->Global(), "FixtureCreateTraceIndexArray", LocalCreateIndexArray), "Bind the actual trace array builder");
+
 			Require(Evaluate(pIsolate, R"((() => {
 				const strTraceOwnProbeMode = "All";
 				const CheckRecord = (strMode, vecNames, GetRecord, Prototype = Object.prototype) => {
@@ -14654,6 +15048,20 @@ OwnCommandRecords.every((Record, unIndex) => {
 					&& CheckRecord("Surface", ["Name", "SurfaceProperties", "Flags"], () => FixtureTraceResult(null).Surface)
 					&& CheckRecord("Result", ["StartPosition", "EndPosition", "Plane", "Fraction", "Contents", "DisplacementFlags", "AllSolid", "StartSolid", "Hit", "HitWorld", "HitNonWorldEntity", "EntityIndex", "FractionLeftSolid", "Surface", "HitGroup", "PhysicsBone", "Hitbox", "Entity"], () => FixtureTraceResult(null))
 					&& CheckRecord("Array", ["0"], () => {
+						// Cover empty, stack, batched and general paths, including both capacity boundaries.
+						for (const unCount of [0, 1, 64, 65, 65535, 65536]) {
+							const vecIndexes = FixtureCreateTraceIndexArray(unCount);
+							if (!Array.isArray(vecIndexes) || (Object.getPrototypeOf(vecIndexes) !== Array.prototype) || (vecIndexes.length !== unCount)) {
+								return null;
+							}
+
+							for (let unIndex = 0; unIndex < unCount; ++unIndex) {
+								if (!Object.hasOwn(vecIndexes, unIndex) || (vecIndexes[unIndex] !== ((unIndex % 7) - 1))) {
+									return null;
+								}
+							}
+						}
+
 						const vecEntities = FixturePointContents({ X: 1, Y: 2, Z: 3 }).Entities;
 
 						return ((vecEntities.length === 1) && (vecEntities[0] === 7)) ? vecEntities : null;
@@ -15088,7 +15496,8 @@ OwnCommandRecords.every((Record, unIndex) => {
 					}
 
 					g_unMessageCalls = 0;
-					g_unMessageFaultCall = kTraceCallbackMessageFaultCall;
+					// The enumerator resolved its keys before entry; the diagnostic is the first string call.
+					g_unMessageFaultCall = kFirstMessageFaultCall;
 					g_MessageFault = (nFaultMode == kPendingNativeExceptionFaultMode) ? MessageFault::PendingCppException : (nFaultMode == kNativeExceptionFaultMode) ? MessageFault::CppException : MessageFault::None;
 
 					const bool bContinue = Enumerator.EnumEntity(nullptr);
@@ -17130,7 +17539,7 @@ OwnCommandRecords.every((Record, unIndex) => {
 						Require(CallbackInformation[1]->Int32Value(LocalContext).To(&g_nFixtureBitBufferFailureMode), "Read controlled conversion-failure mode");
 					}
 
-					bParsed = GetBitBufferStateFromValue(pIsolate, LocalContext, CallbackInformation[0], State);
+					bParsed = ParseBitBufferStateFromValue(pIsolate, LocalContext, CallbackInformation[0], State);
 					if (!bParsed) {
 						g_nFixtureBitBufferFailureMode = 0;
 
@@ -17405,6 +17814,16 @@ OwnCommandRecords.every((Record, unIndex) => {
 			CollectKeyValuesHierarchy(&Root, vecHierarchy);
 			Require((vecHierarchy.size() == kExpectedHierarchyNodeCount) && IsKeyValuesAddressCollected(vecHierarchy, &Root) && IsKeyValuesAddressCollected(vecHierarchy, &Descendant) && !IsKeyValuesAddressCollected(vecHierarchy, &SeparateRoot), "Collect complete owned hierarchy for ancestor-cycle rejection without linking or changing nodes");
 			Require((Root.m_pFirstSubKey == &Descendant) && !Root.m_pNextKey && !Descendant.m_pFirstSubKey && !Descendant.m_pNextKey, "Hierarchy inspection preserves SDK link state");
+
+			FixtureKeyValuesHierarchyNode Leaf {};
+			FixtureKeyValuesHierarchyNode Sibling {};
+			Descendant.m_pFirstSubKey = &Leaf;
+			Descendant.m_pNextKey = &Sibling;
+			vecHierarchy.clear();
+			CollectKeyValuesHierarchy(&Root, vecHierarchy);
+
+			std::vector<FixtureKeyValuesHierarchyNode*> const vecExpectedHierarchy { &Root, &Descendant, &Leaf, &Sibling };
+			Require(vecHierarchy == vecExpectedHierarchy, "Collect a branching hierarchy once per node in child-before-sibling order");
 		}
 
 		void CheckFilesystemTruncation(v8::Isolate* const pIsolate) {
@@ -17825,6 +18244,59 @@ OwnCommandRecords.every((Record, unIndex) => {
 			Require(GetEntityPropertiesIntegerStorageTypeFromEngine(static_cast<IVEngineServer*>(nullptr), &g_PropertySendProperty) == EntityPropertiesIntegerStorageType::Unsupported, "Reject an unavailable engine instead of inferring a default storage width");
 		}
 
+		void CheckDatamapFieldLookupOrder() {
+			constexpr int kFirstEmbeddedOffset = 0x20;
+			constexpr int kSecondEmbeddedOffset = 0x40;
+			constexpr int kNestedFieldOffset = 0x8;
+			constexpr char kEmbeddedNullQuery[] = "Nested\0suffix";
+
+			typedescription_t arrEmbeddedFields[3] {};
+			arrEmbeddedFields[0].fieldName = "First.Nested";
+			arrEmbeddedFields[1].fieldName = "Nested";
+			arrEmbeddedFields[1].externalName = "NestedAlias";
+			arrEmbeddedFields[1].fieldOffset[TD_OFFSET_NORMAL] = kNestedFieldOffset;
+			arrEmbeddedFields[2].externalName = "UnnamedAlias";
+			datamap_t Embedded {};
+			Embedded.dataDesc = arrEmbeddedFields;
+			Embedded.dataNumFields = static_cast<int>(std::size(arrEmbeddedFields));
+
+			typedescription_t arrRootFields[3] {};
+			arrRootFields[0].fieldName = "First";
+			arrRootFields[0].fieldType = FIELD_EMBEDDED;
+			arrRootFields[0].fieldOffset[TD_OFFSET_NORMAL] = kFirstEmbeddedOffset;
+			arrRootFields[0].td = &Embedded;
+			arrRootFields[1].fieldName = "Nested";
+			arrRootFields[2].fieldName = "Second";
+			arrRootFields[2].fieldType = FIELD_EMBEDDED;
+			arrRootFields[2].fieldOffset[TD_OFFSET_NORMAL] = kSecondEmbeddedOffset;
+			arrRootFields[2].td = &Embedded;
+			datamap_t Root {};
+			Root.dataDesc = arrRootFields;
+			Root.dataNumFields = static_cast<int>(std::size(arrRootFields));
+
+			typedescription_t BaseField {};
+			BaseField.fieldName = "BaseOnly";
+			datamap_t Base {};
+			Base.dataDesc = &BaseField;
+			Base.dataNumFields = 1;
+			Root.baseMap = &Base;
+			Base.baseMap = &Root;
+
+			EntityDatamapsFieldInformation FieldInformation {};
+			auto const CheckField = [&Root, &FieldInformation](std::string const& strQuery, typedescription_t* const pField, const int nOffset, std::string_view const strvPath) {
+				Require(EntityDatamapsFindFieldInformation(&Root, strQuery, FieldInformation) && (FieldInformation.m_pTypeDescription == pField) && (FieldInformation.m_nFieldOffset == nOffset) && (FieldInformation.m_strFieldPath == strvPath), "Preserve datamap field path, offset and depth-first precedence");
+			};
+			CheckField("Nested", &arrEmbeddedFields[1], kFirstEmbeddedOffset + kNestedFieldOffset, "First.Nested");
+			CheckField("First.Nested", &arrEmbeddedFields[1], kFirstEmbeddedOffset + kNestedFieldOffset, "First.Nested");
+			CheckField("NestedAlias", &arrEmbeddedFields[1], kFirstEmbeddedOffset + kNestedFieldOffset, "First.Nested");
+			CheckField("UnnamedAlias", &arrEmbeddedFields[2], kFirstEmbeddedOffset, "First");
+			CheckField("Second.Nested", &arrEmbeddedFields[1], kSecondEmbeddedOffset + kNestedFieldOffset, "Second.Nested");
+			CheckField("BaseOnly", &BaseField, 0, "BaseOnly");
+
+			Require(!EntityDatamapsFindFieldInformation(&Root, "Firsts.Nested", FieldInformation) && !EntityDatamapsFindFieldInformation(&Root, std::string(kEmbeddedNullQuery, sizeof(kEmbeddedNullQuery) - 1), FieldInformation), "Reject inexact field paths and embedded-null suffixes");
+			Require((FieldInformation.m_pTypeDescription == &BaseField) && (FieldInformation.m_strFieldPath == "BaseOnly"), "A failed datamap search preserves the result through a cyclic base chain");
+		}
+
 		void CheckDatamapCallbacks(v8::Isolate* const pIsolate) {
 			constexpr int kOutputFieldOffset = 0x10;
 			constexpr unsigned int kFirstFaultCall = 1;
@@ -17861,6 +18333,8 @@ OwnCommandRecords.every((Record, unIndex) => {
 			ArrayOffsets.fieldOffset[TD_OFFSET_PACKED] = 0x11;
 			ArrayOffsets.flatOffset[TD_OFFSET_NORMAL] = 0x13;
 			Require((EntityDatamapsGetTypeDescriptionFlatOffset(&ScalarOffsets) == 0xB) && (EntityDatamapsGetTypeDescriptionPackedOffset(&ScalarOffsets) == -1) && (EntityDatamapsGetTypeDescriptionFlatOffset(&ArrayOffsets) == 0x13) && (EntityDatamapsGetTypeDescriptionPackedOffset(&ArrayOffsets) == 0x11), "Preserve scalar and array SDK offset shapes");
+
+			CheckDatamapFieldLookupOrder();
 
 			CheckDatamapComponentViewsAndInputs(pIsolate);
 
@@ -18912,6 +19386,11 @@ namespace SourceJS {
 	}
 
 	namespace {
+		// This fixture exercises real V8 dispatch with profiling inactive.
+		v8::MaybeLocal<v8::Value> CallProfiledFunction(V8Runtime const&, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Function> const LocalFunction, v8::Local<v8::Value> const LocalReceiver, const int nArgumentCount, v8::Local<v8::Value>* const pArguments, std::string_view) {
+			return LocalFunction->Call(LocalContext, LocalReceiver, nArgumentCount, pArguments);
+		}
+
 @RUNTIME_REQUIRE_HELPERS@
 
 @RUNTIME_COMMONJS_EXPORT_INITIALIZERS@
@@ -19051,7 +19530,7 @@ namespace SourceJS {
 			Information.GetReturnValue().Set(false);
 		}
 
-		bool CheckFixtureCommandPayload(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Function> const LocalCallback) {
+		bool CheckFixtureCommandPayload(V8Runtime const& Runtime, v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Function> const LocalCallback) {
 			constexpr int kClientIndex = 7;
 			constexpr std::uint32_t kArgumentCount = 2;
 
@@ -19061,7 +19540,7 @@ namespace SourceJS {
 			bool bBlocksCommand = false;
 			SetGlobal(pIsolate, LocalContext, "g_LastCommandPayload", v8::Undefined(pIsolate));
 
-			if (!CallCommandCallback(pIsolate, LocalContext, LocalCallback, "FixtureKind", "FixtureCommand", "FixtureCommand Alpha Beta", kClientIndex, vecArguments, &strMessage, &bTeamOnly, bBlocksCommand) || !bBlocksCommand) {
+			if (!CallCommandCallback(Runtime, pIsolate, LocalContext, LocalCallback, "FixtureKind", "FixtureCommand", "FixtureCommand Alpha Beta", kClientIndex, vecArguments, &strMessage, &bTeamOnly, bBlocksCommand) || !bBlocksCommand) {
 				return false;
 			}
 
@@ -19116,7 +19595,7 @@ namespace SourceJS {
 				return CheckFixtureEventView(pIsolate, LocalContext, Runtime, Event);
 			};
 			auto CommandFactory = [&]() -> bool {
-				return CheckFixtureCommandPayload(pIsolate, LocalContext, LocalCommandCallback);
+				return CheckFixtureCommandPayload(Runtime, pIsolate, LocalContext, LocalCommandCallback);
 			};
 			auto RecordResult = [&Results](const bool bPassed) -> void {
 				++Results.m_unRecordCasesRun;

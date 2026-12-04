@@ -44,8 +44,8 @@ function AssertExtractorContracts() {
 
 function AssertIteratorContracts(strSource) {
 	const strIndexReader = ExtractFunction(strSource, "bool GetEntityIndexFromValue(");
-	g_Assert.match(strIndexReader, /if \(IndexTryCatch\.HasCaught\(\)\) \{\s*IndexTryCatch\.ReThrow\(\);\s*return false;/);
-	g_Assert.ok(strIndexReader.indexOf("nEntityIndexOut = nEntityIndex;") > strIndexReader.indexOf("IndexTryCatch.ReThrow();"));
+	g_Assert.match(strIndexReader, /if \(IndexConversionFailure\.HasCaught\(\)\) \{\s*IndexConversionFailure\.ReThrow\(\);\s*return false;/);
+	g_Assert.ok(strIndexReader.indexOf("nEntityIndexOut = nEntityIndex;") > strIndexReader.indexOf("IndexConversionFailure.ReThrow();"));
 
 	const strCollector = ExtractFunction(strSource, "bool CollectPlayerEntityIndices(");
 	g_Assert.ok(!strCollector.includes("void AddUniqueRecipientEntityIndex("));
@@ -121,8 +121,8 @@ AssertExtractorContracts();
 
 AssertIteratorContracts(g_strSource);
 
-AssertRegression("bool GetEntityIndexFromValue(", "if (IndexTryCatch.HasCaught())", "if (false)");
-AssertRegression("bool GetEntityIndexFromValue(", "IndexTryCatch.ReThrow();", "IndexTryCatch.Reset();");
+AssertRegression("bool GetEntityIndexFromValue(", "if (IndexConversionFailure.HasCaught())", "if (false)");
+AssertRegression("bool GetEntityIndexFromValue(", "IndexConversionFailure.ReThrow();", "IndexConversionFailure.Reset();");
 AssertRegression("bool CollectPlayerEntityIndices(", "(pEdict && !pEdict->IsFree()) ?", "pEdict ?");
 AssertRegression("bool CollectPlayerEntityIndices(", "for (std::size_t unEntityIndex", "for (int unEntityIndex");
 

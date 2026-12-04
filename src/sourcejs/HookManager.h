@@ -45,6 +45,7 @@ namespace SourceJS {
 		// Empty names are ignored; detached managers still count observations. Allocation/runtime failures may throw.
 		// Copies input strings before mutation; nested Emit or Shutdown may change the registry during dispatch.
 		void Emit(std::string const& strHookName, std::string const& strPayload);
+		void EmitTick();
 
 	public:
 		// Borrows the manager's vector. Do not retain element references across Emit or Shutdown.
@@ -52,6 +53,7 @@ namespace SourceJS {
 
 	private:
 		HookRecord& FindOrCreateHook(std::string const& strHookName, std::string const& strHookKind);
+		void RecordDispatch(std::string const& strDispatchHookName);
 
 	private:
 		V8Runtime* m_pV8Runtime;

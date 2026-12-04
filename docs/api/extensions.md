@@ -1,16 +1,18 @@
 # `require("extensions")`
 
-> Warning: this page is maintained by hand from `ExtensionManager` and the native V8 binding. Keep lifecycle, selector, filesystem, and return-value details synchronized with the implementation.
+> AI navigation: start with Lifecycle and Selectors before using the extension commands. See Errors and ownership for failed cleanup.
 
-The `extensions` module controls native SourceJS extension libraries. It lists loaded libraries and any awaiting cleanup, loads a named extension directly from disk, unloads or reloads active libraries, and persists disabled names across server restarts. ABI 3 extensions publish native V8 callbacks that plugins load through `require()`.
+Use `extensions` to inspect native SourceJS libraries, including those
+awaiting cleanup, and manage their lifecycle. Disabling an extension
+persists its name across restarts. ABI 3 extensions can publish modules
+with native V8 callbacks for plugins to load through `require()`.
 
-Use this module for administrative tooling on the game thread. Library loading, filesystem access, and extension callbacks run synchronously; they are not worker-queue requests. Do not perform these operations every tick or unload an extension that any loaded plugin or extension still needs.
-
-Related documentation:
-
-- [Extension model](../architecture.md#extension-model)
-- [`sjs extensions` commands](../runtime-commands.md#extensions)
-- [Runtime paths](paths.md)
+Run administrative operations on the game thread. Library loading,
+filesystem access, and extension callbacks are synchronous. Release
+dependent plugin and extension references before unloading a library.
+[Extension model](../architecture.md#extension-model) ·
+[`sjs extensions` commands](../runtime-commands.md#extensions) ·
+[Runtime paths](paths.md)
 
 ## Contents
 
@@ -43,7 +45,7 @@ const {
 	UnloadExtension,
 } = require("extensions");
 
-const g_VerifyExtensionOperations = () => {
+function VerifyExtensionOperations() {
 	const vecExtensionOperations = [
 		DisableExtension,
 		EnableExtension,
@@ -59,16 +61,18 @@ const g_VerifyExtensionOperations = () => {
 			throw new Error("The native extensions module has an incomplete lifecycle surface.");
 		}
 	}
-};
+}
 
-g_VerifyExtensionOperations();
+VerifyExtensionOperations();
 ```
 
-The package exports a context-local API object backed by the native module. It exposes the eight PascalCase function names below without lowercase aliases, a default export, a discovery snapshot, or a JavaScript fallback manager.
+Import binds all eight functions from the installed native module. It
+throws if the module or any required function is unavailable. Each plugin
+context gets its own API object backed by the runtime extension manager.
 
 ## Extension layout
 
-An extension name identifies a directory below `addons/sourcejs/extensions`:
+An extension name identifies a directory below `addons/sourcejs/extensions`.
 
 ```text
 addons/sourcejs/extensions/echo/
@@ -84,107 +88,161 @@ addons/sourcejs/extensions/echo/
 			echo.so
 ```
 
-Without an explicit manifest `Binary` field, SourceJS first checks `bin/<platform>-<architecture>/<name>.dll` on Windows or `.so` on Linux, then falls back to `bin/<name>.dll` or `.so`. A relative `Binary` value in `extension.json` overrides that default. The manager does not sandbox an overridden binary path; install only trusted manifests and native libraries.
+An optional `extension.json` must be a valid UTF-8 JSON object. Use at most
+one top-level `Binary` string and one `Autoload` boolean. The loader rejects
+legacy `binary` and `autoload` keys, including manifests that also contain
+the current keys. The directory determines the extension name.
 
-`Autoload` defaults to `true`. Setting `"Autoload": false` keeps the extension available for an explicit `LoadExtension()` or `EnableExtension()` call while excluding it from startup and `ReloadAllExtensions()` scans. The runtime ZIP includes no native extension examples or headers; clone the repository to develop an extension. Controls are case-sensitive: manifests containing legacy `binary` or `autoload` keys are rejected before loading a native library, even when the canonical controls are also present. Rename these controls to `Binary` and `Autoload`; there are no aliases. This avoids silently replacing an old binary override or enabling startup loading after ignoring `autoload: false`. Descriptive `Name` and `Description` keys do not control loading; the directory still selects the extension name.
+If the `Binary` field is absent or empty, SourceJS looks for `<name>.dll`
+or `<name>.so` in `bin/<platform>-<architecture>/` first and falls back
+to `bin/` if the first candidate is absent. A non-empty `Binary` sets a
+path relative to the extension directory. Absolute paths and `..`
+components are rejected.
+Both the path and its resolved target must end in `.dll` on Windows or
+`.so` on Linux. The manifest and library must resolve inside the extension
+directory, including when links or junctions are involved. Install only
+extensions you trust to run native code in the server process.
 
-The library exports `SourceJS_GetNativeExtensionAPI` and must match the requested ABI version, record size and V8 ABI tag. Compile it with the headers, architecture and V8 feature configuration of the host; do not link a second V8 engine. ABI 2 binaries are rejected and must be rebuilt.
+`Autoload` defaults to `true`. Set it to `false` to skip automatic startup
+and `ReloadAllExtensions()` scans while keeping explicit loading available.
+Copies under `extensions/disabled` also require explicit loading, such as
+`sjs extensions load disabled/<name>`. The normal and disabled copies share
+one state record and the same `extensions/<name>/...` module names. Only one
+copy can be loaded at a time. An unreadable or invalid manifest blocks both
+automatic and explicit loading. Consult the server log for details.
 
-The load context, its strings and the local context handle are borrowed until the callback returns. The root path is the addon root in native narrow filesystem encoding; SDK branch, platform and architecture are ASCII. Native code is trusted server code. Callbacks must not re-enter the extension manager or let C++ exceptions escape. A load callback that returns false must clean up its own partial state. Unload must release extension-owned persistent handles, unregister external callbacks and stop or join owned work. Do not install process-wide V8 callbacks or use the extension isolate on another thread.
+The library exports `SourceJS_GetNativeExtensionAPI` and must match the
+host's ABI version, record size, and V8 ABI tag. Build ABI 3 extensions with
+the host's headers, architecture, toolchain ABI, and V8 build features.
+Use the V8 engine provided by the host. The repository provides the public
+headers and native examples for development.
+[Extension ABI header](../../src/sourcejs/public/ISourceJSExtension.h)
+
+The load context, its strings, and the local context handle are borrowed
+until the callback returns. The addon root uses the host filesystem's
+narrow encoding. SDK branch, platform, and architecture use ASCII.
+Callbacks run on the owning game thread and must avoid re-entering the
+manager or letting C++ exceptions escape. A load callback that returns
+`false` must clean up partial state itself. Unload must release owned
+persistent handles, unregister external callbacks, and finish owned work.
+Keep V8 operations within the extension's isolate and owning thread and
+leave process-wide V8 callbacks to the host.
 
 ## JavaScript modules
 
-An ABI 3 library registers real C++ V8 callbacks through `m_pGetModuleCount`
-and `m_pGetModule`. The host reads the descriptor table at load time. It
-requires 1–128 modules per extension and 1–256 functions per module, with no
-duplicate names or missing callbacks. Module names are slash-separated ASCII
-paths using letters, digits, `_`, `-`, and `.`, with no empty, `.` or `..`
-segments. Function names start with an uppercase letter and use only ASCII
-letters, digits and `_`. Individual names are shorter than 256 bytes.
+An ABI 3 library supplies native V8 callbacks through `m_pGetModuleCount`
+and `m_pGetModule`. SourceJS reads the descriptors at load time. Each
+extension must provide 1–128 uniquely named modules. Each module must
+provide 1–256 uniquely named functions with a callback for each. Module and
+function names must be shorter than 256 bytes.
 
-Each loaded extension owns one V8 isolate and context. Its callbacks may
-include `v8.h` and use the same V8 engine as SourceJS inside that isolate.
-The library does not supply JavaScript source. SourceJS publishes host-owned
-functions under `extensions/<extension-name>/<module-name>` and caches them
-per plugin context. Package files cannot shadow that reserved namespace.
+Module names consist of slash-separated segments built from ASCII letters,
+digits, `_`, `-`, and `.`. Each segment must be non-empty and different from
+`.` and `..`. Function names begin with an uppercase letter and continue with
+ASCII letters, digits, or `_`.
+
+Each loaded extension owns a V8 isolate and context. SourceJS wraps its
+callbacks in host functions, publishes them under the reserved namespace
+`extensions/<extension-name>/<module-name>`, and caches the modules per
+plugin context.
+
+Build and load the native example before running this snippet.
+[Echo extension](../../examples/extensions/echo/README.md)
 
 ```js
 const { Echo } = require("extensions/echo/echo");
 
-const g_strEchoValue = Echo("SourceJS");
-if (g_strEchoValue !== "SourceJS") {
+const g_strEchoInput = "SourceJS";
+const g_strEchoResult = Echo(g_strEchoInput);
+if (g_strEchoResult !== g_strEchoInput) {
 	throw new Error("The extension did not return the supplied value.");
 }
 ```
 
-Build and load the [native example](../../examples/extensions/echo/README.md)
-before running this snippet. Calls are synchronous on the game thread. They
-copy arguments and results through V8 structured cloning, preserving numeric
-types, `BigInt`, typed-array bytes, and object graphs without sharing
-identity or backing memory. There is no transfer list or host object
-serializer. Functions, promises, shared memory and native wrappers with
-internal fields cannot cross. Do not pass engine handles as a way to share
-live objects. Calls accept at most 1,024 arguments; each serialized payload
-is limited to 16 MiB. Callbacks receive ordinary arguments, not the plugin's
-`this`. SourceJS does not pump extension microtasks or deliver asynchronous
-results across this boundary. Extensions should avoid blocking the game thread.
+Calls run synchronously on the game thread. V8 structured cloning copies
+arguments and results between isolates, preserving values such as `bigint`,
+typed-array bytes, and object graphs in separate storage. SourceJS accepts
+up to 1,024 arguments and limits each serialized input or result to 16 MiB.
+Finish any work needed for the result inside the callback. SourceJS
+serializes the value returned by the direct call. The boundary rejects
+functions, promises, shared memory, and native wrappers with internal fields.
 
-An unload invalidates the cached module and permanently revokes all of its
-host functions, including references that a plugin already saved. A later
-load publishes new functions with different IDs. Old functions throw
-instead of calling the replacement. Previously copied data is still usable.
-An unload requested during an active call is rejected; retry after it
-returns. On success, SourceJS calls the cleanup callback in the extension
-isolate, clears host-owned persistent handles, destroys the isolate, and
-only then releases its native library handle. If cleanup fails, the
-functions stay revoked and the library is retained for a cleanup retry.
-If another owner keeps a loader reference, SourceJS does not decrement
-that reference or report successful removal. Release it and retry unload.
+An unload invalidates the cached module and permanently revokes its host
+functions. Saved function references throw on future calls. A later load
+publishes new functions with new IDs. Data already copied into the plugin
+context stays usable.
+
+Retry an unload requested during an active call after that call returns.
+During cleanup, SourceJS invokes the unload callback in the extension
+isolate, clears its persistent handles, destroys the isolate, and releases
+its library handle. On failure it retains the library for a cleanup retry
+and keeps its functions revoked. If another owner still holds a loader
+reference, release that reference before retrying.
 
 ## Lifecycle
 
-During SourceJS startup, the manager scans the extension root and attempts to load each directory whose name is not in the disabled-name list stored in `addons/sourcejs/data/ExtensionsState.json` and whose manifest permits autoload. This host-managed state file contains extension names, not paths. Duplicate valid entries are ignored, but malformed state or an invalid name rejects the entire file after the in-memory disabled set has been cleared; no names from that file remain disabled. This scan is not exposed as a discovery list: `GetLoadedExtensions()` contains active records only.
+At startup SourceJS scans the extension root for directories whose
+manifests permit autoload. It skips records with `Disabled: true` in
+`addons/sourcejs/data/ExtensionsState.json`. A missing state file or
+record means enabled. An invalid or unreadable state file blocks new
+loads. `GetLoadedExtensions()` reports the current records, including
+libraries awaiting cleanup.
 
-An unload removes the active record. A later `LoadExtension(strExtensionName)` constructs a new record from the directory and manifest on disk. `ReloadAllExtensions()` unloads the active set, rescans the extension root, and loads every enabled directory whose manifest permits autoload.
+A successful unload removes the record. A subsequent load reads the
+directory and manifest again. `ReloadAllExtensions()` attempts to unload
+each current record, then runs the same load scan as startup.
 
 ## Selectors
 
-`LoadExtension(strExtensionName)` accepts only an extension directory name. A decimal string is rejected because loading by a stale list position could select a different library after another unload.
+`LoadExtension(strExtensionName)` takes a directory name or
+`disabled/<name>`. It rejects decimal strings.
 
-`UnloadExtension`, `ReloadExtension`, `DisableExtension`, and `EnableExtension` accept either an exact name or a selector string:
+`UnloadExtension()`, `ReloadExtension()`, `DisableExtension()`, and
+`EnableExtension()` take one of the following selectors.
 
-- the exact extension name;
-- a one-based decimal string from the current `GetLoadedExtensions()` order, such as `"2"`.
+- The exact extension name or `disabled/<name>` for the copy under
+  `extensions/disabled`.
+- A one-based decimal string from the current `GetLoadedExtensions()`
+  order, such as `"2"`.
 
-Use the exact name whenever the extension is not loaded. In particular, a disabled extension is absent from `GetLoadedExtensions()`, so `EnableExtension` normally needs its directory name rather than its former index.
+Refresh the list before selecting by index. Unloading can move the other
+records. To enable an extension absent from the list, use its name.
 
 ## Exports
 
 | Export | Signature | Result | Behavior |
 | --- | --- | --- | --- |
-| `GetLoadedExtensions` | `GetLoadedExtensions()` | `string[]` | Current active-extension display lines, or `["No extensions loaded."]`. |
-| `LoadExtension` | `LoadExtension(strExtensionName)` | `boolean` | Loads one enabled extension directory by name; an already loaded name succeeds. |
-| `UnloadExtension` | `UnloadExtension(strExtensionSelector)` | `boolean` | Calls the unload callback, closes the library, and removes its active record. |
-| `ReloadExtension` | `ReloadExtension(strExtensionSelector)` | `boolean` | Resolves an active record, unloads it, then loads the same name from disk. |
-| `UnloadAllExtensions` | `UnloadAllExtensions()` | `true` | Attempts to unload every active extension; continues after individual unload failures. |
+| `GetLoadedExtensions` | `GetLoadedExtensions()` | `string[]` | Display lines for loaded or cleanup-pending extensions, or `["No extensions loaded."]`. |
+| `LoadExtension` | `LoadExtension(strExtensionName)` | `boolean` | Loads one extension directory. Returns `true` if that copy is already loaded. |
+| `UnloadExtension` | `UnloadExtension(strExtensionSelector)` | `boolean` | Attempts cleanup and library release. Removes the record on success. |
+| `ReloadExtension` | `ReloadExtension(strExtensionSelector)` | `boolean` | Unloads the selected record, then loads the same copy from disk if unload succeeds. |
+| `UnloadAllExtensions` | `UnloadAllExtensions()` | `true` | Attempts to unload every current record and continues after individual failures. |
 | `ReloadAllExtensions` | `ReloadAllExtensions()` | `true` | Attempts to unload all, rescans disk, and attempts to load every enabled directory whose manifest permits autoload. |
-| `DisableExtension` | `DisableExtension(strExtensionSelector)` | `boolean` | Unloads the selected extension when active, marks its name disabled, and attempts to save the disabled set. |
-| `EnableExtension` | `EnableExtension(strExtensionSelector)` | `boolean` | Clears the disabled name and immediately loads the extension. |
+| `DisableExtension` | `DisableExtension(strExtensionSelector)` | `boolean` | Unloads the selected extension when active and saves `Disabled: true`. |
+| `EnableExtension` | `EnableExtension(strExtensionSelector)` | `boolean` | Saves `Disabled: false` and immediately attempts to load the extension. |
 
-The complete public surface has eight function names, with no lowercase aliases.
+Name and selector arguments must be non-empty JavaScript strings. Invalid
+arguments raise an error. Individual lifecycle failures return `false`
+and have details in the server log. Native allocation or V8 installation
+failures can raise a JavaScript error.
 
-Every name or selector argument must be a non-empty JavaScript string; omitted arguments, non-strings, and empty strings raise a JavaScript error rather than being coerced. Individual load, unload, and reload failures return `false` and are logged. The bulk operations' `true` result means the operation returned normally, not that every library loaded or unloaded successfully: inspect the active list and logs. Native allocation failures and V8 installation failures may instead raise a JavaScript error.
+The bulk functions return `true` when the manager returns normally. Check
+the current list and server log for the result of each library operation.
 
 ## Inspect loaded extensions
 
-`GetLoadedExtensions()` returns console-ready text, not record objects. Each active line contains its one-based position, exact name, state, and resolved binary path.
+`GetLoadedExtensions()` returns display lines. Each shows the one-based
+position, exact directory name, and a bracketed binary path relative to
+`EXTENSION_ROOT`. When `extension.json` provides non-empty strings,
+`Version` is printed as `[Version ...]` and `Author` as its bracketed value.
+A library awaiting cleanup carries the marker `[cleanup pending]`.
 
 ```js
 const { GetLoadedExtensions } = require("extensions");
 const { LogInfo } = require("loggers");
 
-const g_InspectLoadedExtensions = () => {
-	const IsNonStringExtensionLine = (strExtensionLine) => typeof strExtensionLine !== "string";
+function InspectLoadedExtensions() {
+	const IsNonStringExtensionLine = (Line) => typeof Line !== "string";
 	const vecLoadedExtensionLines = GetLoadedExtensions();
 	if (!Array.isArray(vecLoadedExtensionLines) || vecLoadedExtensionLines.some(IsNonStringExtensionLine)) {
 		throw new Error("GetLoadedExtensions() returned an invalid result.");
@@ -193,29 +251,36 @@ const g_InspectLoadedExtensions = () => {
 	for (const strExtensionLine of vecLoadedExtensionLines) {
 		LogInfo("GetLoadedExtensions %s", strExtensionLine);
 	}
-};
+}
 
-g_InspectLoadedExtensions();
+InspectLoadedExtensions();
 ```
 
-A typical line is:
+A Windows listing can look like this.
 
 ```text
-1. echo [loaded, enabled] .../addons/sourcejs/extensions/echo/bin/windows-x86/echo.dll
+1. echo [.\echo\bin\windows-x86\echo.dll]
 ```
 
 Treat the text as an administrative display contract. Keep the extension name separately when application logic needs a stable identifier.
 
 ## Load from disk
 
-This example loads the `echo` directory directly through canonical `LoadExtension`. It works whether `echo` was already active or needs to be opened from disk.
+Load the installed `echo` extension by directory name.
 
 ```js
 const { GetLoadedExtensions, LoadExtension } = require("extensions");
 
-const g_VerifyExtensionLoad = () => {
+function VerifyExtensionLoad() {
 	const strExtensionName = "echo";
-	const HasActiveExtensionLine = (strExtensionLine) => strExtensionLine.includes(`. ${strExtensionName} [`);
+	const strListSeparator = ". ";
+
+	function HasActiveExtensionLine(strExtensionLine) {
+		const nSeparatorIndex = strExtensionLine.indexOf(strListSeparator);
+
+		return (nSeparatorIndex >= 0) && strExtensionLine.startsWith(`${strExtensionName} [`, nSeparatorIndex + strListSeparator.length);
+	}
+
 	if (!LoadExtension(strExtensionName)) {
 		throw new Error(`Could not load the ${strExtensionName} extension.`);
 	}
@@ -224,23 +289,34 @@ const g_VerifyExtensionLoad = () => {
 	if (!bExtensionActive) {
 		throw new Error(`${strExtensionName} loaded but is absent from the active list.`);
 	}
-};
+}
 
-g_VerifyExtensionLoad();
+VerifyExtensionLoad();
 ```
 
-`LoadExtension()` never selects from a cached discovery result. An already loaded name succeeds without reopening its binary or rereading the manifest. For a new load, it resolves `addons/sourcejs/extensions/<strExtensionName>` and the current platform binary at call time; use `ReloadExtension()` when an active extension must be refreshed from disk.
+A new load resolves the directory, manifest, and platform binary from disk
+at call time. To refresh an active copy after changing its binary or
+manifest, use `ReloadExtension()`.
 
 ## Unload and restore
 
-`UnloadExtension` removes the record from `GetLoadedExtensions()`. The `finally` block attempts to restore the extension even when validation fails and reports a failed restoration.
+A successful `UnloadExtension()` removes the record from the list. This
+example prepares `echo`, checks that unload removes it, and reloads it
+during cleanup even if the check fails.
 
 ```js
 const { GetLoadedExtensions, LoadExtension, UnloadExtension } = require("extensions");
 
-const g_VerifyExtensionUnloadAndRestore = () => {
+function VerifyExtensionUnloadAndRestore() {
 	const strExtensionName = "echo";
-	const HasSelectedExtensionLine = (strExtensionLine) => strExtensionLine.includes(`. ${strExtensionName} [`);
+	const strListSeparator = ". ";
+
+	function HasSelectedExtensionLine(strExtensionLine) {
+		const nSeparatorIndex = strExtensionLine.indexOf(strListSeparator);
+
+		return (nSeparatorIndex >= 0) && strExtensionLine.startsWith(`${strExtensionName} [`, nSeparatorIndex + strListSeparator.length);
+	}
+
 	if (!LoadExtension(strExtensionName)) {
 		throw new Error(`Could not prepare ${strExtensionName}.`);
 	}
@@ -274,23 +350,33 @@ const g_VerifyExtensionUnloadAndRestore = () => {
 	if (OperationFailure !== null) {
 		throw OperationFailure.Value;
 	}
-};
+}
 
-g_VerifyExtensionUnloadAndRestore();
+VerifyExtensionUnloadAndRestore();
 ```
 
-SourceJS revokes every registered binding on unload. Extensions must still release any dependencies they created outside the managed isolate before the library can be closed.
+If both the operation and restoration fail, `AggregateError` contains
+the operation failure first and the restoration failure second.
 
 ## Reload by name
 
-`ReloadExtension` resolves the active record first. It cannot reload an extension that is not loaded; use `LoadExtension` to prepare it and `GetLoadedExtensions` to validate the result.
+`ReloadExtension()` requires a current record. The example uses
+`LoadExtension()` to prepare the extension, then checks the list after
+reloading it.
 
 ```js
 const { GetLoadedExtensions, LoadExtension, ReloadExtension } = require("extensions");
 
-const g_VerifyExtensionReloadByName = () => {
+function VerifyExtensionReloadByName() {
 	const strExtensionName = "echo";
-	const HasSelectedExtensionLine = (strExtensionLine) => strExtensionLine.includes(`. ${strExtensionName} [`);
+	const strListSeparator = ". ";
+
+	function HasSelectedExtensionLine(strExtensionLine) {
+		const nSeparatorIndex = strExtensionLine.indexOf(strListSeparator);
+
+		return (nSeparatorIndex >= 0) && strExtensionLine.startsWith(`${strExtensionName} [`, nSeparatorIndex + strListSeparator.length);
+	}
+
 	if (!LoadExtension(strExtensionName)) {
 		throw new Error(`Could not prepare ${strExtensionName}.`);
 	}
@@ -302,23 +388,34 @@ const g_VerifyExtensionReloadByName = () => {
 	if (!GetLoadedExtensions().some(HasSelectedExtensionLine)) {
 		throw new Error(`${strExtensionName} disappeared after reload.`);
 	}
-};
+}
 
-g_VerifyExtensionReloadByName();
+VerifyExtensionReloadByName();
 ```
 
-The new load rereads `extension.json`, resolves the binary again, validates the ABI again, and receives a fresh native load context. Existing plugin JavaScript contexts are not recreated.
+The load phase rereads `extension.json`, resolves the binary, and validates
+the ABI again. The extension gets a fresh isolate and context. Plugins can
+load the newly published functions with another `require()`.
 
 ## Reload by current index
 
-An index is a one-based decimal string derived from the current `GetLoadedExtensions` result. Use `LoadExtension` to make the extension active, then resolve its index immediately before `ReloadExtension` because any unload can renumber later entries.
+When using a positional selector, derive it from a fresh list immediately
+before reloading. The example finds the current entry and converts its
+array position to the one-based decimal string required by the API.
 
 ```js
 const { GetLoadedExtensions, LoadExtension, ReloadExtension } = require("extensions");
 
-const g_VerifyExtensionReloadByCurrentIndex = () => {
+function VerifyExtensionReloadByCurrentIndex() {
 	const strExtensionName = "echo";
-	const IsSelectedExtensionLine = (strExtensionLine) => strExtensionLine.includes(`. ${strExtensionName} [`);
+	const strListSeparator = ". ";
+
+	function IsSelectedExtensionLine(strExtensionLine) {
+		const nSeparatorIndex = strExtensionLine.indexOf(strListSeparator);
+
+		return (nSeparatorIndex >= 0) && strExtensionLine.startsWith(`${strExtensionName} [`, nSeparatorIndex + strListSeparator.length);
+	}
+
 	if (!LoadExtension(strExtensionName)) {
 		throw new Error(`Could not prepare ${strExtensionName}.`);
 	}
@@ -333,25 +430,38 @@ const g_VerifyExtensionReloadByCurrentIndex = () => {
 	if (!ReloadExtension(strExtensionSelector)) {
 		throw new Error(`Could not reload extension selector ${strExtensionSelector}.`);
 	}
-};
+}
 
-g_VerifyExtensionReloadByCurrentIndex();
+VerifyExtensionReloadByCurrentIndex();
 ```
-
-`LoadExtension("1")` is intentionally invalid. Use the extension name for loads and the current decimal selector only for operations on active records.
 
 ## Disable and enable
 
-`DisableExtension` unloads the active library, adds its name to the in-memory disabled set, and attempts to save that set. `EnableExtension` clears the name and attempts to save before loading the directory immediately. State-file failures are logged but do not change these return values; success does not guarantee persistence across restart. A failed enable does not restore the prior disabled state. Use `GetLoadedExtensions` and the logs to observe the actual transition.
+`DisableExtension()` unloads a current record before saving
+`Disabled: true` by directory name in `ExtensionsState.json`. If unloading
+fails, it returns `false` before saving. If saving fails after a successful
+unload, it returns `false` with the library already unloaded.
 
-If unloading reports failure, `DisableExtension()` stops before marking the name disabled. A cleanup failure leaves the library loaded but its bindings revoked. Inspect the log and retry cleanup before disabling it.
+`EnableExtension()` saves `Disabled: false` first, then attempts an
+immediate load. If loading fails, the saved state still allows later
+autoload when the manifest and directory permit it.
+
+The example attempts to enable `echo` again during cleanup. Run it on a
+test extension whose final state should be enabled.
 
 ```js
 const { DisableExtension, EnableExtension, GetLoadedExtensions, LoadExtension } = require("extensions");
 
-const g_VerifyExtensionDisableAndEnable = () => {
+function VerifyExtensionDisableAndEnable() {
 	const strExtensionName = "echo";
-	const HasSelectedExtensionLine = (strExtensionLine) => strExtensionLine.includes(`. ${strExtensionName} [`);
+	const strListSeparator = ". ";
+
+	function HasSelectedExtensionLine(strExtensionLine) {
+		const nSeparatorIndex = strExtensionLine.indexOf(strListSeparator);
+
+		return (nSeparatorIndex >= 0) && strExtensionLine.startsWith(`${strExtensionName} [`, nSeparatorIndex + strListSeparator.length);
+	}
+
 	if (!LoadExtension(strExtensionName)) {
 		throw new Error(`Could not prepare ${strExtensionName}.`);
 	}
@@ -384,22 +494,26 @@ const g_VerifyExtensionDisableAndEnable = () => {
 	if (OperationFailure !== null) {
 		throw OperationFailure.Value;
 	}
-};
+}
 
-g_VerifyExtensionDisableAndEnable();
+VerifyExtensionDisableAndEnable();
 ```
 
-An enabled extension whose manifest permits autoload will be considered by the next startup scan and `ReloadAllExtensions()`. Explicit `EnableExtension()` loads immediately even with `"Autoload": false`. A disabled extension is skipped by autoload even though its directory remains on disk.
+The immediate load also runs when the manifest sets `"Autoload": false`.
 
 ## Reload every enabled extension
 
-`UnloadAllExtensions()` and `ReloadAllExtensions()` are maintenance operations. The example checks the active list after unload and uses `finally` to request an autoload scan. That scan does not restore explicitly loaded extensions whose manifests specify `"Autoload": false`; restore those by name when required.
+Stop dependent plugins before bulk maintenance. The example checks that
+the list is empty after `UnloadAllExtensions()`, requests an autoload scan
+in `finally`, and logs the current list after the scan. Use explicit loads
+to restore extensions outside the scan, including copies under
+`extensions/disabled` and entries with `"Autoload": false`.
 
 ```js
 const { GetLoadedExtensions, ReloadAllExtensions, UnloadAllExtensions } = require("extensions");
 const { LogInfo } = require("loggers");
 
-const g_VerifyExtensionAutoloadScan = () => {
+function VerifyExtensionAutoloadScan() {
 	let OperationFailure = null;
 	try {
 		if (UnloadAllExtensions() !== true) {
@@ -434,27 +548,26 @@ const g_VerifyExtensionAutoloadScan = () => {
 	for (const strExtensionLine of vecExtensionLinesAfterScan) {
 		LogInfo("GetLoadedExtensions %s", strExtensionLine);
 	}
-};
+}
 
-g_VerifyExtensionAutoloadScan();
+VerifyExtensionAutoloadScan();
 ```
 
-Run this only when dependent plugins have been stopped or when the extension set is known to be independent of the caller.
-
-The restoration examples attempt their recovery operation after success or failure. They rethrow a sole original failure unchanged, or use `AggregateError` containing the operation failure followed by the restoration failure when both occur. Restoration requests a new load or autoload scan; it does not roll back the previous binary, native state, module objects, or persisted settings.
+A restoration call uses the files and settings available at the time of
+the new load or scan. Newly loaded libraries initialize fresh native state.
 
 ## Errors and ownership
 
-- The module is available before a map starts because `ExtensionManager` belongs to the SourceJS core lifecycle, not the current server map.
-- All functions are synchronous and execute on the calling server thread.
-- Native list/string parsing and lifecycle callbacks preserve V8 exceptions/termination and translate C++
-  exceptions at the boundary. String outputs and callback results are committed only after their checks succeed;
-  numeric selectors are not coerced to strings. This does not roll back an extension operation's side effects.
-- `false` means the requested manager operation failed, not that nothing changed. An unload callback failure returns `false` after revoking the bindings but before closing the library. Inspect the SourceJS log for the filesystem, binary, symbol, ABI, callback, or selector reason.
-- `GetLoadedExtensions()` rejects more than `2147483647` native result lines before narrowing to the signed length accepted by `v8::Array::New`; it never publishes a partially built array.
-- Native list construction checks own indexed-property creation, bypassing inherited setters, and checks the
-  count before narrowing. This protects result publication, not the lifetime or validity of extension-owned data.
-- Closing a library during `UnloadExtension()` or `DisableExtension()` revokes its published functions. Any external native dependencies remain the extension author's responsibility.
-- `ReloadExtension()` performs an unload followed by a fresh disk load; state survives only when the extension stores and restores it explicitly.
-- The one-based index is transient. Names are the stable administrative identifiers.
-- Passing a number, empty string, object, `null`, or `undefined` where a name or selector is required throws directly from the native V8 binding.
+SourceJS owns the extension manager throughout the core lifecycle, so the
+module is available before a map starts.
+
+The native bindings preserve pending V8 errors and termination and
+translate C++ exceptions at the JavaScript boundary. For
+`GetLoadedExtensions()`, the binding checks the line count against the
+signed length limit of `v8::Array::New` and creates each index as an own
+data property. It returns the array after every line has been installed.
+
+If unload cleanup fails after bindings are revoked, the library can remain
+mapped and the record stays available for retry. Inspect the SourceJS log
+for the failing step. The extension author owns any state and callbacks
+outside the managed isolate and must release them during unload.

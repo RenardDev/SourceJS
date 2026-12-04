@@ -106,6 +106,8 @@ function CreatePhysicsObject(unAddress, strName) {
 		CollisionsEnabled: true,
 		Contents: 0x01,
 		DragEnabled: true,
+		AngularDamping: 0,
+		AngularDrag: 0,
 		GameDataAddress: 0n,
 		GameFlags: 0x02,
 		GameIndex: 7,
@@ -281,6 +283,18 @@ function CreatePhysicsObject(unAddress, strName) {
 
 		SetContents(unContents) {
 			State.Contents = unContents;
+
+			return true;
+		},
+
+		SetAngularDamping(flAngularDamping) {
+			State.AngularDamping = flAngularDamping;
+
+			return true;
+		},
+
+		SetAngularDrag(flAngularDrag) {
+			State.AngularDrag = flAngularDrag;
 
 			return true;
 		},
@@ -622,7 +636,7 @@ function CheckDocumentationRestorationFailures(strDocumentation) {
 
 	const strReviewedExamples = strDocumentation.split("## Resolving entity objects")[0];
 	const vecExamples = [...strReviewedExamples.matchAll(/```js\r?\n([\s\S]*?)```/g)].map((vecMatch) => vecMatch[1]);
-	g_Assert.equal(vecExamples.length, 5, "reviewed physics C1 example inventory");
+	g_Assert.equal(vecExamples.length, 6, "reviewed physics C1 example inventory");
 
 	const vecScenarios = [];
 	for (const strKind of ["LOWGRAVITY", "GRAVITYPROPERTY", "AIRDENSITY"]) {
@@ -836,7 +850,7 @@ function CheckDocumentationRestorationFailures(strDocumentation) {
 function CheckDocumentationObjectRestorationFailures(strDocumentation) {
 	const strReviewedExamples = strDocumentation.split(/^## Forces [^\r\n]+$/m)[0];
 	const vecExamples = [...strReviewedExamples.matchAll(/```js\r?\n([\s\S]*?)```/g)].map((vecMatch) => vecMatch[1]);
-	g_Assert.equal(vecExamples.length, 10, "reviewed physics C1 and C2 example inventory");
+	g_Assert.equal(vecExamples.length, 11, "reviewed physics C1 and C2 example inventory");
 
 	const vecMassFields = [
 		"Mass",
@@ -1054,7 +1068,7 @@ function CheckDocumentationObjectRestorationFailures(strDocumentation) {
 			};
 		};
 
-		const unExampleIndex = (strKind === "MASS") ? 7 : ((strKind === "COMPONENTS") ? 8 : 9);
+		const unExampleIndex = (strKind === "MASS") ? 8 : ((strKind === "COMPONENTS") ? 9 : 10);
 		const ExecuteDocumentation = g_VM.compileFunction(`"use strict";\n${vecExamples[unExampleIndex]}`, ["require", "module"], { filename: `${g_strPhysicsDocumentationPath}:${strLabel}` });
 		let bExecutionFailed = false;
 		let ExecutionErrorValue = null;
@@ -1542,7 +1556,7 @@ function RunDocumentationExamples(PhysicsObject) {
 	}
 
 	const vecExamples = [...strDocumentation.matchAll(/```js\r?\n([\s\S]*?)```/g)].map((vecMatch) => vecMatch[1]);
-	g_Assert.equal(vecExamples.length, 14, "physics documentation example count");
+	g_Assert.equal(vecExamples.length, 15, "physics documentation example count");
 
 	for (const vecExampleEntry of vecExamples.entries()) {
 		const unExampleIndex = vecExampleEntry[0];

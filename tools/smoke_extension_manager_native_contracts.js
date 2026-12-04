@@ -9,14 +9,13 @@ const g_Path = require("node:path");
 
 const g_strUsage = "Usage: node tools/smoke_extension_manager_native_contracts.js [--help]";
 const g_unCommandTimeoutMilliseconds = 600_000;
-const g_unExpectedScenarioCount = 55;
+const g_unExpectedScenarioCount = 50;
 const g_ScenarioResult = new RegExp(`ExtensionManagerContracts PASS Scenarios=${g_unExpectedScenarioCount}\\b`);
 const g_strGeneratedNoticeAnchor = "// Actual selected production bodies and ABI declarations; library/runtime/registry";
 const g_vecMutations = [
 	{ Name: "TransactionalModuleOutput", Block: "Helpers", Old: "\t\t\tif (!ExtensionAPI.m_pGetModuleCount || !ExtensionAPI.m_pGetModule) {", New: "\t\t\tvecModulesOut.clear();\n\t\t\tif (!ExtensionAPI.m_pGetModuleCount || !ExtensionAPI.m_pGetModule) {" },
 	{ Name: "ModuleCountLimit", Block: "Helpers", Old: "unModuleCount > kMaximumExtensionModuleCount", New: "unModuleCount >= kMaximumExtensionModuleCount" },
 	{ Name: "ModuleNameLength", Block: "Helpers", Old: "kExtensionNameCapacity = 256;", New: "kExtensionNameCapacity = 257;" },
-	{ Name: "ReadFailureOutput", Block: "Helpers", Old: "\t\t\tstd::ifstream InputFile(PathFile, std::ios::binary);", New: "\t\t\tstrTextOut.clear();\n\t\t\tstd::ifstream InputFile(PathFile, std::ios::binary);" },
 	{ Name: "LibraryOwnershipCommit", Block: "Methods", Old: "\t\tpLibraryOwner.release();", New: "\t\tpLibraryOwner.reset();" },
 	{ Name: "MissingSDKContext", Block: "Methods", Old: "ExtensionContext.m_pszSDKBranch = SOURCEJS_SDK_BRANCH;", New: "ExtensionContext.m_pszSDKBranch = nullptr;", Failure: /failed: SDK context/ },
 	{ Name: "MissingPlatformContext", Block: "Methods", Old: "ExtensionContext.m_pszPlatform = SOURCEJS_TARGET_PLATFORM;", New: "ExtensionContext.m_pszPlatform = nullptr;", Failure: /failed: platform context/ },
@@ -25,6 +24,8 @@ const g_vecMutations = [
 	{ Name: "LoadRollbackCallback", Block: "Methods", Old: "if (bLoadCompleted && ExtensionCandidate.m_pRuntime)", New: "if (!bLoadCompleted && ExtensionCandidate.m_pRuntime)" },
 	{ Name: "ShutdownRecordRetention", Block: "Methods", Old: "\t\tif (!m_vecExtensions.empty()) {", New: "\t\tm_vecExtensions.clear();\n\t\tif (!m_vecExtensions.empty()) {" },
 	{ Name: "UnloadFailureResult", Block: "Methods", Old: "&& !StopExtensionRuntime(*pExtension->m_pRuntime, pExtension->m_API.m_pUnload)", New: "&& StopExtensionRuntime(*pExtension->m_pRuntime, pExtension->m_API.m_pUnload)" },
+	{ Name: "ActiveStateRequiresDirectory", Block: "Methods", Old: "\t\tif (!pLoadedExtension && (IsDecimalText(strExtensionName) || ResolveByName(strExtensionName) || ResolveDirectoryByName(strExtensionName, bDisabledDirectory).empty())) {\n\t\t\tLogWarning(\"ExtensionManager.Disable", New: "\t\tif ((!pLoadedExtension && (IsDecimalText(strExtensionName) || ResolveByName(strExtensionName))) || ResolveDirectoryByName(strExtensionName, bDisabledDirectory).empty()) {\n\t\t\tLogWarning(\"ExtensionManager.Disable", Failure: /failed: disable active extension after directory removal/ },
+	{ Name: "ActiveEnableRequiresDirectory", Block: "Methods", Old: "\t\tif (!pLoadedExtension && (IsDecimalText(strExtensionName) || ResolveByName(strExtensionName) || ResolveDirectoryByName(strExtensionName, bDisabledDirectory).empty())) {\n\t\t\tLogWarning(\"ExtensionManager.Enable", New: "\t\tif ((!pLoadedExtension && (IsDecimalText(strExtensionName) || ResolveByName(strExtensionName))) || ResolveDirectoryByName(strExtensionName, bDisabledDirectory).empty()) {\n\t\t\tLogWarning(\"ExtensionManager.Enable", Failure: /failed: enable active extension after directory removal/ },
 ];
 const g_vecABIMutations = [
 	{ Name: "ContextRootOrder", Old: "\t\tchar const* m_pszRootPath;\n\t\tchar const* m_pszSDKBranch;", New: "\t\tchar const* m_pszSDKBranch;\n\t\tchar const* m_pszRootPath;" },
@@ -52,6 +53,8 @@ if (g_vecArguments.length !== 0) {
 }
 
 const g_strProjectRoot = g_Path.resolve(__dirname, "..");
+const g_strLoadPathSource = g_Path.join(g_strProjectRoot, "src/sourcejs/LoadPath.cpp").replace(/\\/g, "/").replace(/"/g, '\\"');
+const g_strCMakeRoot = g_strProjectRoot.replace(/\\/g, "/").replace(/"/g, '\\"');
 const g_strSource = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "src", "sourcejs", "ExtensionManager.cpp"), "utf8").replace(/\r\n/g, "\n");
 const g_strFixture = g_FileSystem.readFileSync(g_Path.join(__dirname, "fixtures", "ExtensionManagerContracts.cpp"), "utf8").replace(/\r\n/g, "\n");
 const g_strABIHeader = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "src", "sourcejs", "public", "ISourceJSExtension.h"), "utf8").replace(/\r\n/g, "\n");
@@ -74,7 +77,7 @@ function RunCommand(strCommand, vecArguments) {
 }
 
 const g_strHelpers = ExtractBlock("\t\tconstexpr std::uint32_t kMaximumExtensionModuleCount", "\n\t} // namespace");
-const g_strMethods = ExtractBlock("\tExtensionManager::ExtensionManager()", "\n\tvoid ExtensionManager::ReloadAll()");
+const g_strMethods = ExtractBlock("\tExtensionManager::ExtensionManager()", "\n\tstd::vector<std::string> ExtensionManager::List() const") + "\n\n" + ExtractBlock("\tExtensionRecord* ExtensionManager::Resolve(", "\n\tExtensionRecord* ExtensionManager::ResolveByName(");
 
 g_Assert(["win32", "linux"].includes(process.platform), "Native extension tests require Windows or Linux.");
 g_Assert(["ia32", "x64"].includes(process.arch), "Native extension tests require x86/x64 compiler profiles.");
@@ -102,12 +105,15 @@ try {
 		"# Generated only: native extension-manager regression project.",
 		"cmake_minimum_required(VERSION 3.20)",
 		"project(ExtensionManagerContracts LANGUAGES CXX)",
-		"add_executable(ExtensionManagerContracts ExtensionManagerContracts.cpp)",
+		'include("' + g_strCMakeRoot + '/cmake/SourceJSRapidJSON.cmake")',
+		'add_executable(ExtensionManagerContracts ExtensionManagerContracts.cpp "' + g_strLoadPathSource + '" "' + g_strCMakeRoot + '/src/sourcejs/ManagerManifest.cpp")',
+		"target_link_libraries(ExtensionManagerContracts PRIVATE RapidJSON)",
 		"target_compile_features(ExtensionManagerContracts PRIVATE cxx_std_20)",
 		"target_include_directories(ExtensionManagerContracts PRIVATE \"" + g_Path.join(g_strProjectRoot, "src").replace(/\\/g, "/").replace(/"/g, '\\"') + "\")",
 		"target_compile_definitions(ExtensionManagerContracts PRIVATE SOURCEJS_SDK_BRANCH=\"fixture\")",
 		"target_compile_definitions(ExtensionManagerContracts PRIVATE SOURCEJS_EXTENSION_V8_ABI=\"fixture\")",
 		"target_compile_definitions(ExtensionManagerContracts PRIVATE SOURCEJS_EXTENSION_ABI_TEST_HEADER=\"ExtensionABI.h\")",
+		"target_compile_definitions(ExtensionManagerContracts PRIVATE SOURCEJS_EXTENSION_TEST_NO_MCP)",
 		"if(CMAKE_SIZEOF_VOID_P EQUAL 4)",
 		"\ttarget_compile_definitions(ExtensionManagerContracts PRIVATE SOURCEJS_TARGET_ARCH=\"x86\")",
 		"else()",

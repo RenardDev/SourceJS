@@ -3,17 +3,16 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 // STL
-#include <algorithm>
 #include <cctype>
 #include <exception>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
-#include <vector>
+#include <string_view>
 
 // Project
 #include "PluginFileHelpers.h"
@@ -32,26 +31,7 @@ namespace {
 		}
 	}
 
-	void WriteFile(std::filesystem::path const& PathFile, std::string const& strText) {
-		std::ofstream OutputFile { PathFile, std::ios::binary };
-		if (!OutputFile) {
-			throw std::runtime_error("Could not create fixture file");
-		}
-
-		OutputFile << strText;
-		OutputFile.close();
-
-		if (!OutputFile) {
-			throw std::runtime_error("Could not write fixture file");
-		}
-	}
-
-	void RunFixture(std::filesystem::path const& PathRoot) {
-		constexpr char kBinaryText[] = "alpha\0beta";
-		constexpr char kUnchangedText[] = "unchanged";
-		constexpr std::size_t kExactChunkByteCount = 4096;
-		constexpr std::size_t kLargeByteCount = kExactChunkByteCount * 2 + 1;
-
+	void RunFixture() {
 		Check(SourceJS::IsDecimalText("00123"), "decimal selectors");
 		Check(!SourceJS::IsDecimalText(""), "empty selector is not decimal");
 		Check(!SourceJS::IsDecimalText("12a"), "nondecimal selector");
@@ -62,64 +42,27 @@ namespace {
 		Check(!SourceJS::IsValidPluginName("Example-"), "plugin name ends with an alphanumeric character");
 		Check(!SourceJS::IsValidPluginName("Example/path"), "plugin name rejects path separators");
 
-		std::vector<std::string> vecNames = { "alpha", "beta", "alpha" };
-		Check(SourceJS::ContainsName(vecNames, "alpha"), "name lookup");
-		Check(!SourceJS::ContainsName(vecNames, "missing"), "missing name lookup");
-		SourceJS::RemoveName(vecNames, "alpha");
-		std::vector<std::string> const vecExpectedNames = { "beta", "alpha" };
-		Check(vecNames == vecExpectedNames, "removal erases only the first match");
-		SourceJS::RemoveName(vecNames, "missing");
-		Check(vecNames == vecExpectedNames, "missing removal preserves names");
-
-		if (!vecNames.empty()) {
-			SourceJS::RemoveName(vecNames, vecNames.front());
-			Check((vecNames.size() == 1) && (vecNames.front() == "alpha"), "removal accepts an input borrowed from the vector");
+		auto const Selection = SourceJS::ParsePluginSelection("disabled/health-roulette");
+		Check(Selection && Selection->m_bDisabledDirectory && (Selection->m_strName == "health-roulette"), "only the disabled prefix is separated from the plugin identity");
+		Check(SourceJS::GetPluginLoadSelector("health-roulette", true) == "disabled/health-roulette", "manual identity can recreate its load selector");
+		Check(SourceJS::GetPluginLoadSelector("health-roulette", false) == "health-roulette", "ordinary names do not gain a prefix");
+		for (char const* const pszInvalidSelector : { "disabled", "disabled/", "disabled/../health-roulette", "disabled//health-roulette", "disabled\\health-roulette", "/disabled/health-roulette", "nested/health-roulette", "disabled/extra/health-roulette" }) {
+			Check(!SourceJS::ParsePluginSelection(pszInvalidSelector), "unexpected directory path is rejected");
 		}
+	}
 
-		std::vector<std::string> vecEmptyNames {};
-		SourceJS::RemoveName(vecEmptyNames, "missing");
-		Check(!SourceJS::ContainsName(vecEmptyNames, "missing"), "empty name collection");
+	void RunDisabledStateFixture(std::filesystem::path const& PathRoot) {
+		std::filesystem::path const PathState = PathRoot / SourceJS::kPluginStateFileName;
+		bool bDisabled = true;
+		Check(SourceJS::ReadPluginDisabledState(PathState, "Example", bDisabled) && !bDisabled, "missing state defaults to enabled");
 
-		std::filesystem::path const PathEmpty = PathRoot / "Empty.txt";
-		std::filesystem::path const PathBinary = PathRoot / "Binary.bin";
-		std::filesystem::path const PathExactChunk = PathRoot / "ExactChunk.bin";
-		std::filesystem::path const PathLarge = PathRoot / "Large.bin";
-		std::filesystem::path const PathManifest = PathRoot / "Manifest.json";
-		std::filesystem::path const PathMissing = PathRoot / "Missing.txt";
-		std::string const strBinaryText = std::string(kBinaryText, sizeof(kBinaryText) - 1);
-		std::string const strExactChunkText = std::string(kExactChunkByteCount, 'B');
-		std::string strLargeText = std::string(kLargeByteCount, 'A');
-		strLargeText[kExactChunkByteCount] = '\0';
-		WriteFile(PathEmpty, "");
-		WriteFile(PathBinary, strBinaryText);
-		WriteFile(PathExactChunk, strExactChunkText);
-		WriteFile(PathLarge, strLargeText);
-		WriteFile(PathManifest, "{\"Name\": \"Example\", \"Enabled\": true, \"Autoload\": false}");
+		Check(SourceJS::WritePluginDisabledState(PathState, "Example", true), "write new disabled entry");
+		Check(SourceJS::WritePluginDisabledState(PathState, "Other", true), "write another disabled entry");
+		Check(SourceJS::ReadPluginDisabledState(PathState, "Example", bDisabled) && bDisabled, "read the persisted disabled entry");
 
-		std::string strText = kUnchangedText;
-		Check(SourceJS::ReadTextFile(PathEmpty, strText) && strText.empty(), "empty file is a successful empty read");
-		Check(SourceJS::ReadTextFile(PathBinary, strText) && (strText == strBinaryText), "binary bytes including embedded zero are preserved");
-		Check(SourceJS::ReadTextFile(PathExactChunk, strText) && (strText == strExactChunkText), "exact read-chunk boundary");
-		Check(SourceJS::ReadTextFile(PathLarge, strText) && (strText == strLargeText), "multiple chunks and final partial chunk preserve bytes");
-		strText = kUnchangedText;
-		Check(!SourceJS::ReadTextFile(PathMissing, strText) && (strText == kUnchangedText), "open failure preserves caller output");
-
-#if defined(__linux__)
-		// Linux permits opening a directory as an ifstream but rejects reading it.
-		// This exercises a real kernel read failure, not a stream/test double.
-		std::ifstream DirectoryInput { PathRoot, std::ios::binary };
-		Check(DirectoryInput.is_open(), "directory scenario must reach a real read failure");
-#endif
-
-		strText = kUnchangedText;
-		Check(!SourceJS::ReadTextFile(PathRoot, strText), "directory read must fail");
-		Check(strText == kUnchangedText, "read failure preserves caller output");
-		Check(SourceJS::ReadManifestString(PathManifest, "Name", "fallback") == "Example", "manifest string");
-		Check(SourceJS::ReadManifestString(PathManifest, "Missing", "fallback") == "fallback", "missing string fallback");
-		Check(SourceJS::ReadManifestBoolean(PathManifest, "Enabled", false), "manifest true");
-		Check(!SourceJS::ReadManifestBoolean(PathManifest, "Autoload", true), "manifest false");
-		Check(SourceJS::ReadManifestBoolean(PathManifest, "Missing", true), "missing boolean fallback");
-		Check(SourceJS::ReadManifestBoolean(PathMissing, "Enabled", true), "unreadable manifest fallback");
+		Check(SourceJS::WritePluginDisabledState(PathState, "Example", false), "update the existing disabled entry");
+		Check(SourceJS::ReadPluginDisabledState(PathState, "Example", bDisabled) && !bDisabled, "read the updated enabled entry");
+		Check(SourceJS::ReadPluginDisabledState(PathState, "Other", bDisabled) && bDisabled, "keep unrelated disabled entries");
 	}
 } // namespace
 
@@ -138,7 +81,8 @@ int main(const int nArgumentCount, char** const ppszArguments) {
 			throw std::runtime_error("Fixture directory is missing");
 		}
 
-		RunFixture(PathRoot);
+		RunFixture();
+		RunDisabledStateFixture(PathRoot);
 	} catch (std::exception const& Failure) {
 		std::fprintf(stderr, "Plugin file-helper fixture failed: %s\n", Failure.what());
 		return 2;

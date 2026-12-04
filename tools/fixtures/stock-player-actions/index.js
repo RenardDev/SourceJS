@@ -22,7 +22,7 @@ const { GetAllPlayers } = require("filters/players");
 const { GetGlobalVariables } = require("globals");
 const { GetModule } = require("internal/runtime");
 const { RegisterServerActivateListener } = require("listeners");
-const { EmitTickEvent, RegisterTickListener, TickDelay, UnregisterTickListener } = require("listeners/tick");
+const { EmitTickEvent, RegisterTickListener, Delay, UnregisterTickListener } = require("listeners/tick");
 const { AUTH_CONFIG_ROOT } = require("paths");
 const { CreateStorage, ROOT } = require("settings/storage");
 const { Connect, Receive } = require("socket");
@@ -45,7 +45,7 @@ function FailTest(Failure) {
 }
 
 function After(flSeconds, Callback) {
-	return new TickDelay(flSeconds, () => {
+	return new Delay(flSeconds, () => {
 		try {
 			Callback();
 		} catch (Failure) {
@@ -328,7 +328,7 @@ function TestTimeBomb(unExcludedUserID, unAttempts = 4) {
 
 		try {
 			RequireTest(UnregisterTickListener(VerifyBlast), "Could not remove the blast observer.");
-			Timeout.CancelTickDelay();
+			Timeout.CancelDelay();
 
 			const CurrentTarget = GetPlayer(Teammate.Index);
 			RequireTest((CurrentTarget.UserID === Teammate.UserID) && !CurrentTarget.Dead, "Expected the same live teammate after the blast.");

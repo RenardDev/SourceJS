@@ -1,18 +1,14 @@
 # `require("weapons/data")`
 
-> Warning: this page documents synchronous profile parsing and a mutable per-plugin cache. Validate branch selectors
-> before passing them to path functions, and decide explicitly when invalidating every cached profile with
-> `ClearCache()`.
->
-> AI navigation: read Branch Selection and Cache and Ownership before running examples; distinguish raw INI tokens
-> from the normalized JavaScript fields in Profile Shape.
+Read [Branch Selection](#branch-selection) and [Cache and Ownership](#cache-and-ownership)
+before loading profiles. [Profile Shape](#profile-shape) describes the
+JavaScript fields produced from raw INI keys.
 
-`weapons/data` reads SourceJS weapon profiles from `<SourceDataRoot>/weapons/<strBranch>.ini`. Profiles describe
-selected-game class prefixes, special-name mappings, projectile mappings, tags, ammo properties and per-weapon
-metadata. They complement the compiled SDK API; they do not replace live weapon entities or engine weapon scripts.
-
-The implementation is `packages/sourcejs/weapons/data.js`. It parses only the requested branch file, never substitutes
-another game's profile and never synthesizes data for an unsupported branch.
+`weapons/data` reads SourceJS game profiles from
+`<SOURCE_DATA_ROOT>/weapons/<strBranch>.ini`. Profiles describe class
+prefixes, name and projectile mappings, tags, ammo and game-weapon metadata.
+Each load uses the selected branch. The module parses files synchronously and
+caches resolved profile data within the plugin context.
 
 ## Contents
 
@@ -53,17 +49,17 @@ const {
 } = require("weapons/data");
 ```
 
-There is no aggregate namespace, generated alias or fallback implementation. Requiring the module outside the
-SourceJS runtime fails while resolving its `filesystem`, `globals` and `paths` dependencies.
+Run these imports inside SourceJS. The package uses `filesystem`, `globals`,
+`paths` and `weapons/scripts`.
 
 ## Export Reference
 
 | Export | Return | Ownership and effect |
 | --- | --- | --- |
 | `SUPPORTED_BRANCHES` | frozen `string[]` | Static list of profiles shipped in the runtime package. |
-| `GetDataPath(strBranch?)` | `string` | Computes a normalized slash path, preserving a leading `//` UNC root; performs no existence check. |
-| `Has(strBranch?)` | `boolean` | Performs a synchronous physical-file existence check. |
-| `Load(strBranch?)` | profile object | Returns the mutable cached identity or synchronously reads and parses disk. |
+| `GetDataPath(strBranch?)` | `string` | Computes a slash-normalized path and preserves a leading `//` UNC root. |
+| `Has(strBranch?)` | `boolean` | Checks whether the branch file exists on disk. |
+| `Load(strBranch?)` | profile object | Returns the mutable cached profile. Reads and parses the file on a cache miss. |
 | `ClearCache()` | `true` | Drops every branch entry from this plugin context's cache. |
 | `GetAll(strBranch?)` | weapon record array | Live `Load(strBranch).Weapons` identity. |
 | `GetNames(strBranch?)` | `string[]` | Fresh short-name array built from current live records. |
@@ -73,39 +69,40 @@ SourceJS runtime fails while resolving its `filesystem`, `globals` and `paths` d
 | `GetSpecialNames(strBranch?)` | special-name record | Live `Load(strBranch).SpecialNames` identity. |
 | `GetProjectiles(strBranch?)` | projectile record | Live `Load(strBranch).Projectiles` identity. |
 | `FormatName(strWeaponName, strBranch?)` | `string` | Applies special-name mappings, projectile mappings and class prefix. |
-| `Get(strWeaponName, strBranch?)` | weapon record or `null` | Returns a matching live cached record. |
+| `Get(strWeaponName, strBranch?)` | weapon record or `null` | Returns a matching live cached record or `null` when the loaded profile has no match. |
 | `ParseConfigurationObject(strText)` | null-prototype record | Parses raw two-level INI records. |
 | `ParseWeaponINI(strText)` | normalized profile | Parses and normalizes profile text without adding `Branch` or `Path`. |
 
-Every optional `strBranch` defaults to the current `require("globals").GetGlobalVariables().SDKBranch`. The default is evaluated on each
-call. Explicit `strBranch` values are trimmed and lowercased. Alternative spellings such as `teamfortress2` are not
-translated to `tf2`.
+Omit `strBranch` or pass `undefined` to use the current
+`GetGlobalVariables().SDKBranch`. The default is evaluated on each call.
+Explicit branch strings are trimmed and lowercased. Use the actual branch
+name, such as `tf2`.
 
 ## Branch Selection
 
-`SUPPORTED_BRANCHES` contains exactly:
+`SUPPORTED_BRANCHES` lists the bundled profile names.
 
-- `blade`;
-- `bms`;
-- `csgo`;
-- `css`;
-- `dods`;
-- `gmod`;
-- `hl2dm`;
-- `l4d2`;
-- `tf2`.
+- `blade`
+- `bms`
+- `csgo`
+- `css`
+- `dods`
+- `gmod`
+- `hl2dm`
+- `l4d2`
+- `tf2`
 
-This list describes packaged profile files, not every branch accepted by the build system. A package may also be
-incomplete or locally modified, so membership and physical existence answer different questions.
+Use list membership to restrict a caller to bundled profile names. Use
+`Has(strBranch)` to check whether the current installation contains the file.
 
-`strBranch` is a basename selector, not an arbitrary path. After trimming and lowercasing, the module accepts only letters,
-digits and underscores; path separators, dots and other characters raise `TypeError`. The selector does not have to be
-present in `SUPPORTED_BRANCHES`, so use list membership when a caller must select only a packaged profile.
+After trimming and lowercasing, `strBranch` must contain one or more ASCII
+letters, digits or underscores. Any other input raises `TypeError`. A valid
+name can identify a locally supplied profile outside the bundled list.
 
 ## Loading a Packaged Profile
 
-This controller validates a current or caller-selected branch, verifies the exact file and returns the loaded profile
-together with its physical path:
+The example checks the branch against the bundled list and verifies that the
+file exists before loading it. It returns `Profile`, `Branch` and `Path`.
 
 ```js
 const {
@@ -130,29 +127,29 @@ function RequirePackagedWeaponProfile(strBranch = GetGlobalVariables().SDKBranch
 		throw new Error(`Weapon profile is not packaged for ${strNormalizedBranch}`);
 	}
 
-	const strPath = GetDataPath(strNormalizedBranch);
+	const strProfilePath = GetDataPath(strNormalizedBranch);
 	if (!Has(strNormalizedBranch)) {
-		throw new Error(`Packaged weapon profile is missing: ${strPath}`);
+		throw new Error(`Packaged weapon profile is missing: ${strProfilePath}`);
 	}
 
-	return { Profile: Load(strNormalizedBranch), Branch: strNormalizedBranch, Path: strPath };
+	return { Profile: Load(strNormalizedBranch), Branch: strNormalizedBranch, Path: strProfilePath };
 }
 ```
 
-The function performs no work until called. `Has(strBranch)` does not validate profile contents; `Load(strBranch)` can still throw a
-parser or normalization error.
+An existence check says nothing about the file contents. `Load(strBranch)`
+can still throw during reading, parsing or normalization.
 
 ## Cache and Ownership
 
-`Load(strBranch)` stores one mutable profile object for each normalized branch in this plugin context. Repeated `Load("l4d2")`
-and `Load(" L4D2 ")` calls return the same object. Mutating that object or a live member returned by `GetAll(strBranch)`,
-`GetTags(strBranch)`, `GetProperties(strBranch)`, `GetSpecialNames(strBranch)` or `GetProjectiles(strBranch)` changes
-subsequent results until the cache is cleared.
+`Load(strBranch)` caches one mutable profile per normalized branch in this
+plugin context. `Load("l4d2")` and `Load(" L4D2 ")` return the same object.
+`GetAll()`, `GetTags()`, `GetProperties()`, `GetSpecialNames()` and
+`GetProjectiles()` return live members of that object. Mutations can affect
+later calls in the same context.
 
-`ClearCache()` removes all branch entries, not one selected branch. Existing references remain valid ordinary JavaScript
-objects but become detached from future helper calls. The next `Load(strBranch)` reparses disk and returns a new identity.
-
-Use an explicit administrative operation when a plugin needs to refresh profiles after changing files:
+`ClearCache()` discards all cached branch entries. Existing JavaScript
+references remain usable, and the next `Load(strBranch)` parses the file
+into a new object. Use an explicit refresh when profile files change.
 
 ```js
 const {
@@ -170,12 +167,13 @@ function RefreshWeaponProfiles(strBranch) {
 }
 ```
 
-Coordinate this operation with every subsystem in the same plugin context that retains profile or weapon-record
-references. There is no disposal method because profiles contain JavaScript data rather than native handles.
+Coordinate refresh with other code in the plugin context that retains
+profile or weapon records. Those references keep their old data even after
+new lookups read the refreshed profile.
 
 ## Building a Live Catalog
 
-The collection helpers can build a searchable catalog while preserving their exact ownership semantics:
+This example indexes cached weapon records by class name.
 
 ```js
 const {
@@ -208,21 +206,23 @@ function BuildLiveWeaponCatalog(strBranch) {
 }
 ```
 
-`Weapons`, `Tags`, `Properties`, `SpecialNames`, `Projectiles` and the map's weapon values are live cached data.
-`ClassNames`, `Names` and the `Map` structure are derived collections built by this call. Rebuild the catalog after
-`ClearCache()`.
+`Weapons`, `Tags`, `Properties`, `SpecialNames`, `Projectiles` and the map's
+values refer to the current cached data. The name arrays and map keys reflect
+the class and short names when the function ran. Rebuild the catalog after
+`ClearCache()` or after changing record names.
 
 ## Formatting and Lookup
 
-`FormatName(strWeaponName, strBranch?)` trims and lowercases caller input, applies `SpecialNames`, then `Projectiles`, and finally prepends
-`Properties.Prefix` when needed. A special-name or projectile mapping can therefore redirect a short name before
-class lookup. If the final mapped name is empty, it returns `""` without adding a prefix. Mapping keys retain their input spelling; use lowercase keys when they must match this lookup.
+`FormatName(strWeaponName, strBranch?)` trims and lowercases the input and
+rejects an empty name. It applies `SpecialNames`, then `Projectiles`, then
+adds `Properties.Prefix` when needed.
+If the final mapped name is empty, it returns `""` without adding a prefix.
+Mapping keys retain their spelling. Use lowercase keys for normalized names.
 
-`Get(strWeaponName, strBranch?)` uses the formatted class and also checks the normalized input against each record's `ClassName`, `Name`,
-`BaseName` and `Names`. It returns the live record or `null`.
-
-For an unmodified parsed record, this resolver copies its scalar metadata and collections into a summary suitable for
-plugin messages or cross-plugin serialization:
+`Get(strWeaponName, strBranch?)` compares the formatted class to `ClassName`
+and the normalized input to `ClassName`, `Name`, `BaseName` and `Names`.
+It returns the first matching live record or `null`. The example copies the
+parsed record into a summary for messages or serialization.
 
 ```js
 const {
@@ -267,25 +267,26 @@ function ResolveWeaponMetadata(strWeaponName, strBranch) {
 
 The `Classes`, `Names` and `Tags` arrays and raw `Data` record are copied deliberately, but this is not a recursive
 clone. If callers replace scalar fields or raw `Data` values with objects, those nested objects remain shared.
-The live `Script` accessor is omitted because its script record owns `KeyValues` state in the current plugin context.
+The summary skips `Script`, which loads a weapon script on access.
 
 ## Profile Shape
 
-`Load(strBranch)` returns the normalized result with two additional mutable fields:
+`Load(strBranch)` returns the parsed profile with `Branch` and `Path`.
 
 | Field | Type and source |
 | --- | --- |
 | `Branch` | Normalized branch added by `Load(strBranch)`. |
 | `Path` | Exact path added by `Load(strBranch)`. |
 | `Properties` | Ordinary `{ AmmoProperty, MyWeaponsProperty, Prefix }` record. |
-| `SpecialNames` | Raw `special names` value, normally a parsed section record; null/absent becomes an empty null-prototype record. |
-| `Projectiles` | Raw `projectiles` value, normally a parsed section record; null/absent becomes an empty null-prototype record. |
+| `SpecialNames` | Raw `special names` value. Null or absence yields an empty null-prototype record. |
+| `Projectiles` | Raw `projectiles` value. Null or absence yields an empty null-prototype record. |
 | `Tags` | Live unique profile tags in first-seen order. |
 | `Weapons` | Live normalized weapon-record array. |
 
-`ParseWeaponINI(strText)` returns the last five fields only. It has no source branch or path to attach.
+`ParseWeaponINI(strText)` returns `Properties`, `SpecialNames`, `Projectiles`,
+`Tags` and `Weapons` directly from the supplied text.
 
-Each normalized weapon record contains:
+Each normalized weapon record has the following fields.
 
 | Field | Value |
 | --- | --- |
@@ -297,7 +298,7 @@ Each normalized weapon record contains:
 | `Cost` | Finite numeric `cost`, or `null` when empty/absent. |
 | `Data` | Live null-prototype raw-record identity containing every parsed key. |
 | `ID` | Raw scalar `id`, or `null` when empty/absent. |
-| `ItemDefinitionIndex` | Numeric `id` when finite; otherwise `null`. |
+| `ItemDefinitionIndex` | The parsed `id` if it is a finite `number`, otherwise `null`. |
 | `MaximumAmmo` | Raw `maximum_ammo`, or `null` when empty/absent. |
 | `Name` | `ClassName` with the configured prefix removed. |
 | `Names` | New `[Name, BaseName]` array. |
@@ -309,43 +310,39 @@ Each normalized weapon record contains:
 | `Tags` | Deduplicated comma-separated tags, defaulting to `["all"]`. |
 | `Type` | Raw `type`, or `null` when empty/absent. |
 
-Only `Clip` and `Cost` require finite numbers. Other scalar metadata can remain a `number` or string according to the
-profile schema. Tags preserve spelling and case while removing duplicates inside one weapon and then across the profile.
+When present and nonempty, `Clip` and `Cost` require finite numbers. Other
+scalar metadata can be numeric or textual. Tag deduplication preserves case
+and first-seen order both within a weapon and across the profile.
 
-These input names are the current case-sensitive INI schema. Normalized JavaScript fields use PascalCase; `Data`
-retains the original input keys instead of renaming them. A schema migration must update the parser, packaged files
-and their consumers together.
+INI keys are case-sensitive. `Data` keeps their original spelling while the
+normalized record uses PascalCase.
 
 Missing property names default to `m_iAmmo.`, `m_hMyWeapons.` and `weapon_`.
 
-Property names, prefixes and optional mapping contents are not type-checked by normalization. Supply string property
-names and prefixes, and record-valued mappings with string destinations. Malformed values may be accepted while
-parsing and fail during name formatting or later use.
+Property names, prefixes and optional mapping contents are not type-checked by normalization.
+Use strings for property names and prefixes, and records with string values
+for optional mappings.
 
-Accessing `Record.Script` calls `require("weapons/scripts").Load()` with the class name captured when that record is normalized.
-Changing `Record.ClassName` later does not retarget this getter. The lookup still uses the current game and can throw
-when a caller loads another branch's profile or the corresponding game script file is absent.
+`Record.Script` calls `Load()` from `weapons/scripts` with the class name
+captured when the record was created. It uses the running game's script
+files and can throw if that class has no script in the current game.
 
 ## Parsing Raw Configuration
 
-`ParseConfigurationObject(strText)` accepts assignments at the root, top-level `[section]` headers and one-level
-`[[nested section]]` headers under the most recent top-level section. Every root, section and nested record has a null
-prototype, so keys such as `__proto__` remain ordinary own properties.
+`ParseConfigurationObject(strText)` accepts root assignments, top-level
+`[section]` headers and one level of `[[nested section]]` under the most recent
+top-level section. It preserves keys as own properties of null-prototype
+records.
 
-Scalar rules are intentionally small:
+- Unquoted decimal integers and fractions become JavaScript `number` values.
+  A leading minus is allowed. Leading-plus and exponent forms remain strings.
+- Double-quoted values remain strings after `\"` and `\\` unescaping. Quote
+  numbers whose digits you need to preserve exactly.
+- An unescaped `#` outside double quotes starts a comment.
+- Duplicate keys or sections, malformed assignments, nameless sections,
+  orphan nested sections and unterminated quotes raise `SyntaxError`.
 
-- unquoted decimal integers with an optional leading minus become `number` values;
-- unquoted decimal values containing a dot, with an optional leading minus, become `number` values;
-- quoted values remain strings after `\"` and `\\` unescaping;
-- other unquoted values remain strings;
-- `#` begins a comment only outside quotes;
-- duplicate keys or section names in one record throw `SyntaxError`;
-- malformed assignments, nameless sections, orphan nested sections and unterminated quotes throw `SyntaxError`.
-
-Keys preserve their exact spelling. Leading-plus and exponent forms remain strings. Numeric conversion uses
-JavaScript `Number`, not `BigInt`; quote a value when its original digits must be preserved exactly.
-
-This parser workflow validates the required raw shape while preserving the original null-prototype records:
+The example checks for the top-level keys used by its custom raw format.
 
 ```js
 const { ParseConfigurationObject } = require("weapons/data");
@@ -373,14 +370,14 @@ function ParseRawWeaponConfiguration(strText = g_strRawWeaponConfiguration) {
 }
 ```
 
-The parser does not require `[Properties]` or `[Weapons]`; this controller requires those exact keys for its custom
-raw record. It is not a normalized weapon profile. Use `ParseWeaponINI(strText)` with its fixed INI schema when
-normalization is required.
+The example's capitalized keys are part of its raw input. For a normalized
+weapon profile, use `ParseWeaponINI(strText)` with the schema below.
 
 ## Parsing a Weapon Profile
 
-`ParseWeaponINI(strText)` requires object-valued `[properties]` and `[weapons]` sections, normalizes each nested weapon record
-and aggregates profile tags. It does not touch disk or the module cache.
+`ParseWeaponINI(strText)` requires object-valued `[properties]` and
+`[weapons]` sections. It normalizes the weapon records and collects their
+tags without reading files or updating the cache.
 
 ```js
 const { ParseWeaponINI } = require("weapons/data");
@@ -424,45 +421,42 @@ function ParseWeaponProfileText(strText = g_strWeaponProfileText) {
 }
 ```
 
-`ParseWeaponINI(strText)` creates a fresh normalized profile; this controller's `Weapon` references its first record.
-Calling the parser does not cache that profile. Only `Load(strBranch)` caches the profile it parses internally.
+The returned `Weapon` references the first record in the new `Profile`.
+Calling the parser does not cache that profile. `Load()` caches profiles.
 
 This parsing-only example preserves `Sidearm` and `Grenade` as case-sensitive raw mapping keys. Use lowercase alias
 keys in profiles intended for `FormatName(strWeaponName, strBranch?)` or `Get(strWeaponName, strBranch?)`, because those helpers lowercase lookup names.
 
 ## Errors and Security
 
-- `GetDataPath(strBranch)`, `Has(strBranch)` and `Load(strBranch)` throw `TypeError` for non-string, empty or invalid branch selectors.
-- `FormatName(strWeaponName)` and `Get(strWeaponName)` throw `TypeError` for non-string or empty weapon names.
-- `Load(strBranch)` throws `Error` when the exact profile file is absent.
-- Filesystem checks and reads are synchronous and can block the server thread. Load during controlled initialization or
-  administration.
-- Parsing and normalization have no built-in size limit; repeated tag-deduplication searches can take quadratic time.
-  Bound untrusted text and tag counts before parsing.
-- Character validation prevents branch path traversal. Check `SUPPORTED_BRANCHES` separately when only packaged
-  profiles are allowed.
-- `ParseConfigurationObject(strText)` throws `SyntaxError` for grammar failures.
-- `ParseWeaponINI(strText)` can additionally throw `SyntaxError` for missing sections and `TypeError` for invalid records,
-  tags, `Clip` or `Cost`.
-- Accessing `Record.Script` propagates `weapons/scripts` errors when the current game script file is absent or invalid.
-- No helper catches these failures or substitutes another branch.
+- Invalid branch selectors cause `TypeError`. `FormatName(strWeaponName)`
+  and `Get(strWeaponName)` also reject non-string or empty weapon names.
+- On a cache miss, `Load(strBranch)` throws `Error` if the exact profile file
+  is absent. Filesystem checks and reads are synchronous and can block the
+  server thread. Load profiles during initialization or administration.
+- `ParseConfigurationObject(strText)` throws `SyntaxError` for malformed INI.
+  `ParseWeaponINI(strText)` also throws `SyntaxError` for missing required
+  sections and `TypeError` for invalid records, tags, `Clip` or `Cost`.
+- Parsing and normalization have no built-in size limit. Repeated
+  tag-deduplication searches can take quadratic time. Bound untrusted text
+  and tag counts before parsing.
+- `Record.Script` propagates `weapons/scripts` errors when the script is
+  absent or invalid in the current game.
 
 ## Common Mistakes
 
-- Do not treat `SUPPORTED_BRANCHES` as the complete HL2SDK build matrix.
-- Do not assume `Has(strBranch)` means a profile parses successfully.
-- Do not mutate a cached record unless every consumer in the plugin should observe the change.
-- Do not expect `ClearCache()` to update old references; they remain detached objects.
-- Do not retain a live record across `ClearCache()` and mistake it for the newly loaded record.
-- Do not use `Record.Script` as another branch's script; it resolves files for the current game.
-- Do not assume every `AmmoProperty`, `ID`, `Slot` or `Type` field is numeric; the profile schema intentionally carries strings too.
-- Do not use `ParseConfigurationObject(strText)` when normalized defaults and records are required.
-- Do not add compatibility aliases with alternate casing, a default export, or module-name metadata.
+- Use `SUPPORTED_BRANCHES` for the bundled profile list and `Has()` for
+  file presence. Check the contents by parsing the file text.
+- Copy records for local edits when other consumers need the cached values.
+  After `ClearCache()`, load again to obtain refreshed records.
+- Use `ParseWeaponINI(strText)` when you need normalized records and
+  defaults. Check scalar types before using `AmmoProperty`, `ID`, `Slot`
+  or `Type` in numeric operations.
 
 ## Related Modules
 
 - [`weapons`](weapons.md) documents live weapon entities and sendprop access.
 - [`weapons/scripts`](weapons-scripts.md) documents engine weapon-script KeyValues.
 - [`globals`](globals.md) documents the realtime selected-SDK branch.
-- [`paths`](paths.md) documents `SourceDataRoot` and other runtime roots.
+- [`paths`](paths.md) documents `SOURCE_DATA_ROOT` and other runtime roots.
 - [`filesystem`](filesystem.md) documents the synchronous path operations used by this module.

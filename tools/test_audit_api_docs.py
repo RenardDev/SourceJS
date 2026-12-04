@@ -6,8 +6,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from audit_api_docs import Audit, CollectNativeMembers, CollectObjectKeys, ExampleUsesSymbol, ReadInventory, ReadPage, ROOT, UpdatePageLinks
-
+from audit_api_docs import Audit, CollectNativeMembers, CollectNativeObjectMembers, CollectObjectKeys, ExampleUsesSymbol, ReadInventory, ReadPage, ROOT, UpdatePageLinks
 
 class APIDocumentationAuditTest(unittest.TestCase):
 	def test_table_links_handle_duplicate_headings_and_leave_fences_alone(self):
@@ -89,6 +88,12 @@ DefineFunction("Write", Callback);
 			{"LegacyRead", "Read", "Write"},
 		)
 
+	def test_native_object_methods_are_included_in_the_module_inventory(self):
+		mapNative, vecUnresolved = CollectNativeObjectMembers()
+		self.assertIn("SetAngularDamping", mapNative["physics"])
+		self.assertIn("SetAngularDrag", mapNative["physics"])
+		self.assertEqual(vecUnresolved, [])
+
 	def test_runtime_capture_lists_descriptors_without_calling_getters(self):
 		strTest = r"""
 const { readFileSync } = require("node:fs");
@@ -136,7 +141,6 @@ process.stdout.write(JSON.stringify(Inventory));
 			self.assertEqual(mapInventory["native"], {"Write"})
 			self.assertEqual(vecErrors, ["unavailable: module unavailable"])
 			self.assertEqual(json.loads(Process.stdout)["Runtime"], {"SDKBranch": "fixture"})
-
 
 if __name__ == "__main__":
 	unittest.main()

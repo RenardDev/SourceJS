@@ -1,22 +1,24 @@
 # `require("weapons")`
 
-> AI navigation: read Weapon Values and the selected workflow first, then check native type, branch availability and
-> lifetime contracts before mutation. Collection scans are independent; temporary workflows are synchronous.
+Use the contents to find the workflow for inventory, active weapons or native
+properties. Read [Weapon Values](#weapon-values) for the returned wrapper and
+[Errors and Lifetime](#errors-and-lifetime) before modifying a live weapon.
 
-> Warning: this facade includes direct send-table writes and immediate entity removal. Resolve branch-specific
-> properties before mutation and attempt temporary cleanup with `finally`; cleanup is not a lifetime guarantee.
+`weapons` enumerates live edicts whose class starts with `weapon_`. The
+package combines current weapon lookup and native operations with factory,
+decoration, clip, ammo, owner and drop helpers. Its entry point is
+`packages/sourcejs/weapons/index.js`.
 
-`weapons` enumerates live edicts whose class name begins with `weapon_`, resolves active weapons and exposes direct
-sendprop/ammo operations. Use it for current world inventory, selected weapon lookup and low-level weapon state that is
-not already covered by the decorated `weapons/entity` methods.
+Native construction publishes the wrapper after installing its live
+properties. An installation exception propagates unchanged. A failure
+without an exception reports `Failed to install Entity live properties.` or
+`Failed to install Weapon live properties.` according to the failing stage.
 
-The package entry is `packages/sourcejs/weapons/index.js`. Its collection, factory, decoration, clip, ammo, owner, drop,
-removal, and native sendprop operations share one export surface. There are no compatibility aliases, cached entity-state
-copies or fallback implementations.
-
-Native weapon creation propagates live-property installation exceptions unchanged and never returns a partially installed wrapper. Nonthrowing installation failures identify the owning stage with `Failed to install Entity live properties.` or `Failed to install Weapon live properties.`
-
-The native shared property/ammo installers register their declared methods as own writable, enumerable and configurable data properties on fresh ordinary module objects. The native [weapons/constants](weapons-constants.md) installer does the same for its metadata, available SDK tables and table entries. Inherited accessors and read-only properties cannot intercept these writes. This guarantee concerns these native installers, not arbitrary wrappers or every other facade export; SDK-dependent availability and values remain unchanged.
+The shared property and ammo installers define their methods as own writable,
+enumerable and configurable data properties on fresh module objects. The
+constants installer uses the same property attributes for metadata, SDK
+tables and entries. These native definitions bypass inherited properties.
+[`weapons/constants`](weapons-constants.md)
 
 ## Contents
 
@@ -99,7 +101,7 @@ Importing the module does not enumerate edicts or touch weapon memory.
 | `SECONDARY_AMMO_TYPE_PROPERTY` | Secondary ammo-type sendprop path. |
 | `SECONDARY_CLIP_PROPERTY` | Secondary clip sendprop path. |
 | `Weapon(WeaponValue)` | Decorated live weapon object or `null`. |
-| `GetAllWeapons()` | Fresh decorated array of all current weapon edicts. |
+| `GetAllWeapons()` | New array of decorated wrappers for current weapon edicts. |
 | `GetWeaponsByClassName(strWeaponClassName)` | Fresh decorated array matching one exact full class name. |
 | `GetWeaponsByName(strWeaponName)` | Fresh decorated array matching a short or `weapon_`-prefixed name. |
 | `GetClassName(WeaponReference)` | Current full class name, or `""` when invalid. |
@@ -107,15 +109,15 @@ Importing the module does not enumerate edicts or touch weapon memory.
 | `GetCount()` | Current number of weapon edicts. |
 | `GetCurrentWeapon(PlayerReference)` | Borrowed active-weapon entity view passed through conditional decoration, or `null`. |
 | `DecorateWeapon(Weapon)` | Returns the same input; eligible objects are decorated in place, preserving existing method names. |
-| `Drop(WeaponValue, DropTarget?, DropVelocity?)` | Drops through a positive-index owner; returns `false` when no such owner resolves. |
+| `Drop(WeaponValue, DropTarget?, DropVelocity?)` | Returns the owner's drop result, or `false` when no positive-index owner resolves. |
 | `GetAmmo(WeaponValue)` | Current primary reserve ammo integer. |
 | `SetAmmo(WeaponValue, nAmmo)` | Writes primary reserve ammo and returns `true`. |
-| `GetClip(WeaponValue)` | Current primary clip integer; negative clip storage throws. |
+| `GetClip(WeaponValue)` | Current primary clip integer. Negative clip storage throws. |
 | `SetClip(WeaponValue, nPrimaryClip)` | Requires a readable non-negative current clip, then writes and returns `true`. |
 | `GetOwner(WeaponValue)` | Decorated current owner entity or `null`. |
 | `GetPrimaryAmmoType(WeaponValue)` | Current non-negative primary ammo-type index; negative storage throws. |
 | `GetSecondaryAmmoType(WeaponValue)` | Current non-negative secondary ammo-type index; negative storage throws. |
-| `GetSecondaryClip(WeaponValue)` | Current secondary clip integer; negative clip storage throws. |
+| `GetSecondaryClip(WeaponValue)` | Current secondary clip integer. Negative clip storage throws. |
 | `SetSecondaryClip(WeaponValue, nSecondaryClip)` | Requires a readable non-negative current clip, then writes and returns `true`. |
 | `GetSecondaryAmmo(WeaponValue)` | Current secondary reserve ammo; requires a resolvable owner and ammo type. |
 | `SetSecondaryAmmo(WeaponValue, nSecondaryAmmo)` | Writes secondary reserve ammo through the owner and returns `true`. |
@@ -134,18 +136,23 @@ Importing the module does not enumerate edicts or touch weapon memory.
 | `SetPropertyStringArray(WeaponReference, strPropertyName, strPropertyValue)` | Writes fixed character-array text and returns `true`. |
 | `GetName(WeaponReference)` | Current class name without a leading `weapon_`, or `""`. |
 | `GetNames()` | Fresh unique short names in first-edict order. |
-| `Remove(WeaponValue)` | Attempts `Drop()`, then returns native removal success; a thrown drop error prevents removal. |
+| `Remove(WeaponValue)` | Attempts `Drop()`, then returns the native removal result. A drop exception stops removal. |
 
-The two `String` and `StringArray` name pairs are separate public exports wired to the same native fixed-array callbacks.
-Neither pair accesses arbitrary `char*` storage.
+The `String` and `StringArray` pairs share native fixed character-array
+callbacks. Native property and name exports preserve the original callback
+identities. The factory, collection, ammo, clip, owner and removal helpers
+use JavaScript wrappers.
 
-Calls are synchronous in the plugin's game-thread context. They do not queue work, pin entities or serialize a coherent
-multi-field snapshot. Native property/name exports retain the runtime callback identities; the decorated factory,
-collection, ammo, clip, owner and removal helpers are JavaScript wrappers.
+Calls are synchronous in the plugin's game-thread context. Each live read
+resolves independently, and holding a wrapper does not retain its entity.
 
 ## Weapon Values
 
-Import the named operations below from `weapons`. `CurrentWeapon` must be a live weapon resolved for the current command, not a wrapper retained across a disconnect or level change. Only use clip and reserve operations if the weapon has the corresponding ammo channel; for reserve, it must also have a live owner. The write examples are separate, explicit test-server operations, not steps to run as part of diagnostics.
+The snippets use the named imports above and a live `CurrentWeapon` resolved
+for the current command. Clip and reserve operations require the matching
+ammo channel. Secondary reserve also requires a live owner. In write
+snippets, `nPrimaryClip`, `nSecondaryClip` and `nSecondaryReserve` are
+validated values supplied by the caller.
 
 | Use | Example |
 | --- | --- |
@@ -153,22 +160,21 @@ Import the named operations below from `weapons`. `CurrentWeapon` must be a live
 | Find the current owner before reading reserve ammunition. | `const WeaponOwner = GetOwner(CurrentWeapon);` |
 | Inspect both supported clip sizes and their ammo-type indexes. | `const unPrimaryClip = GetClip(CurrentWeapon);` `const unSecondaryClip = GetSecondaryClip(CurrentWeapon);` `const unPrimaryAmmoType = GetPrimaryAmmoType(CurrentWeapon);` `const unSecondaryAmmoType = GetSecondaryAmmoType(CurrentWeapon);` |
 | Read the owner's reserve for the weapon's secondary channel. | `const nSecondaryReserve = GetSecondaryAmmo(CurrentWeapon);` |
-| Compare the configured weapon metadata paths against a reviewed sendprop inventory. | `const vecWeaponPropertyPaths = [CLIP_PROPERTY, SECONDARY_CLIP_PROPERTY, OWNER_PROPERTY, PRIMARY_AMMO_TYPE_PROPERTY, SECONDARY_AMMO_TYPE_PROPERTY];` `const vecAmmoPropertyPaths = vecOwnerPropertyPaths.filter((strPath) => strPath.startsWith(AMMO_PROPERTY_PREFIX));` |
+| List the weapon property paths and the separate player ammo-array prefix for reflection. | `const vecWeaponPropertyPaths = [CLIP_PROPERTY, SECONDARY_CLIP_PROPERTY, OWNER_PROPERTY, PRIMARY_AMMO_TYPE_PROPERTY, SECONDARY_AMMO_TYPE_PROPERTY];` `const strAmmoPropertyPrefix = AMMO_PROPERTY_PREFIX;` |
 | Apply a validated clip count as part of an explicit reset. | `const bPrimaryClipSet = SetClip(CurrentWeapon, nPrimaryClip);` `const bSecondaryClipSet = SetSecondaryClip(CurrentWeapon, nSecondaryClip);` |
 | Apply a validated secondary reserve count to the current owner. | `const bSecondaryReserveSet = SetSecondaryAmmo(CurrentWeapon, nSecondaryReserve);` |
 | Ask the owning player's selected SDK to drop the weapon at its default position. Only call on a supported branch. | `const bDropSubmitted = Drop(CurrentWeapon);` |
 
-Weapon references accept a non-negative safe-integer entity index or an object with such a public `Index`; the selected
-native call additionally checks its index range. `Weapon()` rejects a
-malformed index, returns `null` when the edict is absent or not a `weapon_` class, and otherwise decorates a newly
-created native weapon object.
+The JavaScript helpers accept a nonnegative safe-integer entity index or
+an object with such an `Index`. The native call also checks its own range.
+`Weapon()` rejects a malformed index. It returns `null` for a missing edict or
+a class outside `weapon_`. A matching edict gets a new decorated wrapper.
 
-JavaScript object-to-index normalization captures `Index` once and validates that captured value. Compound helpers may
-perform several separate conversions; this is not an entity-lifetime guarantee.
-
-Decorated objects expose live native entity fields and the methods documented by `weapons/entity`. Collection arrays
-are freshly allocated, but their objects refer to current engine state. Wrapper identity is not a durable entity
-identity: these objects are borrowed views, not ownership handles, and do not keep an edict alive.
+Each index conversion reads and validates `Index` once. Compound helpers can
+perform several conversions. A decorated object borrows live engine fields
+and exposes the methods documented in `weapons/entity`. Collection calls
+return new arrays of these borrowed views. Discard wrappers when the matching
+edict is removed or the level ends.
 
 `DecorateWeapon()` returns its input unchanged when the JavaScript gate fails: it requires truthy `IsWeapon` and `Valid`
 and falsy `Free`. An eligible object is mutated in place. The decorator preserves any existing or inherited method name,
@@ -181,10 +187,10 @@ general error-suppression rule.
 
 ## Current Inventory
 
-`GetAllWeapons()`, `GetCount()`, `GetClasses()` and `GetNames()` scan the current edict range independently. Empty arrays and
-a zero count are valid when initialized native globals expose no matching edicts; unavailable globals instead throw.
-Because each call is a separate live scan, a changing world can produce a report
-whose fields describe slightly different instants.
+`GetAllWeapons()`, `GetCount()`, `GetClasses()` and `GetNames()` scan current
+edicts independently. An initialized world with no matches yields empty
+arrays and a zero count. Operations with unavailable globals instead throw.
+Entity changes between scans can produce different results.
 
 ```js
 const {
@@ -206,13 +212,14 @@ function InspectWeaponInventory() {
 }
 ```
 
-Use the returned `Weapons.length` when one internally consistent enumeration count matters. The separate native `GetCount()`
-value is useful as a real-time cross-check, not as a stable array length guarantee.
+Use `Weapons.length` to count the entries in this report. `GetCount()`
+provides a separate live count.
 
 ## Resolving Weapons
 
-`GetWeaponsByClassName()` compares the complete class name exactly and case-sensitively. `GetWeaponsByName()` prepends `weapon_` when it is
-absent, then performs the same exact comparison. Both reject empty/non-string input.
+`GetWeaponsByClassName()` matches the full class name case-sensitively.
+`GetWeaponsByName()` adds a missing `weapon_` prefix, then uses the same
+comparison. Both require a non-empty string.
 
 ```js
 const {
@@ -229,20 +236,26 @@ function ResolveWeaponMatches(unWeaponIndex, strExpectedWeaponClassName, strExpe
 		return null;
 	}
 
-	return { ClassMatches: GetWeaponsByClassName(strExpectedWeaponClassName), ClassName: GetClassName(CurrentWeapon), Name: GetName(CurrentWeapon), NameMatches: GetWeaponsByName(strExpectedWeaponName), Weapon: CurrentWeapon };
+	return {
+		ClassMatches: GetWeaponsByClassName(strExpectedWeaponClassName),
+		ClassName: GetClassName(CurrentWeapon),
+		Name: GetName(CurrentWeapon),
+		NameMatches: GetWeaponsByName(strExpectedWeaponName),
+		Weapon: CurrentWeapon,
+	};
 }
 ```
 
-The returned match arrays can contain several entities with the same class. Compare their public `Index` values when identity matters.
+Several live weapons can share a class. Compare `Index` only while the
+matched entities are current.
 
 ## Active Weapon
 
-`GetCurrentWeapon(PlayerReference)` delegates to the selected SDK's live active-weapon binding. It accepts the player forms supported by
-`players/entity` and returns `null` when the handle is invalid or does not resolve to a current entity.
-The resolved edict is not separately checked for a weapon class. Inspect its live `IsWeapon` property before invoking
-weapon-specific operations; views that fail the decoration gate remain undecorated.
-Unavailable runtime state, property lookup failures and thrown selectors still propagate; `null` is not a fallback for
-all errors.
+`GetCurrentWeapon(PlayerReference)` accepts the player forms supported by
+`players/entity`. An invalid active handle or a missing current entity
+returns `null`. The function passes the resolved view through the decoration
+gate. Check its live `IsWeapon` before weapon-specific operations. Runtime,
+property lookup and selector errors propagate.
 
 ```js
 const { GetCurrentWeapon, GetClassName, GetName } = require("weapons");
@@ -257,17 +270,23 @@ function InspectActiveWeapon(PlayerReference) {
 }
 ```
 
-Pass a resolved player object or index supplied by the caller; do not hard-code client slot `1` into a reusable plugin workflow.
+Pass the current player object or index supplied by the caller. The result
+contains copied names and an index alongside the borrowed weapon.
 
 ## Reserve Ammo
 
-The ammo helpers use weapon sendprop `m_iPrimaryReserveAmmoCount` when the selected branch exposes it. On branches
-whose native layout stores reserve ammo on the owner, SourceJS reads `m_iPrimaryAmmoType`, resolves `m_hOwnerEntity`
-and accesses the owner's `m_iAmmo.NNN` slot. This alternate native layout requires a valid owner and ammo type.
+Reserve ammo uses `m_iPrimaryReserveAmmoCount` when the branch exposes that
+field. With owner-backed storage, SourceJS uses `m_iPrimaryAmmoType` and
+`m_hOwnerEntity` to select the owner's `m_iAmmo.NNN` slot. That path requires a
+valid owner and ammo type.
 
-Native reserve-ammo operations use checked byte copies for unaligned integer fields and 32-bit owner-handle storage. Invalid SDK record alignment and overflowing numeric field ranges are rejected before access; thrown JavaScript entity selectors are preserved, and native C++ failures are translated into JavaScript errors. These checks do not establish lifetime or protect against invalid-memory faults.
+The native binding uses checked byte copies for unaligned integer fields and
+32-bit owner handles. It rejects invalid SDK record alignment and out-of-range
+numeric values before access. Selector exceptions propagate, and native C++
+failures become JavaScript errors. The caller must keep the storage live.
 
-This controller changes ammo for a synchronous callback and returns its result, then attempts restoration:
+The helper invokes the callback with temporary ammo and attempts restoration
+before returning.
 
 ```js
 const { GetAmmo, SetAmmo } = require("weapons");
@@ -289,16 +308,15 @@ function WithTemporaryReserveAmmo(WeaponReference, nTemporaryAmmo, AmmoCallback)
 }
 ```
 
-The setter accepts the integer range supported by the backing field; SourceJS does not invent branch-independent ammo limits.
-
-Only a successful initial setter enters the cleanup-protected callback phase. The callback must leave the same weapon,
-owner and backing ammo storage valid until cleanup finishes. A cleanup error can replace the callback's result or error.
-Returning a promise does not defer cleanup; the helper does not await it.
+Choose an integer within the backing field's range and the game rules. The
+helper enters the `try` block after the initial write succeeds. Keep the
+weapon, owner and ammo storage valid through restoration. A restoration
+exception replaces the callback's result or exception. Returning a promise does not defer cleanup.
 
 ## Generic Sendprops
 
-`GetProperty()` and `SetProperty()` resolve a nested sendprop path against the weapon's current server class. With an
-explicit type, the following canonical strings are accepted:
+`GetProperty()` and `SetProperty()` resolve nested sendprop paths against the
+current server class. Use these canonical strings for explicit types.
 
 | Type | Read result | Write value |
 | --- | --- | --- |
@@ -317,11 +335,12 @@ explicit type, the following canonical strings are accepted:
 | `vectorxy` | Live write-through `{ X, Y }` view | Vector-compatible value; only `X`/`Y` are written. |
 | `entity` | Live entity object or `null` | Valid entity handle/index/object. |
 
-When `strPropertyType` is `undefined`, `null` or omitted, SourceJS infers from sendprop metadata: float, vector/vectorxy, fixed
-string, datatable address as `bigint`, or native integer storage. Standard native proxies determine integer signedness
-and the 8-, 16-, 32- or 64-bit storage width, not the property's network bit count or flags. Reads up to 32 bits return
-`number`; 64-bit reads return `bigint`. Unknown or unavailable standard integer proxies throw instead of guessing a
-four-byte field. An inferred datatable address is read-only; `SetProperty()` throws rather than guessing writable storage.
+Omit the type or pass `undefined` or `null` to infer floats, vectors, fixed
+strings, datatables or integers from sendprop metadata. Standard native
+integer proxies determine signedness and storage width. Unknown or
+unavailable integer proxies raise an error. Reads up to 32 bits return
+`number`. Reads at 64 bits and inferred datatable addresses return `bigint`.
+Writing with an inferred datatable type raises an error.
 
 ```js
 const { GetProperty, SetProperty } = require("weapons");
@@ -360,14 +379,14 @@ function WithTemporaryWeaponProperty(WeaponReference, strPropertyName, strProper
 }
 ```
 
-Explicit scalar types must match the actual native field layout; omit `strPropertyType` for proxy-based integer inference.
-For `vector` and `vectorxy`, mutating components on the returned object writes directly to entity memory; copy component
-values first when a detached copy is required.
+Match explicit scalar types to the native field layout. Vector component
+assignments write directly to live storage. The helper copies `X`, `Y` and
+an available `Z` for restoration. For entity handles, use the dedicated
+workflow below.
 
-The generic workflow uses the same synchronous cleanup rules as the ammo workflow. It copies only vector components,
-not arbitrary objects; any other borrowed result retains its own lifetime requirements. Keep the entity and property
-storage valid until restoration completes. A returned promise is not awaited, and cleanup errors can replace earlier
-results or failures.
+Keep the entity and property valid through restoration. The helper attempts
+cleanup before returning and forwards any returned promise without awaiting
+it. A cleanup error replaces the callback's result or exception.
 
 ## Typed Scalar Sendprops
 
@@ -411,14 +430,16 @@ function WithTemporaryWeaponFloat(WeaponReference, strPropertyName, flTemporaryP
 }
 ```
 
-Both helpers reject a non-function callback before reading or mutating weapon memory. Native property functions validate
-the entity, property and value, but do not separately classify the entity as a weapon.
+Both helpers reject a non-function callback before touching the property. The native functions validate the entity,
+property and value without separately classifying the entity as a weapon. The callback receives the stored value,
+which can differ from the input after float rounding. Use a synchronous callback and keep the entity valid until
+restoration finishes. If restoration throws, its error takes precedence over any callback result or exception.
 
 ## Entity Sendprops
 
-`GetPropertyEntity()` decodes a `CBaseHandle` and returns a current entity object. Invalid, stale or unresolved handles
-produce `null`. `SetPropertyEntity()` requires `EntityReference` to resolve to a valid entity handle; `null` does not clear
-the property.
+`GetPropertyEntity()` decodes a `CBaseHandle` and returns a live entity object. Invalid, stale or unresolved handles
+produce `null`; a failure to read the property can throw. `SetPropertyEntity()` returns `true` after writing the
+handle for `EntityReference`. It requires a resolvable entity, so passing `null` raises an error.
 
 ```js
 const { GetPropertyEntity, SetPropertyEntity } = require("weapons");
@@ -443,15 +464,17 @@ function WithTemporaryWeaponEntity(WeaponReference, strPropertyName, TemporaryEn
 }
 ```
 
-Both returned entity objects are live and can become invalid independently. Use this temporary pattern only when both
-entities are expected to remain valid through restoration.
+This example requires a resolvable original entity before it writes anything. Keep the weapon and original entity
+valid until restoration finishes. The callback receives the live temporary entity if its handle still resolves, or
+`null` if it no longer resolves. Use a synchronous callback so restoration runs before the helper returns.
 
 ## Character-Array Sendprops
 
-Both string name pairs read and write fixed character arrays. The setter reserves a terminating NUL byte and copies
-UTF-8 bytes, not JavaScript characters: truncation can split a multibyte sequence, and embedded NUL stops the copy.
-It uses a positive reflected element count when available, otherwise its native 256-byte fallback. That fallback is not
-proof of the actual field capacity; verify the selected SDK's storage metadata before writing.
+Both string name pairs access fixed character arrays. The getters return a string by reading through the first NUL,
+so the field must already contain valid NUL-terminated storage. The setters return `true` after writing UTF-8 bytes and
+zero-filling the rest of the destination. They reserve a terminating NUL byte. Embedded NUL stops the copy, and
+truncation can split a multibyte sequence. The write uses a positive reflected element count when available and a
+256-byte fallback otherwise. Verify the actual field capacity on the selected SDK before writing.
 
 ```js
 const { GetPropertyString, GetPropertyStringArray, SetPropertyString, SetPropertyStringArray } = require("weapons");
@@ -473,15 +496,16 @@ function WithTemporaryWeaponString(WeaponReference, strPropertyName, strTemporar
 }
 ```
 
-Character-array properties are game-specific. Resolve the property and reflected capacity through `entities/props`
-instead of assuming a CS:GO field exists on another SDK.
+Resolve the property and capacity through [`entities/props`](entities-props.md) for the active game. Use this example
+when restoring the decoded string is sufficient. The write zero-fills trailing bytes, so it cannot restore an exact
+snapshot of the original storage.
 
 ## Removing A Weapon
 
 `Remove(WeaponValue)` first attempts to drop through the current owner. A `false` drop result does not prevent native
 removal, but a thrown owner/property/drop error does. The native removal result can be `false`; invalid or expired
-references can instead throw during the earlier strict owner lookup. There is no queued removal or rollback of a drop.
-Remove only an entity that the plugin deliberately created or otherwise owns.
+references can instead throw during the earlier strict owner lookup. The call attempts removal synchronously. A
+successful drop remains in effect if removal fails. Remove only an entity the plugin deliberately created or owns.
 
 ```js
 const { GetClassName, GetName, Remove } = require("weapons");
@@ -505,11 +529,11 @@ may later reuse the same entity index for an unrelated edict.
 
 This example takes an indexed weapon object. An empty class-name result returns `Index: null`, `Name: ""` and
 `Removed: false` without reading remaining metadata or attempting removal. Classification itself can still throw,
-and a positive class-name result does not pin the object during the subsequent reads and removal.
+and an entity with a nonempty class name can still become invalid before the subsequent reads or removal.
 
 ## Errors and Lifetime
 
-- Requiring the module without the SourceJS native runtime throws; there is no fallback.
+- Requiring the module needs the SourceJS native runtime and throws if that runtime is unavailable.
 - Enumeration requires initialized globals and a usable edict list, normally after map startup.
 - `GetCount()` throws when the current count exceeds the supported signed integer range.
 - `GetWeaponsByClassName()` and `GetWeaponsByName()` reject empty or non-string input.
@@ -519,27 +543,29 @@ and a positive class-name result does not pin the object during the subsequent r
 - `GetCurrentWeapon()` throws for malformed player input and returns `null` for an unresolved active handle.
 - The alternate owner-ammo layout path throws when reserve storage, owner, ammo type or owner ammo storage cannot be resolved.
 - Property access throws for an invalid entity reference, unknown sendprop path, unknown explicit type or incompatible value.
-- Setter functions write engine memory synchronously and return `true` after a completed write.
+- Property setters write synchronously and return `true` after a completed write.
 - Temporary helpers attempt restoration only after the initial setter completes. They do not await promises; callback,
   follow-up read and cleanup errors propagate, and a cleanup error can replace an earlier result or error.
 - `GetClip()`/`GetSecondaryClip()` and ammo-type getters reject negative current storage. Clip setters first perform the
   corresponding getter; writing a negative clip can make a later guarded read or restoration fail.
-- `Drop()` can return `false` for an unresolved positive-index owner; `Remove()` ignores that boolean but not an exception.
+- `Drop()` returns `false` if the owner is missing or lacks a positive safe-integer index. `Remove()` continues after
+  a `false` drop result and stops if dropping throws.
 - Weapon wrappers hold no ownership. Removal, map changes and index reuse invalidate prior assumptions immediately.
 
 ## Common Mistakes
 
-- Do not mutate `GetAllWeapons()[0]` merely because it is the first current weapon; resolve a weapon owned by the intended workflow.
-- Do not assume separate inventory scans describe one atomic world state.
-- Do not hard-code a branch-specific sendprop without checking `entities/props` metadata.
-- Do not use `GetPropertyString()` for an address-valued string; select explicit `stringaddress` only when the storage
-  really is `char*`.
-- Do not pass `null` to `SetPropertyEntity()` expecting an invalid handle to be written.
-- Do not retain a weapon wrapper after successful removal.
-- Do not add compatibility aliases, aggregate submodules, defaults or module-name metadata.
+- Resolve the intended weapon before changing it. The first result of `GetAllWeapons()` depends on the current edict list.
+- Treat separate inventory calls as independent scans of live state.
+- Check `entities/props` on the active game before using a branch-specific sendprop.
+- Use `GetPropertyString()` for inline character storage. Select the explicit `stringaddress` type for a verified native `char*` field.
+- Pass a live entity reference to `SetPropertyEntity()`. Passing `null` raises an error.
+- Discard a weapon wrapper after successful removal.
+- Import each submodule by its explicit path and use its documented named exports.
 
 ## Related Modules
 
 - [`weapons/entity`](weapons-entity.md) documents decorated weapon fields and methods.
-- [`entities/props`](entities-props.md) documents send-table reflection and every property storage type.
 - [`weapons/manager`](weapons-manager.md) combines live weapon scans with cached profile metadata.
+- [`weapons/engines`](weapons-engines.md) documents the native helpers and exports specific to Source 1 CS:GO.
+- [`weapons/scripts`](weapons-scripts.md) documents weapon script loading and cache lifetime.
+- [`entities/props`](entities-props.md) documents send-table reflection and property storage types.

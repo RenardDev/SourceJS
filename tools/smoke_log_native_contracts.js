@@ -15,6 +15,7 @@ if (g_vecArguments.length !== 0) {
 }
 
 const g_strProjectRoot = g_Path.resolve(__dirname, "..");
+const g_strSourceRoot = g_Path.join(g_strProjectRoot, "src").replace(/\\/g, "/");
 const g_unCommandTimeoutMilliseconds = 600_000;
 const g_unLongMessageSize = 8_192;
 const g_strSource = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "src/sourcejs/Log.cpp"), "utf8");
@@ -27,11 +28,12 @@ const g_vecProfiles = (process.platform === "win32") ? [
 ];
 // Negative fixtures only: every replacement must compile and fail a native assertion, not a compiler check.
 const g_vecMutations = [
-	{ Name: "MessageTruncation", Old: "WriteLog(pOutputFile, pszSpewFunction, pszPrefix, vecBuffer.data());", New: "WriteLog(pOutputFile, pszSpewFunction, pszPrefix, szBuffer);" },
+	{ Name: "MessageTruncation", Old: "WriteLog(pOutputFile, pszSpewFunction, pszPrefix, vecBuffer.data(), Destination);", New: "WriteLog(pOutputFile, pszSpewFunction, pszPrefix, szBuffer, Destination);" },
 	{ Name: "LineTruncation", Old: 'strLine += pszMessage ? pszMessage : "";', New: 'strLine += std::string(pszMessage ? pszMessage : "").substr(0, kLogBufferSize);' },
 	{ Name: "ScopeRestoration", Old: "g_nConsoleLogClientIndex = m_nPreviousClientIndex;", New: "g_nConsoleLogClientIndex = 0;" },
 	{ Name: "ShortNUL", Old: "if (std::memchr(szBuffer, '\\0', static_cast<std::size_t>(nFormattedLength)))", New: "if (false)" },
 	{ Name: "LongNUL", Old: "if (std::memchr(vecBuffer.data(), '\\0', static_cast<std::size_t>(nFullLength)))", New: "if (false)" },
+	{ Name: "RotationRemainsDisabled", Old: "\t\t\tif (bTimestampReady) {\n\t\t\t\tstd::string_view const strvDate", New: "\t\t\tif (!g_pLogFile) {\n\t\t\t\treturn 0;\n\t\t\t}\n\n\t\t\tif (bTimestampReady) {\n\t\t\t\tstd::string_view const strvDate", Failure: /log failure: next UTC day did not recover/ },
 ];
 
 const g_strEngineHeader = String.raw`#pragma once
@@ -83,12 +85,14 @@ const g_strApplicationHeader = String.raw`#pragma once
 // General
 #include "eiface.h"
 #include "icvar.h"
+#include "iplayerinfo.h"
 
 namespace SourceJS {
 	class EngineInterfaces {
 	public:
 		IVEngineServer* GetEngine() const noexcept;
 		ICvar* GetCVar() const noexcept;
+		IPlayerInfoManager* GetPlayerInformationManager() const noexcept;
 		edict_t* GetEdict(const int nEntityIndex) const;
 	};
 
@@ -102,6 +106,27 @@ namespace SourceJS {
 
 #endif // _SOURCEJSTESTLOGAPPLICATION_H_
 `;
+const g_strPlayerInformationHeader = String.raw`#pragma once
+
+#ifndef _SOURCEJSTESTLOGPLAYERINFORMATION_H_
+#define _SOURCEJSTESTLOGPLAYERINFORMATION_H_
+
+// Generated only: narrow client-filter interface, not actual SDK layout.
+class edict_t;
+
+class IPlayerInfo {
+public:
+	bool IsConnected() const noexcept;
+	bool IsFakeClient() const noexcept;
+};
+
+class IPlayerInfoManager {
+public:
+	IPlayerInfo* GetPlayerInfo(edict_t* pEdict) const noexcept;
+};
+
+#endif // _SOURCEJSTESTLOGPLAYERINFORMATION_H_
+`;
 const g_strFixture = String.raw`
 // C++
 #include <cstdarg>
@@ -109,9 +134,13 @@ const g_strFixture = String.raw`
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 // STL
 #include <array>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -120,6 +149,7 @@ const g_strFixture = String.raw`
 // Project
 #include "sourcejs/Application.h"
 #include "sourcejs/Log.h"
+#include "sourcejs/RuntimePaths.h"
 
 // Generated only: native log regression executable with doubled SDK sinks.
 namespace {
@@ -128,6 +158,8 @@ namespace {
 		IVEngineServer m_Engine;
 		ICvar m_CVar;
 		edict_t m_Edict;
+		IPlayerInfoManager m_PlayerInformationManager;
+		IPlayerInfo m_PlayerInformation;
 		std::string m_strEngineLine;
 		std::string m_strConsoleLine;
 		std::string m_strClientLine;
@@ -138,6 +170,8 @@ namespace {
 		bool m_bEngineEnabled;
 		bool m_bConsoleEnabled;
 		bool m_bEdictFree;
+		bool m_bClientDisconnected;
+		bool m_bClientBot;
 		bool m_bInvalidFormat;
 	};
 
@@ -146,9 +180,13 @@ namespace {
 	constexpr int kFirstClientIndex = 1;
 	constexpr int kSecondClientIndex = 2;
 	constexpr int kDisabledClientIndex = -1;
+	constexpr std::time_t kFirstFileLogDay = 1'767'225'600; // 2026-01-01T00:00:00Z
+	constexpr std::time_t kSecondsPerDay = 86'400;
 
 	FixtureState* g_pState = nullptr;
 	bool g_bFailAllocation = false;
+	bool g_bFailAllocationAfterConsoleWrite = false;
+	std::time_t g_nFileLogClock = kFirstFileLogDay;
 
 	void Require(const bool bCondition, char const* const pszMessage) {
 		if (!bCondition) {
@@ -221,10 +259,30 @@ void ICvar::ConsolePrintf(char const* const pszFormat, ...) {
 	va_end(ArgumentList);
 	g_pState->m_strConsoleLine = pszLine;
 	++g_pState->m_unConsoleCount;
+
+	if (g_bFailAllocationAfterConsoleWrite) {
+		g_bFailAllocation = true;
+	}
+}
+
+bool IPlayerInfo::IsConnected() const noexcept {
+	return !g_pState->m_bClientDisconnected;
+}
+
+bool IPlayerInfo::IsFakeClient() const noexcept {
+	return g_pState->m_bClientBot;
+}
+
+IPlayerInfo* IPlayerInfoManager::GetPlayerInfo(edict_t* const pEdict) const noexcept {
+	return (pEdict == &g_pState->m_Edict) ? &g_pState->m_PlayerInformation : nullptr;
 }
 
 namespace SourceJS {
 	Application g_Application {};
+
+	std::time_t ReadFixtureLogClock() noexcept {
+		return g_nFileLogClock;
+	}
 
 	IVEngineServer* EngineInterfaces::GetEngine() const noexcept {
 		return g_pState->m_bEngineEnabled ? &g_pState->m_Engine : nullptr;
@@ -232,6 +290,10 @@ namespace SourceJS {
 
 	ICvar* EngineInterfaces::GetCVar() const noexcept {
 		return g_pState->m_bConsoleEnabled ? &g_pState->m_CVar : nullptr;
+	}
+
+	IPlayerInfoManager* EngineInterfaces::GetPlayerInformationManager() const noexcept {
+		return &g_pState->m_PlayerInformationManager;
 	}
 
 	edict_t* EngineInterfaces::GetEdict(const int nEntityIndex) const {
@@ -307,6 +369,16 @@ namespace {
 			Require(State.m_unClientCount == unClientCount, "free edict received client text");
 			State.m_bEdictFree = false;
 
+			State.m_bClientDisconnected = true;
+			SourceJS::LogInfo("disconnected client");
+			Require(State.m_unClientCount == unClientCount, "disconnected client received text");
+			State.m_bClientDisconnected = false;
+
+			State.m_bClientBot = true;
+			SourceJS::LogInfo("bot client");
+			Require(State.m_unClientCount == unClientCount, "bot client received text");
+			State.m_bClientBot = false;
+
 			// Main thread does not log while joined worker runs; sink doubles do not model real SDK thread safety.
 			std::thread Worker([]() {
 				SourceJS::LogInfo("other thread");
@@ -329,6 +401,71 @@ namespace {
 		SourceJS::LogError("%s", strLongMessage.c_str());
 		g_bFailAllocation = false;
 		Require(State.m_unEngineCount == unEngineCount, "failed allocation reached an incomplete engine line");
+
+		const bool bConsoleEnabled = State.m_bConsoleEnabled;
+		const std::size_t unConsoleCount = State.m_unConsoleCount;
+		State.m_bConsoleEnabled = true;
+		// Keep the test sink allocation-free after the first line has been emitted.
+		State.m_strConsoleLine.reserve(strLongMessage.size() + 1);
+
+		g_bFailAllocationAfterConsoleWrite = true;
+		SourceJS::LogJavaScriptException("first exception line\n%s", strLongMessage.c_str());
+		g_bFailAllocationAfterConsoleWrite = false;
+		g_bFailAllocation = false;
+		State.m_bConsoleEnabled = bConsoleEnabled;
+
+		Require(State.m_unConsoleCount == (unConsoleCount + 2), "exception output lost lines after allocation failure");
+		Require(State.m_strConsoleLine == (strLongMessage + "\n"), "exception output truncated the second line");
+	}
+
+	std::string ReadFixtureLog(std::filesystem::path const& Path) {
+		std::ifstream InputFile(Path, std::ios::binary);
+		Require(static_cast<bool>(InputFile), "expected file log is missing");
+
+		return std::string(std::istreambuf_iterator<char>(InputFile), std::istreambuf_iterator<char>());
+	}
+
+	void RunFileLogContracts(FixtureState& State) {
+		State.m_bEngineEnabled = true;
+		State.m_bConsoleEnabled = false;
+		std::filesystem::path const PathRoot = std::filesystem::current_path();
+		std::filesystem::path const PathLogs = PathRoot / "logs";
+		SourceJS::InitializeFileLog(PathRoot);
+		SourceJS::LogInfo("record before rollover");
+		SourceJS::PrintServerConsole("console-only command help");
+		SourceJS::LogJavaScriptException("fixture error");
+
+		std::filesystem::path const PathFirstLog = PathLogs / "SourceJS-2026-01-01.log";
+		std::string const strFirstLog = ReadFixtureLog(PathFirstLog);
+		Require(strFirstLog.find("[2026-01-01T00:00:00Z] [SourceJS] [INFO] record before rollover\n") != std::string::npos, "daily file is missing a standard record");
+		Require(strFirstLog.find("console-only command help") == std::string::npos, "console-only output leaked into the file log");
+		Require(strFirstLog.find("[SourceJS] [ERROR] fixture error\n") != std::string::npos, "exception missing from the main log");
+		Require(ReadFixtureLog(PathLogs / "SourceJS-JavaScriptExceptions-2026-01-01.log") == "[2026-01-01T00:00:00Z] [SourceJS] [ERROR] fixture error\n", "exception-only record mismatch");
+
+		Require(std::filesystem::create_directory(PathLogs / "SourceJS-2026-01-02.log"), "force the next date's file open to fail");
+		g_nFileLogClock += kSecondsPerDay;
+		SourceJS::LogInfo("blocked daily log");
+		SourceJS::LogInfo("same date would retry");
+
+		g_nFileLogClock += kSecondsPerDay;
+		SourceJS::LogWarning("recovered daily log");
+		SourceJS::ShutdownFileLog();
+		std::filesystem::path const PathRecovered = PathLogs / "SourceJS-2026-01-03.log";
+		Require(std::filesystem::is_regular_file(PathRecovered), "next UTC day did not recover");
+		Require(ReadFixtureLog(PathRecovered) == "[2026-01-03T00:00:00Z] [SourceJS] [WARNING] recovered daily log\n", "recovered file record mismatch");
+		Require(ReadFixtureLog(PathFirstLog) == strFirstLog, "blocked date wrote to the previous day's file");
+
+		std::filesystem::path const PathBlockedAddon = PathRoot / "BlockedAddon";
+		std::filesystem::path const PathBlockedDirectory = PathBlockedAddon / "logs";
+		Require(std::filesystem::create_directory(PathBlockedAddon), "create blocked addon fixture root");
+		{
+			std::ofstream BlockingFile(PathBlockedDirectory, std::ios::binary);
+			Require(static_cast<bool>(BlockingFile), "block creation of the log directory");
+		}
+
+		SourceJS::InitializeFileLog(PathBlockedAddon);
+		std::string const strExpectedPrefix = "[SourceJS] [WARNING] CreateFileLogDirectory failed Path=\"" + SourceJS::EncodePathAsUTF8(PathBlockedDirectory) + "\" Error=0x";
+		Require(State.m_strEngineLine.starts_with(strExpectedPrefix), "directory failure did not identify the attempted directory");
 	}
 } // namespace
 
@@ -345,6 +482,7 @@ int main(const int nArgumentCount, char**) {
 		RunSinkContracts(State, strLongMessage);
 		RunScopeContracts(State, strLongMessage);
 		RunAllocationContracts(State, strLongMessage);
+		RunFileLogContracts(State);
 		Require(!State.m_bInvalidFormat, "unsafe sink format or edict");
 		std::fputs("[native] log records, sinks, scopes, NUL and allocation failures passed\n", stdout);
 		g_pState = nullptr;
@@ -377,25 +515,33 @@ function VerifyFixtureCLI(strProgram) {
 	g_Assert.equal(Result.stderr.replace(/\r\n/g, "\n"), "Usage: LogContracts\n");
 }
 
-function RunFixture(strProgram, bRegression) {
-	const Result = g_ChildProcess.spawnSync(strProgram, [], { encoding: "utf8", windowsHide: true, timeout: g_unCommandTimeoutMilliseconds });
-	g_Assert.equal(Result.status, bRegression ? 1 : 0, Result.error?.message ?? (Result.stdout + Result.stderr));
+function RunFixture(strProgram, Regression = null) {
+	const strFilesDirectory = g_FileSystem.mkdtempSync(g_Path.join(g_strTemporaryRoot, "Files-"));
+	const Result = g_ChildProcess.spawnSync(strProgram, [], { cwd: strFilesDirectory, encoding: "utf8", windowsHide: true, timeout: g_unCommandTimeoutMilliseconds });
+	g_Assert.equal(Result.status, Regression ? 1 : 0, Result.error?.message ?? (Result.stdout + Result.stderr));
 
-	if (bRegression) {
-		g_Assert.match(Result.stderr, /\[native\] log failure:/, "Compiled regression must fail a native assertion.");
+	if (Regression) {
+		g_Assert.match(Result.stderr, Regression.Failure ?? /\[native\] log failure:/, "Compiled regression must fail a native assertion.");
 		return;
 	}
 
 	g_Assert.match(Result.stdout, /\[native\] log records, sinks, scopes, NUL and allocation failures passed/);
 	g_Assert.equal(Result.stdout.replace(/\r\n/g, "\n"), "[SourceJS] [INFO] " + "L".repeat(g_unLongMessageSize) + "|-17|1.25|8192|END\n[SourceJS] [INFO] \n[SourceJS] [INFO] allocation-fallback record must remain complete\n[native] log records, sinks, scopes, NUL and allocation failures passed\n");
-	g_Assert.match(Result.stderr, /^\[SourceJS\] \[WARNING\] warning\r?\n\[SourceJS\] \[ERROR\] error\r?\n\[SourceJS\] \[ERROR\] FormatLogMessage failed Error=0x[0-9A-F]{8}\r?\n$/);
+	g_Assert.match(Result.stderr, /^\[SourceJS\] \[WARNING\] warning\r?\n\[SourceJS\] \[ERROR\] error\r?\n\[SourceJS\] \[ERROR\] FormatLogMessage failed Error=0x[0-9A-F]{8}\r?\n\[SourceJS\] \[WARNING\] WriteFileLog failed Error=0x[0-9A-F]{8}\r?\n$/);
 }
 
 let g_unRejectedMutationCount = 0;
 try {
 	const strSourceNoticeAnchor = "// General";
 	g_Assert.equal(g_strSource.split(strSourceNoticeAnchor).length, 2, "Unique production include-group anchor for the generated-only notice.");
-	const strGeneratedSource = g_strSource.replace(strSourceNoticeAnchor, "// Generated only: production log copy for native regression checks.\n\n" + strSourceNoticeAnchor);
+	const strClockNamespace = "namespace SourceJS {";
+	const strSystemClock = "const std::time_t nNow = std::time(nullptr);";
+	g_Assert.equal(g_strSource.split(strClockNamespace).length, 2, "Unique fixture clock declaration site.");
+	g_Assert.equal(g_strSource.split(strSystemClock).length, 2, "Clock double changes only the timestamp source.");
+	const strGeneratedSource = g_strSource
+		.replace(strSourceNoticeAnchor, "// Generated only: production log copy for native regression checks.\n\n" + strSourceNoticeAnchor)
+		.replace(strClockNamespace, strClockNamespace + "\n\tstd::time_t ReadFixtureLogClock() noexcept;\n")
+		.replace(strSystemClock, "const std::time_t nNow = ReadFixtureLogClock();");
 	const strLogHeader = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "src/sourcejs/Log.h"), "utf8");
 	const strHeaderNoticeAnchor = "#define _SOURCEJSLOG_H_";
 	g_Assert.equal(strLogHeader.split(strHeaderNoticeAnchor).length, 2, "Unique production header guard for the generated-only notice.");
@@ -405,6 +551,7 @@ try {
 	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "sourcejs/Log.h"), strGeneratedHeader);
 	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "eiface.h"), g_strEngineHeader);
 	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "icvar.h"), g_strCVarHeader);
+	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "iplayerinfo.h"), g_strPlayerInformationHeader);
 	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "sourcejs/Application.h"), g_strApplicationHeader);
 	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "LogContracts.cpp"), g_strFixture);
 	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "CMakeLists.txt"), [
@@ -412,9 +559,9 @@ try {
 		"cmake_minimum_required(VERSION 3.20)",
 		"project(LogContracts LANGUAGES CXX)",
 		"find_package(Threads REQUIRED)",
-		"add_executable(LogContracts LogContracts.cpp Log.cpp)",
+		'add_executable(LogContracts LogContracts.cpp Log.cpp "' + g_strSourceRoot + '/sourcejs/RuntimePaths.cpp")',
 		"target_compile_features(LogContracts PRIVATE cxx_std_20)",
-		'target_include_directories(LogContracts PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")',
+		'target_include_directories(LogContracts PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "' + g_strSourceRoot + '")',
 		"target_link_libraries(LogContracts PRIVATE Threads::Threads ${CMAKE_DL_LIBS})",
 		"if(MSVC)",
 		"\ttarget_compile_options(LogContracts PRIVATE /W4 /WX)",
@@ -433,20 +580,20 @@ try {
 		RunCommand("cmake", ["--build", strBinaryRoot, "--config", "Release", "--parallel", "2"]);
 
 		const strProgram = (process.platform === "win32") ? g_Path.join(strBinaryRoot, "Release/LogContracts.exe") : g_Path.join(strBinaryRoot, "LogContracts");
-		RunFixture(strProgram, false);
+		RunFixture(strProgram);
 		VerifyFixtureCLI(strProgram);
 
 		for (const Mutation of g_vecMutations) {
 			g_Assert.equal(g_strSource.split(Mutation.Old).length, 2, Mutation.Name);
 			g_FileSystem.writeFileSync(strSourcePath, strGeneratedSource.replace(Mutation.Old, () => Mutation.New));
 			RunCommand("cmake", ["--build", strBinaryRoot, "--config", "Release", "--parallel", "2"]);
-			RunFixture(strProgram, true);
+			RunFixture(strProgram, Mutation);
 			++g_unRejectedMutationCount;
 		}
 
 		g_FileSystem.writeFileSync(strSourcePath, strGeneratedSource);
 		RunCommand("cmake", ["--build", strBinaryRoot, "--config", "Release", "--parallel", "2"]);
-		RunFixture(strProgram, false);
+		RunFixture(strProgram);
 	}
 } finally {
 	const strRealTemporaryRoot = g_FileSystem.realpathSync(g_strTemporaryRoot);

@@ -16,11 +16,13 @@ const g_ModulePaths = Object.freeze({
 	Extensions: "extensions",
 	FileSystem: "filesystem",
 	Filters: "filters",
+	Fleet: "fleet",
 	Globals: "globals",
 	Interfaces: "interfaces",
 	KeyValues: "keyvalues",
 	Listeners: "listeners",
 	Loggers: "loggers",
+	Maps: "maps",
 	MathLibrary: "mathlib",
 	Memory: "memory",
 	Menus: "menus",
@@ -30,14 +32,29 @@ const g_ModulePaths = Object.freeze({
 	Physics: "physics",
 	Players: "players",
 	Plugins: "plugins",
+	Profiler: "profiler",
 	Public: "public",
 	Settings: "settings",
 	Steam: "steam",
+	Storage: "storage",
 	StringTables: "stringtables",
 	Studio: "studio",
 	Translations: "translations",
+	UI: "ui",
 	Weapons: "weapons",
+	WebSocket: "websocket",
 });
+
+function InitializeSourceJS() {
+	const { LogWarning } = require("loggers");
+
+	try {
+		const { AnnounceAvailableUpdate } = require("core/update");
+		AnnounceAvailableUpdate();
+	} catch {
+		LogWarning("SourceJS startup update check could not be started.");
+	}
+}
 
 for (const [strModuleName, strModulePath] of Object.entries(g_ModulePaths)) {
 	Object.defineProperty(module.exports, strModuleName, {
@@ -47,4 +64,8 @@ for (const [strModuleName, strModulePath] of Object.entries(g_ModulePaths)) {
 			return require(strModulePath);
 		},
 	});
+}
+
+if (Object.hasOwn(module, "IsSourceJSStartup") && (module.IsSourceJSStartup === true)) {
+	InitializeSourceJS();
 }

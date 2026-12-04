@@ -60,6 +60,7 @@ const g_strPluginName = "api-ui-data";
 const g_strCommandName = "sjs_api_ui";
 const g_unPreviewEntryLimit = 12;
 const g_unTemporaryTemplatePreviewLimit = 8;
+
 const g_setPendingResources = new Set();
 let g_bSourceCommandRegistered = false;
 let g_bClientCommandRegistered = false;
@@ -80,6 +81,7 @@ function ReleaseResource(Resource) {
 	}
 
 	Resource.Releasing = true;
+
 	try {
 		Resource.Release();
 		g_setPendingResources.delete(Resource);
@@ -90,6 +92,7 @@ function ReleaseResource(Resource) {
 
 function RunCleanupActions(strLabel, vecActions) {
 	const vecErrors = [];
+
 	for (const Action of vecActions) {
 		try {
 			Action();
@@ -114,6 +117,7 @@ function ReleaseResources(strLabel, vecResources) {
 function UseCleanup(strLabel, Use, Cleanup) {
 	let bOperationFailed = false;
 	let OperationError = undefined;
+
 	try {
 		return Use();
 	} catch (CaughtError) {
@@ -154,6 +158,7 @@ function ReleaseBlocking(StartRelease) {
 	let bCompleted = false;
 	let RequestError = null;
 	let Result = undefined;
+
 	StartRelease({ Blocking: true }, (CloseError, bClosed) => {
 		bCompleted = true;
 		RequestError = CloseError;
@@ -177,7 +182,7 @@ function GetCommandArguments(InputCommand) {
 	return InputCommand.Arguments.slice(1);
 }
 
-function ConvertJSONValue(...vecArguments) {
+function ConvertBigIntToString(...vecArguments) {
 	const Value = vecArguments[1];
 
 	return (typeof Value === "bigint") ? `${Value}n` : Value;
@@ -194,7 +199,7 @@ function SummarizeValue(Value) {
 
 	if (typeof Value === "object") {
 		try {
-			return JSON.stringify(Value, ConvertJSONValue);
+			return JSON.stringify(Value, ConvertBigIntToString);
 		} catch {
 			return "[unserializable value]";
 		}
@@ -259,6 +264,7 @@ function RunRequestSequence(vecOperations, Callback) {
 		unOperationIndex += 1;
 		InvokeRequest(Operation, CompleteStep);
 	};
+
 	CompleteStep(null);
 }
 
@@ -292,8 +298,9 @@ function RunStorageExample(strLabel, strStorageName, Operation) {
 	let Storage = null;
 	let Resource = null;
 	g_unPendingExampleCount += 1;
+
 	InvokeRequest((Callback) => {
-		// Each workflow owns its own SQLite session, never a namespace in the shared persistent database.
+		// Each workflow uses a separate in-memory SQLite session.
 		Storage = CreateStorage(strStorageName, { Backend: "sqlite3", ConnectionString: "dbname=:memory:" });
 		Resource = TrackResource(() => ReleaseBlocking((ReleaseOptions, ReleaseCallback) => Storage.Close(ReleaseOptions, ReleaseCallback)), false);
 		Operation(Storage, Options, Callback);
@@ -303,7 +310,7 @@ function RunStorageExample(strLabel, strStorageName, Operation) {
 			return;
 		}
 
-		// Cleanup is part of the callback chain; never close storage with its requests still pending.
+		// Keep cleanup in the callback chain so each request finishes before close.
 		InvokeRequest((Callback) => Storage.ClearSettings(Options, Callback), (ClearError) => {
 			InvokeRequest((Callback) => Storage.Close(Options, Callback), (CloseError) => {
 				Resource.Ready = true;
@@ -324,7 +331,12 @@ function InspectUIAndData() {
 		const ColorValue = new MessageColor(GREEN);
 		const strColored = ColorizeMessageText("SourceJS", ColorValue);
 
-		return { Applied: ColorValue.ColorizeMessageText("Ready"), CodePoint: ColorValue.ColorCode.charCodeAt(0), Colored: strColored, Plain: StripMessageColorCodes(strColored) };
+		return {
+			Applied: ColorValue.ColorizeMessageText("Ready"),
+			CodePoint: ColorValue.ColorCode.charCodeAt(0),
+			Colored: strColored,
+			Plain: StripMessageColorCodes(strColored),
+		};
 	});
 
 	LogResult("messages/colors/saytext2.StripSayText2ColorCodes", () => StripSayText2ColorCodes(`${g_strSayText2Green}SourceJS${WHITE}`));
@@ -354,7 +366,12 @@ function InspectUIAndData() {
 	}));
 
 	LogResult("menus paged selection", () => {
-		const Menu = new PagedMenu({ ValueTitle: "SourceJS {Name}", ValueDescription: "Menu example for {Name}", ItemsPerPage: 1, QueueEnabled: false });
+		const Menu = new PagedMenu({
+			ValueTitle: "SourceJS {Name}",
+			ValueDescription: "Menu example for {Name}",
+			ItemsPerPage: 1,
+			QueueEnabled: false,
+		});
 		let SelectedItem = null;
 		Menu.AppendMenuItem(new PagedMenuOption("First {Name}", "first"));
 		Menu.AppendMenuItem(new PagedMenuOption("Second {Name}", "second"));
@@ -382,7 +399,12 @@ function InspectUIAndData() {
 	LogResult("menus/queue live state", () => {
 		const vecQueueStates = [];
 		for (const MenuQueue of ListPlayerMenuQueues()) {
-			vecQueueStates.push({ ActiveMenu: (MenuQueue.ActiveMenu === null) ? null : MenuQueue.ActiveMenu.constructor.name, PlayerIndex: MenuQueue.PlayerIndex, Length: MenuQueue.Length, Pending: MenuQueue.PendingMenuEntries.length });
+			vecQueueStates.push({
+				ActiveMenu: (MenuQueue.ActiveMenu === null) ? null : MenuQueue.ActiveMenu.constructor.name,
+				PlayerIndex: MenuQueue.PlayerIndex,
+				Length: MenuQueue.Length,
+				Pending: MenuQueue.PendingMenuEntries.length,
+			});
 		}
 
 		return vecQueueStates;
@@ -449,12 +471,14 @@ function InspectUIAndData() {
 		}
 
 		const Tree = new PlayerSettings(strTreeName, "sjs_api", "SourceJS API UI Data");
-		const vecResources = [TrackResource(() => {
-			if (!Tree.Unregister() && Array.from(GetPlayerSettings()).includes(Tree)) {
-				throw new Error("Unable to unregister the owned player-settings tree.");
-			}
-		})];
-		vecResources.push(TrackResource(() => Tree.Menu.CloseMenuForPlayer(1)));
+		const vecResources = [
+			TrackResource(() => {
+				if (!Tree.Unregister() && Array.from(GetPlayerSettings()).includes(Tree)) {
+					throw new Error("Unable to unregister the owned player-settings tree.");
+				}
+			}),
+			TrackResource(() => Tree.Menu.CloseMenuForPlayer(1)),
+		];
 
 		return UseResources("player-settings example", vecResources, () => {
 			const VolumeSetting = Tree.AddIntegerSetting("Volume", 5, { Maximum: 10, Minimum: 0, Text: "Volume" });
@@ -491,6 +515,7 @@ function InspectUIAndData() {
 					Settings: [VolumeSetting],
 					Title: "SourceJS Settings",
 				});
+
 				vecResources.push(TrackResource(() => Menu.CloseMenuForPlayer(1), false));
 				Menu.RefreshValues(Options, Next);
 			},
@@ -515,13 +540,14 @@ function InspectUIAndData() {
 	});
 
 	RunStorageExample("settings/storage player view", "api_ui_data_storage_example", (Storage, Options, Callback) => {
+		const strVolumeSettingKey = "sjs_api_volume";
 		const Values = Storage.GetSettingsForPlayer("SOURCEJS_API_UI_DATA");
 		const Result = {};
 		let bDeleted = false;
 
 		RunRequestSequence([
-			(Next) => Values.SetSetting("sjs_api_volume", 7, Options, Next),
-			(Next) => Values.HasSetting("sjs_api_volume", Options, (RequestError, bHasValue) => {
+			(Next) => Values.SetSetting(strVolumeSettingKey, 7, Options, Next),
+			(Next) => Values.HasSetting(strVolumeSettingKey, Options, (RequestError, bHasValue) => {
 				if (RequestError !== null) {
 					Next(RequestError);
 					return;
@@ -534,7 +560,7 @@ function InspectUIAndData() {
 					Complete(null);
 				}, Next);
 			}),
-			(Next) => Values.GetSetting("sjs_api_volume", null, Options, (RequestError, Value) => {
+			(Next) => Values.GetSetting(strVolumeSettingKey, null, Options, (RequestError, Value) => {
 				Result.Value = Value;
 				Next(RequestError);
 			}),
@@ -542,11 +568,11 @@ function InspectUIAndData() {
 				Result.Saved = bSaved;
 				Next(RequestError);
 			}),
-			(Next) => Values.DeleteSetting("sjs_api_volume", Options, (RequestError, bResult) => {
-				bDeleted = bResult;
+			(Next) => Values.DeleteSetting(strVolumeSettingKey, Options, (RequestError, bSettingDeleted) => {
+				bDeleted = bSettingDeleted;
 				Next(RequestError);
 			}),
-			(Next) => Values.HasSetting("sjs_api_volume", Options, (RequestError, bHasValue) => {
+			(Next) => Values.HasSetting(strVolumeSettingKey, Options, (RequestError, bHasValue) => {
 				Result.Deleted = bDeleted && !bHasValue;
 				Next(RequestError);
 			}),
@@ -569,6 +595,7 @@ function InspectUIAndData() {
 					}
 				}));
 				RegisterSetting(VolumeSetting);
+
 				vecResources.push(TrackResource(() => {
 					if ((GetSetting(ThemeSetting.Name) === ThemeSetting) && !UnregisterSetting(ThemeSetting.Name)) {
 						throw new Error("Unable to unregister the owned theme setting.");
@@ -611,9 +638,9 @@ function InspectUIAndData() {
 		const ConfigurationManagerInstance = new ConfigManager("sourcejs/api-ui-data", { CVarPrefix: "sjs_api_" });
 		ConfigurationManagerInstance.SetHeaderLines(["SourceJS API example", "Values are read without writing this preview."]);
 		ConfigurationManagerInstance.AddConfigSection("User interface");
-		const CVar = ConfigurationManagerInstance.AddCVarConfigEntry("volume", 5, "Example volume", { ValueMinimum: 0, ValueMaximum: 10 });
-		CVar.AddHelpText(["This block adds help text for the example console variable."]);
-		CVar.CreateHelpList("Values").ExtendListItems(["0 muted", "10 loud"]);
+		const VolumeEntry = ConfigurationManagerInstance.AddCVarConfigEntry("volume", 5, "Example volume", { ValueMinimum: 0, ValueMaximum: 10 });
+		VolumeEntry.AddHelpText(["This block adds help text for the example console variable."]);
+		VolumeEntry.CreateHelpList("Values").ExtendListItems(["0 muted", "10 loud"]);
 		ConfigurationManagerInstance.AddCommandConfigEntry("sjs_api_reload", "Reload the example", { Arguments: ["now"] });
 
 		const ParsedConfiguration = ParseConfigText('sjs_api_volume "8"\nlegacy_setting "keep"');
@@ -639,7 +666,12 @@ function InspectUIAndData() {
 	LogResult("translations/manager LanguageManager", () => {
 		const LanguageManagerInstance = new LanguageManager();
 
-		return { Aliases: LanguageManagerInstance.Aliases, DefaultLanguage: LanguageManagerInstance.DefaultLanguage, FallbackLanguage: LanguageManagerInstance.FallbackLanguage, HasEnglish: LanguageManagerInstance.Has("en") };
+		return {
+			Aliases: LanguageManagerInstance.Aliases,
+			DefaultLanguage: LanguageManagerInstance.DefaultLanguage,
+			FallbackLanguage: LanguageManagerInstance.FallbackLanguage,
+			HasEnglish: LanguageManagerInstance.Has("en"),
+		};
 	});
 
 	LogResult("translations/strings collection classes", () => {
@@ -676,13 +708,15 @@ function InspectUIAndData() {
 		const AuthenticationManagerInstance = new AuthManager();
 		const FlatFileBackendInstance = new FlatFileBackend();
 		const SQLBackendInstance = new SQLBackend({ BackendName: "sqlite3", ConnectionString: "dbname=:memory:", Manager: AuthenticationManagerInstance });
-		// Constructors establish JavaScript state only; attach cleanup before the first asynchronous load.
+
+		// Track cleanup before the first asynchronous load.
 		const ManagerResource = TrackResource(() => ReleaseBlocking((ReleaseOptions, ReleaseCallback) => AuthenticationManagerInstance.Unload(ReleaseOptions, ReleaseCallback)), false);
 		const FlatFileResource = TrackResource(() => ReleaseBlocking((ReleaseOptions, ReleaseCallback) => FlatFileBackendInstance.Unload(ReleaseOptions, ReleaseCallback)), false);
 		const SQLResource = TrackResource(() => ReleaseBlocking((ReleaseOptions, ReleaseCallback) => SQLBackendInstance.Unload(ReleaseOptions, ReleaseCallback)), false);
-		let vecBackends = [];
+
+		let vecBackendNames = [];
 		const Result = {};
-		let mapPlayerPermissions = null;
+		let PlayerPermissionsInstance = null;
 		const CompleteExample = (RequestError) => {
 			InvokeRequest((Callback) => AuthenticationManagerInstance.Unload(Options, Callback), (UnloadError) => {
 				ManagerResource.Ready = true;
@@ -710,38 +744,39 @@ function InspectUIAndData() {
 		};
 
 		g_unPendingExampleCount += 1;
+
 		RunRequestSequence([
 			(Next) => {
-				vecBackends = AuthenticationManagerInstance.FindAndAddAvailableBackends([FlatFileBackendInstance, SQLBackendInstance]).map((BackendInstance) => BackendInstance.Name);
+				vecBackendNames = AuthenticationManagerInstance.FindAndAddAvailableBackends([FlatFileBackendInstance, SQLBackendInstance]).map((BackendInstance) => BackendInstance.Name);
 				Next(null);
 			},
 			(Next) => AuthenticationManagerInstance.SetActiveBackend(SQLBackendInstance.Name, Options, Next),
 			(Next) => {
-				const mapAdministratorPermissions = AuthenticationManagerInstance.GetParentPermissions("admins");
-				mapAdministratorPermissions.Add("sourcejs.example.*", Options, Next);
+				const AdministratorPermissions = AuthenticationManagerInstance.GetParentPermissions("admins");
+				AdministratorPermissions.Add("sourcejs.example.*", Options, Next);
 			},
 			(Next) => {
-				mapPlayerPermissions = AuthenticationManagerInstance.GetPlayerPermissionsFromSteamID("STEAM_1:1:4");
-				if (mapPlayerPermissions === null) {
+				PlayerPermissionsInstance = AuthenticationManagerInstance.GetPlayerPermissionsFromSteamID("STEAM_1:1:4");
+				if (PlayerPermissionsInstance === null) {
 					throw new Error("Unable to create permissions for the example SteamID.");
 				}
 
-				mapPlayerPermissions.AddParent("admins", Options, Next);
+				PlayerPermissionsInstance.AddParent("admins", Options, Next);
 			},
-			(Next) => mapPlayerPermissions.Add("sourcejs.example.self", Options, Next),
+			(Next) => PlayerPermissionsInstance.Add("sourcejs.example.self", Options, Next),
 			(Next) => {
 				Object.assign(Result, {
-					Authorized: mapPlayerPermissions.HasPermission("sourcejs.example.reload"),
-					Backends: vecBackends,
+					Authorized: PlayerPermissionsInstance.HasPermission("sourcejs.example.reload"),
+					Backends: vecBackendNames,
 					BaseBackend: FlatFileBackendInstance instanceof Backend,
-					Direct: mapPlayerPermissions.HasDirectPermission("sourcejs.example.self"),
-					Flattened: mapPlayerPermissions.Flatten().sort(),
-					PermissionType: mapPlayerPermissions instanceof PlayerPermissions,
+					Direct: PlayerPermissionsInstance.HasDirectPermission("sourcejs.example.self"),
+					Flattened: PlayerPermissionsInstance.Flatten().sort(),
+					PermissionType: PlayerPermissionsInstance instanceof PlayerPermissions,
 					Player: {
-						Name: mapPlayerPermissions.Name,
-						Parents: Array.from(mapPlayerPermissions.Parents, (mapParent) => mapParent.Name),
-						Permissions: Array.from(mapPlayerPermissions.keys()),
-						SteamID64: mapPlayerPermissions.SteamID64,
+						Name: PlayerPermissionsInstance.Name,
+						Parents: Array.from(PlayerPermissionsInstance.Parents, (Parent) => Parent.Name),
+						Permissions: Array.from(PlayerPermissionsInstance.keys()),
+						SteamID64: PlayerPermissionsInstance.SteamID64,
 					},
 					Server: AuthenticationManagerInstance.TargetsThisServer(null),
 				});
@@ -751,7 +786,7 @@ function InspectUIAndData() {
 				Result.SQLParent = ParentRecord;
 				Next(RequestError);
 			}),
-			(Next) => SQLBackendInstance.GetPlayer(mapPlayerPermissions.SteamID64, Options, (RequestError, PlayerRecord) => {
+			(Next) => SQLBackendInstance.GetPlayer(PlayerPermissionsInstance.SteamID64, Options, (RequestError, PlayerRecord) => {
 				Result.SQLPlayer = PlayerRecord;
 				Next(RequestError);
 			}),
@@ -782,7 +817,12 @@ function InspectUIAndData() {
 
 	LogResult("stringtables/downloads tracked", () => GetTrackedDownloadables());
 
-	LogResult("effects/templates live templates", () => GetTemporaryEntityTemplates().slice(0, g_unTemporaryTemplatePreviewLimit).map((Template) => ({ ClassName: Template.ClassName, FieldCount: Template.GetTemporaryEntityFieldNames().length, Name: Template.Name, Size: Template.Size })));
+	LogResult("effects/templates live templates", () => GetTemporaryEntityTemplates().slice(0, g_unTemporaryTemplatePreviewLimit).map((Template) => ({
+		ClassName: Template.ClassName,
+		FieldCount: Template.GetTemporaryEntityFieldNames().length,
+		Name: Template.Name,
+		Size: Template.Size,
+	})));
 
 	LogResult("effects TemporaryEntity typed fields", () => {
 		const Template = GetTemporaryEntityTemplate("BeamEntPoint");
@@ -845,7 +885,7 @@ function InspectUIAndData() {
 					Name: FirstObject.GetName(),
 					Address: FirstObject.Address,
 					Position: {
-						Angles: { X: Position.Angles.X, Y: Position.Angles.Y, Z: Position.Angles.Z },
+						Angles: { Pitch: Position.Angles.Pitch, Yaw: Position.Angles.Yaw, Roll: Position.Angles.Roll },
 						Origin: { X: Position.Position.X, Y: Position.Position.Y, Z: Position.Position.Z },
 					},
 					SameAddress: ObjectFromAddress.Address === FirstObject.Address,
@@ -937,7 +977,7 @@ function InspectUIAndData() {
 					}
 
 					try {
-						// The native count/result is SDK-specific. A throwing call has an unknown outcome and must not be retried.
+						// Keep one attempt because a throwing release can still decrement the reference.
 						Release(hCandidateModel);
 					} catch (CleanupError) {
 						const Failure = new AggregateError([CleanupError], "Model release outcome is unknown.");
@@ -977,6 +1017,7 @@ function InspectUIAndData() {
 			return UseCleanup("studio hitbox example", () => {
 				MinimumsBefore = { X: Hitbox.Mins.X, Y: Hitbox.Mins.Y, Z: Hitbox.Mins.Z };
 				MaximumsBefore = { X: Hitbox.Maxs.X, Y: Hitbox.Maxs.Y, Z: Hitbox.Maxs.Z };
+
 				Hitbox.Mins.X = MinimumsBefore.X - flHitboxAdjustment;
 				Hitbox.Maxs.X = MaximumsBefore.X + flHitboxAdjustment;
 
@@ -1001,7 +1042,7 @@ function InspectUIAndData() {
 					SameAddress: HeaderHitbox.Address === Hitbox.Address,
 				};
 			}, () => {
-				// Attempt both restorations before releasing the reference; never retain borrowed views for unload.
+				// Restore both bounds while this call still holds the model reference.
 				RunCleanupActions("hitbox restoration", [
 					() => {
 						if (MinimumsBefore !== null) {
@@ -1020,8 +1061,9 @@ function InspectUIAndData() {
 }
 
 function ShowToPlayer(strPlayerIndex) {
-	const unMaximumPlayerIndex = 2147483647;
+	const unMaximumPlayerIndex = 2_147_483_647;
 	const unShowMenuValidSlotBits = 0x3FF;
+
 	const unPlayerIndex = Number(strPlayerIndex);
 	if (!Number.isInteger(unPlayerIndex) || (unPlayerIndex < 1) || (unPlayerIndex > unMaximumPlayerIndex)) {
 		LogWarning(`Use "${g_strCommandName} show <unPlayerIndex>".`);
@@ -1143,6 +1185,7 @@ function Cleanup() {
 	g_bUnloading = true;
 
 	const vecCleanupErrors = [];
+
 	try {
 		ReleaseResources("UI example resources", [...g_setPendingResources]);
 	} catch (CleanupError) {
@@ -1212,6 +1255,7 @@ try {
 	}
 
 	g_bClientCommandRegistered = true;
+
 	g_PluginUnloadingRegistration = RegisterPluginUnloadingListener(HandlePluginUnloading);
 	if (!g_PluginUnloadingRegistration) {
 		throw new Error("Unable to register the plugin-unloading listener.");

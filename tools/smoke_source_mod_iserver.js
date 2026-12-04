@@ -21,7 +21,7 @@ const g_strNativeSource = g_FileSystem.readFileSync(g_Path.join(__dirname, "../s
 const g_vecGuardRegressions = [
 	["GetSDKVirtualMethodIndex(&TEngineServer::CreateFakeClient)", "0"],
 	["if constexpr (requires { &TEngineServer::CreateFakeClient; })", "if constexpr (true)"],
-	['if (ToLowerASCII(pFile->GetString("game", "")) != strGame) {\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\n\t\t\t\tstd::string_view const strvFileName = pFile->GetName();\n\t\t\t\tif (!PathMatchedFile.empty()', 'if (false) {\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\n\t\t\t\tstd::string_view const strvFileName = pFile->GetName();\n\t\t\t\tif (!PathMatchedFile.empty()'],
+	['if (ToLowerASCII(pGameFileEntry->GetString("game", "")) != strGameDirectoryName) {\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\n\t\t\t\tstd::string_view const strvFileName = pGameFileEntry->GetName();\n\t\t\t\tif (!PathMatchedFile.empty()', 'if (false) {\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\n\t\t\t\tstd::string_view const strvFileName = pGameFileEntry->GetName();\n\t\t\t\tif (!PathMatchedFile.empty()'],
 	['!PathMatchedFile.empty() || !strvFileName.ends_with(".txt")', '!strvFileName.ends_with(".txt")'],
 	["if (IsSourceModPatternRangeReadable(reinterpret_cast<unsigned char const*>(pResolvedServer), sizeof(void*)))", "if (true)"],
 	["(nCreateFakeClientVTableIndex >= 0)", "true"],
@@ -39,10 +39,17 @@ const g_vecGuardRegressions = [
 	["unPatternByteIndex >= unByteCount", "false"],
 	["unVTableFunctionIndex > kMaximumVTableFunctionIndex", "false"],
 	["unFunctionByteOffset > (kMaximumAddress - unVTableAddress)", "false"],
-	["!IsSourceModPatternRangeReadable(pchFunctionSlotBytes, sizeof(void*))", "false"],
+	["!IsSourceModPatternRangeReadable(pchFunctionSlotBytes, kVTablePointerByteCount)", "false"],
 	["IClient* GetPlayerClientFromIndex(const int nPlayerIndex) {", "IClient* GetPlayerClientFromIndex(const int nPlayerIndex) noexcept {"],
 	["GetSourceJSDataPath() / kMemoryDataDirectoryName / strDataGroup / kGlobalAddressFileName", "GetSourceJSDataPath() / kGlobalAddressFileName"],
-	["s_pEngineServer = ResolvePackagedIServer();", "s_pEngineServer = nullptr;"],
+	["pEngineServer = ResolvePackagedIServer();", "pEngineServer = nullptr;"],
+	["Server.emplace(FindIServer(pEngine));", "FindIServer(pEngine);"],
+	["AccessIServerLookup().reset();", ""],
+	["AccessGameDataMethodLookups() = {};", ""],
+	["Lookup.m_bResolvedSlot = true;", "Lookup.m_bResolvedSlot = false;"],
+	["unSlot > (kMaximumSlotStartAddress / kSlotByteCount)", "false"],
+	["unVTableAddress > (kMaximumSlotStartAddress - unSlotOffset)", "false"],
+	["itTarget->m_unFunctionAddress == unFunctionAddress", "true"],
 	["!ScanGlobalAddressGameDataPattern(GameDataInformation.m_strIdentifier, BinaryInformation.m_unBaseAddress, BinaryInformation.m_unByteSize, unIdentifierAddress)", "false"],
 	["!ApplyGlobalAddressGameDataTransform(GameDataInformation, unIdentifierAddress, unEngineServerAddress)", "false"],
 ];
@@ -78,7 +85,7 @@ function AssertSourceModIServerGuards(strSource) {
 	const strGameDataPath = ExtractNativeFunction(strSource, "std::filesystem::path GetSourceModIServerGameDataPath(");
 	const strWindowsX86Path = strGameDataPath.split("#if defined(_WIN32) && defined(_M_IX86)\n")[1]?.split("#else")[0] ?? "";
 	g_Assert.match(strWindowsX86Path, /master\.games\.txt/);
-	g_Assert.match(strWindowsX86Path, /ToLowerASCII\(pFile->GetString\("game", ""\)\) != strGame/);
+	g_Assert.match(strWindowsX86Path, /ToLowerASCII\(pGameFileEntry->GetString\("game", ""\)\) != strGameDirectoryName/);
 	g_Assert.match(strWindowsX86Path, /!PathMatchedFile\.empty\(\) \|\| !strvFileName\.ends_with\("\.txt"\)/);
 	g_Assert.doesNotMatch(strWindowsX86Path, /ENGINE_LEFT4DEAD2|SOURCEJS_SDK_BRANCH|left4dead2|l4d2/);
 
@@ -104,15 +111,17 @@ function AssertSourceModIServerGuards(strSource) {
 	g_Assert.match(strMatcher, /if \(unPatternByteIndex >= unByteCount\) \{\s*return false;\s*}[\s\S]*pchBytes\[unPatternByteIndex\]/);
 
 	const strVTable = ExtractNativeFunction(strSource, "void* GetEngineServerVTableFunction(");
-	g_Assert.match(strVTable, /!IsSourceModPatternRangeReadable\(pchInterfaceBytes, sizeof\(void\*\)\)/);
+	g_Assert.match(strVTable, /constexpr std::size_t kVTablePointerByteCount = sizeof\(void\*\);/);
+	g_Assert.match(strVTable, /!IsSourceModPatternRangeReadable\(pchInterfaceBytes, kVTablePointerByteCount\)/);
 	g_Assert.match(strVTable, /std::memcpy\(&ppVTable, pchInterfaceBytes, sizeof\(ppVTable\)\);/);
 	g_Assert.match(strVTable, /unVTableFunctionIndex > kMaximumVTableFunctionIndex/);
 	g_Assert.match(strVTable, /unFunctionByteOffset > \(kMaximumAddress - unVTableAddress\)/);
-	g_Assert.match(strVTable, /!IsSourceModPatternRangeReadable\(pchFunctionSlotBytes, sizeof\(void\*\)\)/);
+	g_Assert.match(strVTable, /!IsSourceModPatternRangeReadable\(pchFunctionSlotBytes, kVTablePointerByteCount\)/);
 	g_Assert.match(strVTable, /std::memcpy\(&pFunctionAddress, pchFunctionSlotBytes, sizeof\(pFunctionAddress\)\);/);
 	g_Assert.doesNotMatch(strVTable, /reinterpret_cast<void\*\*\*>/);
 
-	const strResolver = ExtractNativeFunction(strSource, "IServer* ResolveIServer(");
+	const strResolver = ExtractNativeFunction(strSource, "IServer* FindIServer(");
+	const strCachedResolver = ExtractNativeFunction(strSource, "IServer* ResolveIServer(");
 	const strDecoder = ExtractNativeFunction(strSource, "int GetSDKVirtualMethodIndex(");
 	g_Assert.ok(strSource.indexOf(strDecoder) < strSource.indexOf(strResolver), "Define shared SDK member resolution before IServer discovery");
 
@@ -124,7 +133,7 @@ function AssertSourceModIServerGuards(strSource) {
 	g_Assert.doesNotMatch(strResolver, /kCreateFakeClientVTableIndex|VTableIndex\s*=\s*\d+/);
 	const strPackagedResolver = ExtractNativeFunction(strSource, "IServer* ResolvePackagedIServer(");
 	g_Assert.match(strPackagedResolver, /GetSourceJSDataPath\(\) \/ kMemoryDataDirectoryName \/ strDataGroup \/ kGlobalAddressFileName/);
-	g_Assert.match(strPackagedResolver, /LoadGlobalAddressGameData\(PathFile, kIServerSectionName, SOURCEJS_TARGET_PLATFORM, sizeof\(void\*\) == sizeof\(std::uint64_t\), GameDataInformation\)/);
+	g_Assert.match(strPackagedResolver, /LoadGlobalAddressGameData\(PathGlobalAddressesFile, kIServerSectionName, SOURCEJS_TARGET_PLATFORM, sizeof\(void\*\) == sizeof\(std::uint64_t\), GameDataInformation\)/);
 	g_Assert.match(strPackagedResolver, /std::filesystem::path\(GameDataInformation\.m_strBinaryName\)\.filename\(\)\.string\(\)/);
 	g_Assert.match(strPackagedResolver, /FindMemoryManagerBinary\(strBinaryName, BinaryInformation\)/);
 	g_Assert.match(strPackagedResolver, /!ScanGlobalAddressGameDataPattern\(GameDataInformation\.m_strIdentifier, BinaryInformation\.m_unBaseAddress, BinaryInformation\.m_unByteSize, unIdentifierAddress\)/);
@@ -133,14 +142,25 @@ function AssertSourceModIServerGuards(strSource) {
 	g_Assert.doesNotMatch(strPackagedResolver, /(?:VTableIndex|AddressOffset)\s*=\s*\d+/);
 
 	const nSDKResolverOffset = strResolver.indexOf("GetIServerFromEngineInterface(pEngineServerInterface)");
-	const nPackagedResolverOffset = strResolver.indexOf("s_pEngineServer = ResolvePackagedIServer();");
+	const nPackagedResolverOffset = strResolver.indexOf("pEngineServer = ResolvePackagedIServer();");
 	const nSourceModResolverOffset = strResolver.indexOf("LoadSourceModIServerGameData(GameDataInformation)");
 	g_Assert.ok((nSDKResolverOffset >= 0) && (nSDKResolverOffset < nPackagedResolverOffset) && (nPackagedResolverOffset < nSourceModResolverOffset), "SDK, packaged data, then SourceMod fallback");
 	g_Assert.match(strResolver, /sizeof\(IServer\*\) <= \(unPatternByteCount - unEngineServerAddressOffset\)/);
 	g_Assert.match(strResolver, /DoesSourceModPatternMatch\(GameDataInformation\.m_strWindowsSignature, pchCreateFakeClientFunctionBytes, unPatternByteCount\)/);
-	g_Assert.match(strResolver, /if \(IsSourceModPatternRangeReadable\(reinterpret_cast<unsigned char const\*>\(pResolvedServer\), sizeof\(void\*\)\)\) \{\s*s_pEngineServer = pResolvedServer;/);
+	g_Assert.match(strResolver, /if \(IsSourceModPatternRangeReadable\(reinterpret_cast<unsigned char const\*>\(pResolvedServer\), sizeof\(void\*\)\)\) \{\s*pEngineServer = pResolvedServer;/);
 	g_Assert.doesNotMatch(strResolver, /ENGINE_LEFT4DEAD2/);
 	g_Assert.match(strSource, /IClient\* GetPlayerClientFromIndex\(const int nPlayerIndex\) \{/);
+
+	g_Assert.match(strCachedResolver, /if \(!pEngine\) \{\s*return nullptr;\s*\}[\s\S]*if \(!Server\) \{\s*Server\.emplace\(FindIServer\(pEngine\)\);\s*\}\s*return \*Server;/);
+	const strSlotLookup = ExtractNativeFunction(strSource, "bool ResolveCachedGameDataSlot(");
+	g_Assert.match(strSlotLookup, /if \(!Lookup\.m_bResolvedSlot\) \{[\s\S]*if \(ReadSlot\(unSlot\)\) \{\s*Lookup\.m_Slot = unSlot;\s*\}\s*Lookup\.m_bResolvedSlot = true;/);
+	const strTargetLookup = ExtractNativeFunction(strSource, "std::uintptr_t ResolveVerifiedGameDataTarget(");
+	g_Assert.match(strTargetLookup, /if \(!unVTableAddress \|\| \(unSlot > \(kMaximumSlotStartAddress \/ kSlotByteCount\)\)\) \{\s*return 0;\s*\}\s*const std::uintptr_t unSlotOffset = [^;]+;\s*if \(unVTableAddress > \(kMaximumSlotStartAddress - unSlotOffset\)\) \{\s*return 0;/);
+	g_Assert.match(strTargetLookup, /m_unSlotAddress == unSlotAddress/);
+	g_Assert.match(strTargetLookup, /m_unOwnerVTableAddress == unOwnerVTableAddress/);
+	g_Assert.match(strTargetLookup, /if \(bCachedOwnerMatches && \(itTarget->m_unFunctionAddress == unFunctionAddress\)\) \{\s*return unFunctionAddress;\s*\}/);
+	const strRelease = ExtractNativeFunction(strSource, "void ReleaseSourceJSExternalResources(");
+	g_Assert.match(strRelease, /if \(strPluginName\.empty\(\)\) \{\s*(?:AccessAuthenticationState\(\)\.reset\(\);\s*)?#if defined\(_WIN32\) \|\| defined\(__linux__\)\s*AccessGameDataMethodLookups\(\) = \{\};\s*#endif\s*#if defined\(SOURCEJS_HAS_ISERVER\)\s*AccessIServerLookup\(\)\.reset\(\);/);
 }
 
 VerifyNativeFunctionExtraction();

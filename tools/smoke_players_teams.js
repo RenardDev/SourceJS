@@ -564,7 +564,7 @@ try {
 
 	function VerifyNativeTeamInputContracts(strBindings) {
 		const strNameHelper = ExtractNativeTeamHelperSource(strBindings, "\t\tstd::string MakeTeamPascalName(std::string const& strName) {");
-		g_Assert.match(strNameHelper, /if \(\(chCharacter == '_'\) \|\| \(chCharacter == '-'\) \|\| \(chCharacter == ' '\)\) \{\s+bUpperNext = true;/, "a leading team-name separator must retain PascalCase capitalization");
+		g_Assert.match(strNameHelper, /if \(\(chCharacter == '_'\) \|\| \(chCharacter == '-'\) \|\| \(chCharacter == ' '\)\) \{\s+bCapitalizeNextCharacter = true;/, "a leading team-name separator must retain PascalCase capitalization");
 
 		const strIntegerHelper = ExtractNativeTeamHelperSource(strBindings, "\t\tbool ParseTeamInteger(std::string const& strValue, int& nValueOut) {");
 		g_Assert.match(strIntegerHelper, /std::strtol\(pszValue, &pszParseEnd, kDecimalRadix\);\s+const int nParseError = errno;/, "team integer parsing captures errno immediately");
@@ -587,7 +587,7 @@ try {
 		const strHelperSources = vecSignatures.map((strSignature) => ExtractNativeTeamHelperSource(strNormalizedBindings, strSignature)).join("\n");
 
 		const vecMutations = [
-			{ From: "\t\t\t\t\tbUpperNext = true;", To: "\t\t\t\t\tbUpperNext = !strPascalName.empty();" },
+			{ From: "\t\t\t\t\tbCapitalizeNextCharacter = true;", To: "\t\t\t\t\tbCapitalizeNextCharacter = !strPascalName.empty();" },
 			{ From: "const int nParseError = errno;", To: "const int nParseError = 0;" },
 			{ From: "pszParseEnd != (pszValue + strValue.size())", To: "*pszParseEnd != '\\0'" },
 			{ From: "if (!FileContentsStream.write(arrReadBuffer, nReadByteCount))", To: "if (false)" },

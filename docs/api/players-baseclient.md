@@ -1,24 +1,26 @@
 # `require("players/baseclient")`
 
-> AI processing note: this page documents an internal ABI-backed live memory type. Read the profile, address, and
-> lifecycle sections together before using it.
+> AI navigation: read Profile discovery, Wrapping a live client, and Lifecycle
+> together before using this ABI-backed type.
 
-The `players/baseclient` module builds an ABI-backed `CBaseClient` memory type from branch-specific GameData. It is intended for
-operations exposed by the engine's internal client vtable but not by a stable public SDK interface. The packaged profiles
-define the native `SetName` virtual-function descriptor where its index is known. Obtain it on a live instance and call
-`BaseClient.SetName.Call(strName)`; it is a `MemberFunction` object, not a directly callable JavaScript function. The packaged
-CSGO profile omits `ReturnType`, so the manager uses `void` and the call returns `undefined`, not a success boolean.
-Overridden profiles must declare the matching native return ABI; never change it merely to obtain a status.
+The `players/baseclient` module builds a `CBaseClient` memory type from
+branch-specific GameData. Packaged profiles describe the internal engine method
+`SetName` where its vtable index is known. On a live instance, access the
+`MemberFunction` object and invoke it with `BaseClient.SetName.Call(strName)`.
+The CSGO profile omits `ReturnType`, so the manager uses `void` and the call
+returns `undefined`. Profile overrides must match the native return ABI.
 
-The facade lives in [`packages/sourcejs/players/baseclient.js`](../../packages/sourcejs/players/baseclient.js). It uses
-[`memory/gamedata`](memory-gamedata.md) to select and merge `client/CBaseClient.ini`,
-[`memory/manager`](memory-manager.md) to compile the type, and [`memory.MakeObject`](memory.md) to attach that type to an
-existing BigInt address.
+The facade uses [`memory/gamedata`](memory-gamedata.md) to select and merge
+`client/CBaseClient.ini`, [`memory/manager`](memory-manager.md) to compile the
+type, and [`memory.MakeObject`](memory.md) to wrap an existing `bigint` address.
+The implementation is in
+[`packages/sourcejs/players/baseclient.js`](../../packages/sourcejs/players/baseclient.js).
 
-There is no empty fallback type. Check `HasBaseClientGameData()` first when a plugin supports several SDK branches. Presence does not
-prove that a profile is valid or matches the running binary.
-`CreateBaseClientType()`, `GetBaseClientType()`, and `CreateBaseClientFromAddress()` throw `ReferenceError` when the selected branch has no
-`CBaseClient` profile.
+Check `HasBaseClientGameData()` first when a plugin supports several SDK
+branches. A profile still needs to match the running binary. The functions
+`CreateBaseClientType()`, `GetBaseClientType()`, and
+`CreateBaseClientFromAddress()` throw `ReferenceError` when the selected branch
+lacks a `CBaseClient` profile.
 
 ## Contents
 
@@ -66,21 +68,25 @@ for (const BaseClientFunction of g_vecBaseClientFunctions) {
 | Export | Result | Purpose |
 | --- | --- | --- |
 | `ClearBaseClientCache()` | `true` | Clear the type and shared GameData caches. |
-| `CreateBaseClientType(strSDKBranch = undefined, BaseType = CustomType)` | constructor | Compile the selected profile. |
-| `CreateBaseClientFromAddress(unBaseClientAddress, strSDKBranch = undefined)` | `BaseClient` | Attach the cached type to a BigInt `CBaseClient*` address. |
+| `CreateBaseClientType(strSDKBranch = undefined, BaseType = CustomType)` | constructor | Compile the selected profile and replace the cached type. |
+| `CreateBaseClientFromAddress(unBaseClientAddress, strSDKBranch = undefined)` | `BaseClient` | Wrap the native client address using the selected type. |
 | `GetBaseClientGameDataPaths(strSDKBranch = undefined)` | string array | Return candidate profile paths. |
-| `GetBaseClientType(strSDKBranch = undefined)` | constructor | Reuse or create the branch-specific type. |
+| `GetBaseClientType(strSDKBranch = undefined)` | constructor | Reuse the cached type for the requested branch or compile a new one. |
 | `HasBaseClientGameData(strSDKBranch = undefined)` | boolean | Test whether a profile exists. |
-| `LoadBaseClientGameData(strSDKBranch = undefined)` | object | Return the live cached profile object. |
+| `LoadBaseClientGameData(strSDKBranch = undefined)` | object | Return the shared, mutable profile object. An absent profile produces an empty object. |
 
-An omitted `strSDKBranch` selects the running SDK branch. Candidate paths are returned in merge order and may include files
-that do not exist. `CreateBaseClientFromAddress()` allocates no native client storage and does not own the native client.
-It delegates to `memory.MakeObject()`, which also accepts an address-backed object. For live client use, supply a positive
-BigInt address from the matching owner; successful address normalization is not proof of a valid native object.
+An omitted `strSDKBranch` selects the running SDK branch. Candidate paths
+appear in merge order and may include absent files.
+
+`CreateBaseClientFromAddress()` borrows an existing native client. Supply its
+positive `bigint` address and keep the client alive throughout use. The
+underlying `memory.MakeObject()` also accepts an address-backed object.
 
 ## Profile discovery
 
-Inspect the selected branch before touching internal client memory:
+List the candidate files and check whether the running SDK branch has a
+profile. When one exists, inspect its virtual-function section before creating
+the client type.
 
 ```js
 const { BRANCH } = require("memory/manager");
@@ -119,8 +125,9 @@ if (g_bBaseClientGameDataAvailable) {
 }
 ```
 
-An explicit branch is useful for tooling and profile inspection. Do not use a constructor created for one branch with a
-server binary from another branch.
+Pass a branch explicitly when inspecting profiles for tooling. The example
+returns candidate paths and the profile object or `null` if it is absent.
+For live use, a constructor must match the running server's ABI.
 
 ```js
 const { BRANCH } = require("memory/manager");
@@ -133,6 +140,7 @@ const {
 function InspectBaseClientSDKBranch(strSDKBranch) {
 	const vecBaseClientGameDataPaths = GetBaseClientGameDataPaths(strSDKBranch);
 	const BaseClientGameData = HasBaseClientGameData(strSDKBranch) ? LoadBaseClientGameData(strSDKBranch) : null;
+
 	if (!Array.isArray(vecBaseClientGameDataPaths)) {
 		throw new Error(`Invalid CBaseClient profile paths for ${strSDKBranch}.`);
 	}
@@ -151,29 +159,29 @@ module.exports = { InspectBaseClientSDKBranch };
 
 ## Type creation
 
-`GetBaseClientType()` is the ordinary entry point. Calls for the same branch return the same constructor until
-`ClearBaseClientCache()` or an explicit `CreateBaseClientType()` replaces it.
+`GetBaseClientType()` reuses the most recently cached constructor when the
+branch argument matches. Requesting another branch or calling
+`CreateBaseClientType()` replaces it. `ClearBaseClientCache()` clears it.
 
 ```js
 const { GetBaseClientType, HasBaseClientGameData } = require("players/baseclient");
 
 if (HasBaseClientGameData()) {
 	const BaseClientType = GetBaseClientType();
-	const SameBaseClientType = GetBaseClientType();
-	const vecBaseClientMethodNames = Object.getOwnPropertyNames(BaseClientType.prototype);
-
-	if ((BaseClientType !== SameBaseClientType) || (typeof BaseClientType !== "function")) {
+	const CachedBaseClientType = GetBaseClientType();
+	if ((BaseClientType !== CachedBaseClientType) || (typeof BaseClientType !== "function")) {
 		throw new Error("GetBaseClientType() did not retain the generated CBaseClient type.");
 	}
 
 	const SetNameDescriptor = Object.getOwnPropertyDescriptor(BaseClientType.prototype, "SetName");
-	if (!vecBaseClientMethodNames.includes("SetName") || !SetNameDescriptor || (typeof SetNameDescriptor.get !== "function")) {
+	if (!SetNameDescriptor || (typeof SetNameDescriptor.get !== "function")) {
 		throw new Error("The generated CBaseClient type does not expose its SetName accessor.");
 	}
 }
 ```
 
-Pass a `CustomType` subclass when the plugin needs additional JavaScript behavior around the generated native methods:
+Pass a `CustomType` subclass to add JavaScript methods to the generated type.
+Here `Rename()` forwards the client name to the native `SetName` method.
 
 ```js
 const { CustomType } = require("memory/manager");
@@ -198,16 +206,17 @@ if (g_NamedBaseClientType !== null) {
 }
 ```
 
-`CreateBaseClientType()` registers the result as `BaseClient` in the shared type manager. Creating another branch-specific
-type replaces that registration and the module's one-entry constructor cache. Inspect its own property descriptor rather
-than reading `BaseClientType.prototype.SetName`: that getter needs a live instance address and resolves the native vtable.
+On success, `CreateBaseClientType()` replaces the shared `BaseClient`
+registration and the module's cached constructor. Use the own property
+descriptor to inspect `SetName`. Invoking the getter resolves the native
+vtable and requires a live instance address.
 
 ## Wrapping a live client
 
-`IServer.GetClient(nClientIndex)` uses a zero-based server slot. A player entity index is one-based, so the corresponding
-slot is `Player.Index - 1`. Run this example only on a controlled test server with exclusive control of the selected
-client's name and lifetime; choosing the first connected player is not a production selection policy. The sample checks
-observable name readback, not a return-status boolean.
+`IServer.GetClient(nClientIndex)` takes a zero-based slot. Subtract one from
+the one-based player entity index to get the corresponding slot. On a test
+server where you control the selected client's name and lifetime, the example
+renames the first connected client, checks the name, and restores it.
 
 ```js
 const { GetServer } = require("engines/server");
@@ -249,13 +258,14 @@ if (g_ConnectedPlayer && HasBaseClientGameData()) {
 		throw new Error("The live client was wrapped without a valid SetName member.");
 	}
 
+	const strNewClientName = "SourceJS Guest";
 	let bRenameFailed = false;
 	let RenameErrorValue = null;
 
 	try {
-		SetNameMember.Call("SourceJS Guest");
+		SetNameMember.Call(strNewClientName);
 
-		if (ServerClient.Name !== "SourceJS Guest") {
+		if (ServerClient.Name !== strNewClientName) {
 			throw new Error("The generated CBaseClient.SetName call did not apply the requested name.");
 		}
 	} catch (RenameError) {
@@ -280,14 +290,14 @@ if (g_ConnectedPlayer && HasBaseClientGameData()) {
 }
 ```
 
-The returned object is a non-owning live memory view. `CreateBaseClientFromAddress()` does not prove that an arbitrary BigInt is a
-`CBaseClient*` address. Obtain the address from a live engine-owned `IClient` wrapper only after confirming that the selected
-profile matches that binary's `IClient`/`CBaseClient` layout; this facade does not adjust base-subobject addresses or verify
-vtable compatibility. Avoid awaiting or scheduling work between taking the address, mutating, and restoring the client.
+The view borrows the engine-owned client. Use an `IClient` address only when
+the selected profile matches that binary's `IClient` and `CBaseClient` layout
+and vtable. The facade uses the supplied address as-is. Capture the address,
+invoke the method, and restore the name synchronously on the game thread.
 
 ## Cache lifecycle
 
-Reload profile files before rebuilding the generated class:
+After editing profile files, clear both caches and rebuild the generated type.
 
 ```js
 const {
@@ -310,7 +320,8 @@ if (HasBaseClientGameData()) {
 }
 ```
 
-A plugin that owns explicit profile reload commands can expose deterministic cleanup through the runtime's case-sensitive `Unload` export:
+A plugin that owns profile reloads can clear the caches from the runtime's
+case-sensitive `Unload` handler.
 
 ```js
 const { ClearBaseClientCache } = require("players/baseclient");
@@ -324,42 +335,49 @@ function Unload() {
 module.exports = { Unload };
 ```
 
-`ClearBaseClientCache()` also clears the shared `memory/gamedata` cache, so other modules reload profile data on their next
-GameData operation. Clearing this cache or replacing the registered type affects modules sharing the package instance, not separate plugin-context package caches.
-Perform explicit reloads only where the caller owns that context's reload lifecycle. Neither operation validates existing borrowed clients.
+`ClearBaseClientCache()` also clears `memory/gamedata` for modules sharing
+that package instance. They reload profile data on their next lookup. The
+next type build replaces the registered `BaseClient` constructor. Client
+views already held by plugins retain their original type and borrowed address.
 
 ## Errors
 
-- Discovery/loading reject unsupported SDK branch names with `RangeError`; file presence alone does not validate definitions.
-- `CreateBaseClientType()`, `GetBaseClientType()`, and `CreateBaseClientFromAddress()` throw `ReferenceError` when no profile exists.
-- `CreateBaseClientFromAddress()` delegates address normalization to `memory.MakeObject()`: BigInt addresses and address-backed
-  objects are supported. Nullish inputs normalize to `0n`; that is not a live client. Never treat normalization or wrapper
-  creation as native memory, vtable, alignment, or lifetime validation.
-- Invalid profile definitions and custom base classes throw from `Manager.CreateTypeFromObject()`.
-- A well-formed BigInt address can still be stale or refer to the wrong ABI object; this module cannot prove native ownership.
-- A virtual member getter needs a valid instance address. It is not safe to inspect an ABI accessor by evaluating it on the prototype.
-- Virtual-call failures throw. The default `void` result is `undefined`, not `false`/success status. Readback can reveal a rejected or
-  normalized name, but cannot prove call safety or undo a native side effect. If rename and restoration both throw, the sample
-  retains both errors, including an original `null`, in `AggregateError.errors`.
+- Profile discovery and loading throw `RangeError` for unsupported SDK
+  branches.
+- `CreateBaseClientType()`, `GetBaseClientType()`, and
+  `CreateBaseClientFromAddress()` throw `ReferenceError` when no profile exists.
+  Invalid definitions or custom base classes can throw from
+  `Manager.CreateTypeFromObject()`.
+- `memory.MakeObject()` normalizes a `bigint` address or an address-backed
+  object. Nullish values normalize to `0n`, outside live-client use. The
+  caller must supply a live, aligned address with the matching native layout.
+- Read a virtual member on a live instance. Use its own property descriptor
+  when inspecting the prototype.
+- Reported virtual-call failures throw. The default `void` result is
+  `undefined`. Read the name back to detect a rejected or normalized value.
+  If renaming and restoration both throw, the sample keeps both errors in
+  `AggregateError.errors`, including a thrown `null`.
 
 ## Lifecycle
 
-- Treat `CBaseClient` as an internal ABI, not a stable VSP interface, and match its SDK branch to the running binary.
-- Use only BigInt addresses obtained from live engine objects. Never retain a wrapped client across disconnect, map shutdown,
-  plugin unload, or engine shutdown.
-- `GetBaseClientType()` keeps one constructor keyed by the exact `strSDKBranch` argument. Switching between an omitted and an
-  explicit branch rebuilds even when both resolve to the same SDK data. Changing `SOURCE_DATA_ROOT` or mutating a loaded profile does not rebuild that constructor; clear/recreate the type before using the new definitions.
-- `ClearBaseClientCache()` forgets the local constructor and clears the shared `memory/gamedata` cache. It does not
-  unregister the previous `BaseClient` from `TypeManager`; the next `CreateBaseClientType()` replaces that registration.
-  Existing constructors and wrapped objects remain JavaScript values but are not made safe or invalidated.
-- Keep custom classes derived from `CustomType` and let the manager install native fields and methods.
-- Resolve and call native client members on the game thread only while the client remains connected and the ABI profile matches.
-  Cleanup requires the same live owner; never attempt restoration through a stale address.
+- Match the internal `CBaseClient` ABI profile to the running binary. Resolve
+  and call members on the game thread while the client remains connected.
+  Drop wrappers at disconnect, map shutdown, plugin unload, or engine
+  shutdown. Restoration requires the same live owner.
+- `GetBaseClientType()` keys its single cached constructor by the exact
+  `strSDKBranch` argument. Switching between an omitted and explicit argument
+  rebuilds even if both select the same profile. Clear the cache and rebuild
+  after changing `SOURCE_DATA_ROOT` or editing profile files. Changes to a
+  loaded profile object take effect on the next compilation that uses it.
+- `TypeManager` replaces its registered `BaseClient` at the next successful
+  build. Discard earlier constructors and views when switching profiles.
+- Derive custom classes from `CustomType` and let the type manager install
+  native fields and methods.
 
 ## Related modules
 
 - [`memory/gamedata`](memory-gamedata.md) resolves and merges the branch-specific `CBaseClient.ini` profile.
 - [`memory/manager`](memory-manager.md) compiles the profile into a registered `CustomType` constructor.
-- [`memory`](memory.md) attaches that constructor to a BigInt address through `MakeObject()`.
+- [`memory`](memory.md) attaches that constructor to a bigint address through `MakeObject()`.
 - [`engines/server`](engines-server.md) provides the live `IClient` address and zero-based server slot.
 - [`players`](players.md) resolves the corresponding one-based player entity and public player operations.

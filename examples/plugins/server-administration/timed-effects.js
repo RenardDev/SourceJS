@@ -2,10 +2,10 @@
 
 const { CreateConVar } = require("cvars");
 const { GetAllPlayers } = require("filters/players");
-const { RepeatingTickTask } = require("listeners/tick");
+const { Repeat } = require("listeners/tick");
 const { FADE_FLAGS, Fade, HUDTextMessage, SCREEN_FADE_FRACTION_BITS } = require("messages");
 const { GetUserIDFromIndex } = require("players/helpers");
-const { DefineCommand, RequireCurrentPlayer, RequireTargets, RequireUnsignedInteger } = require("./administration");
+const { DefineCommand, GetTargetUserID, RememberTargetUserIDs, RequireCurrentPlayer, RequireTargets, RequireUnsignedInteger } = require("./administration");
 const { GetMessageAuthor, ReportAdminActivity, SendLocalizedMessage } = require("./communication");
 const { TogglePlayerFreeze } = require("./effects");
 const { EmitFunSound, GetFunCommandAssets, GrayRingColor, ReadEyePosition, SendFireBombRings, SendFreezeBombBeam, SendFunExplosion, SendFunRings, TryFunEffect, WhiteRingColor } = require("./fun-effects");
@@ -13,13 +13,14 @@ const { ApplyPlayerSlap, GetBurnDuration } = require("./moderation");
 const { ApplyPlayerTint, ReleasePlayerTint } = require("./player-tint");
 const { CommandFailure, CommandUsage, FormatEffectResult, Translate } = require("./translations");
 
-const g_mapPlayerEffects = new Map();
 const g_unDrugPulseFadeUnits = 255;
 const g_unDrugClearFadeUnits = 1_536;
 const g_unDrugOpacity = 128;
 const g_vecDrugRollDegrees = [0, 5, 10, 15, 20, 25, 20, 15, 10, 5, 0, -5, -10, -15, -20, -25, -20, -15, -10, -5];
 const g_BombMode = Object.freeze({ CarrierOnly: 0, Teammates: 1, AllPlayers: 2 });
 const g_unTimedEffectTickSeconds = 1;
+
+const g_mapPlayerEffects = new Map();
 
 function StorePlayerEffect(unPlayerIndex, strEffectName, Effect) {
 	const mapEffects = g_mapPlayerEffects.get(unPlayerIndex) ?? new Map();
@@ -50,7 +51,7 @@ function StopPlayerEffect(unPlayerIndex, strEffectName, bRestorePlayer = true) {
 
 function FindCurrentPlayerEffect(Target, strEffectName) {
 	const Effect = GetPlayerEffect(Target.Index, strEffectName);
-	if (Effect && (Effect.UserID !== Target.UserID)) {
+	if (Effect && (Effect.UserID !== GetTargetUserID(Target))) {
 		StopPlayerEffect(Target.Index, strEffectName, false);
 		return undefined;
 	}
@@ -101,12 +102,13 @@ function ForEachNearbyBombTarget(Carrier, Position, flRadius, nMode, vecPlayers,
 	}
 
 	for (const Target of vecPlayers) {
-		if ((Target.Index === Carrier.Index) || !Target.Connected || Target.Dead || ((nMode === g_BombMode.Teammates) && (Target.TeamNumber !== Carrier.Team))) {
+		if ((Target.Index === Carrier.Index) || !Target.Connected || Target.Dead
+			|| ((nMode === g_BombMode.Teammates) && (Target.Team !== Carrier.Team))) {
 			continue;
 		}
 
 		TryFunEffect("secondary bomb target", () => {
-			if (GetUserIDFromIndex(Target.Index) !== Target.UserID) {
+			if (GetUserIDFromIndex(Target.Index) !== GetTargetUserID(Target)) {
 				return;
 			}
 
@@ -117,7 +119,7 @@ function ForEachNearbyBombTarget(Carrier, Position, flRadius, nMode, vecPlayers,
 
 			const OtherPosition = GetPosition(OtherPlayer);
 			const flDistance = Math.hypot(OtherPosition.X - Position.X, OtherPosition.Y - Position.Y, OtherPosition.Z - Position.Z);
-			if ((flDistance <= flRadius) && (GetUserIDFromIndex(Target.Index) === Target.UserID) && !OtherPlayer.Dead) {
+			if ((flDistance <= flRadius) && (GetUserIDFromIndex(Target.Index) === GetTargetUserID(Target)) && !OtherPlayer.Dead) {
 				Apply({ Player: OtherPlayer, Target, Position: OtherPosition, Fraction: 1 - (flDistance / flRadius) });
 			}
 		});
@@ -156,7 +158,7 @@ function StartBomb(Target, Bomb) {
 			return;
 		}
 
-		if (GetUserIDFromIndex(Target.Index) !== Target.UserID) {
+		if (GetUserIDFromIndex(Target.Index) !== GetTargetUserID(Target)) {
 			StopPlayerEffect(Target.Index, Bomb.Name, false);
 			return;
 		}
@@ -170,11 +172,12 @@ function StartBomb(Target, Bomb) {
 		--unSecondsLeft;
 
 		const vecPlayers = GetAllPlayers().filter((Recipient) => Recipient.Connected);
-		const vecRecipients = vecPlayers.map((Recipient) => Recipient.Index);
+		const vecRecipientIndexes = vecPlayers.map((Recipient) => Recipient.Index);
 		const flRadius = Number(Bomb.Radius.Value);
 		if (unSecondsLeft === 0) {
+			RememberTargetUserIDs(vecPlayers);
 			StopPlayerEffect(Target.Index, Bomb.Name);
-			Bomb.Detonate(Player, Assets, vecPlayers, vecRecipients, flRadius, Math.trunc(Number(Bomb.Mode.Value)));
+			Bomb.Detonate(Player, Assets, vecPlayers, vecRecipientIndexes, flRadius, Math.trunc(Number(Bomb.Mode.Value)));
 			return;
 		}
 
@@ -182,28 +185,31 @@ function StartBomb(Target, Bomb) {
 		const flTintFraction = (unSecondsLeft === 1) ? 0 : (unSecondsLeft / unDuration);
 		TryFunEffect(`${Bomb.Name} tint`, () => ApplyPlayerTint(Player, TintOwner, Bomb.GetTint(flTintFraction)));
 
-		const vecHumanRecipients = vecPlayers.filter((Recipient) => !Recipient.FakeClient).map((Recipient) => Recipient.Index);
-		if (vecHumanRecipients.length > 0) {
+		const vecHumanRecipientIndexes = vecPlayers.filter((Recipient) => !Recipient.FakeClient).map((Recipient) => Recipient.Index);
+		if (vecHumanRecipientIndexes.length > 0) {
 			const strFallback = (unSecondsLeft === 1) ? "{Player} will explode in {Seconds} second!" : "{Player} will explode in {Seconds} seconds!";
-			TryFunEffect(`${Bomb.Name} center text`, () => SendLocalizedMessage(vecHumanRecipients, (unIndex) => Translate(unIndex, "BombCountdown", strFallback, { Player: Player.Name, Seconds: unSecondsLeft }), (strText) => new HUDTextMessage(strText)));
+			TryFunEffect(`${Bomb.Name} center text`, () => SendLocalizedMessage(
+				vecHumanRecipientIndexes,
+				(unRecipientIndex) => Translate(unRecipientIndex, "BombCountdown", strFallback, { Player: Player.Name, Seconds: unSecondsLeft }),
+				(strText) => new HUDTextMessage(strText)));
 		}
 
-		SendFunRings(Assets, Player.Origin, flRadius / unPulseRadiusDivisor, vecRecipients, GrayRingColor, WhiteRingColor);
+		SendFunRings(Assets, Player.Origin, flRadius / unPulseRadiusDivisor, vecRecipientIndexes, GrayRingColor, WhiteRingColor);
 	}
 
-	const Task = new RepeatingTickTask(UpdateBomb, [], true);
+	const Task = new Repeat(UpdateBomb, [], true);
 	const Effect = {
-		UserID: Target.UserID,
+		UserID: GetTargetUserID(Target),
 		Stop(bRestorePlayer) {
 			try {
-				Task.DisposeRepeatingTickTask();
+				Task.DisposeRepeat();
 			} finally {
-				TryFunEffect(`restore ${Bomb.Name} tint`, () => ReleasePlayerTint(Target.Index, Target.UserID, TintOwner, bRestorePlayer));
+				TryFunEffect(`restore ${Bomb.Name} tint`, () => ReleasePlayerTint(Target.Index, GetTargetUserID(Target), TintOwner, bRestorePlayer));
 			}
 		},
 	};
 
-	if (!Task.StartRepeatingTickTask(g_unTimedEffectTickSeconds)) {
+	if (!Task.StartRepeat(g_unTimedEffectTickSeconds)) {
 		throw CommandFailure("TimerFailed", "Could not start the {Effect} timer.", { Effect: Bomb.Name });
 	}
 
@@ -255,6 +261,7 @@ function RegisterBomb(strName, strEffectKey, GetTint, Detonate) {
 	const unMaximumFuseSeconds = 120;
 	const unMinimumBlastRadius = 50;
 	const unMaximumBlastRadius = 3_000;
+
 	const Bomb = {
 		Name: strName,
 		EffectKey: strEffectKey,
@@ -289,7 +296,7 @@ function SetDrugRoll(Player, flRollDegrees) {
 
 function StartDrug(Target) {
 	const unPlayerIndex = Target.Index;
-	const unUserID = Target.UserID;
+	const unUserID = GetTargetUserID(Target);
 	let bFadeSubmitted = false;
 	let bRollSubmitted = false;
 	let bTryEyeRoll = true;
@@ -346,19 +353,19 @@ function StartDrug(Target) {
 		}
 	}
 
-	const Task = new RepeatingTickTask(UpdateDrug, [], true);
+	const Task = new Repeat(UpdateDrug, [], true);
 	const Effect = {
 		UserID: unUserID,
 		Stop(bRestorePlayer) {
 			try {
-				Task.DisposeRepeatingTickTask();
+				Task.DisposeRepeat();
 			} finally {
 				RestoreDrugEffects(bRestorePlayer);
 			}
 		},
 	};
 
-	if (!Task.StartRepeatingTickTask(g_unTimedEffectTickSeconds)) {
+	if (!Task.StartRepeat(g_unTimedEffectTickSeconds)) {
 		throw CommandFailure("TimerFailed", "Could not start the {Effect} timer.", { Effect: "drug" });
 	}
 
@@ -367,6 +374,7 @@ function StartDrug(Target) {
 
 function ToggleDrug(unClientIndex, vecArguments) {
 	const unEnableMode = 1;
+
 	if ((typeof Fade !== "function") || !Number.isInteger(SCREEN_FADE_FRACTION_BITS)) {
 		throw CommandFailure("FadeUnavailable", "This game does not expose screen fades.");
 	}
@@ -441,7 +449,14 @@ function DetonateFreezeBomb(Player, Assets, vecPlayers, vecRecipients, flRadius,
 function RegisterTimedEffectCommands() {
 	const unMaximumColorChannel = 255;
 	const unTimeBombGreen = 128;
-	RegisterBomb("timebomb", "TimeBombEffect", (flFraction) => ({ Red: unMaximumColorChannel, Green: unTimeBombGreen, Blue: Math.floor(unTimeBombGreen * flFraction), Alpha: unMaximumColorChannel }), DetonateTimeBomb);
+
+	RegisterBomb("timebomb", "TimeBombEffect", (flFraction) => ({
+		Red: unMaximumColorChannel,
+		Green: unTimeBombGreen,
+		Blue: Math.floor(unTimeBombGreen * flFraction),
+		Alpha: unMaximumColorChannel,
+	}), DetonateTimeBomb);
+
 	RegisterBomb("firebomb", "FireBombEffect", (flFraction) => {
 		const unChannel = Math.floor(unMaximumColorChannel * flFraction);
 

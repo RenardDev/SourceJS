@@ -20,8 +20,8 @@ const g_vecNativePropertyOperations = [
 	"SetUnsigned",
 	"GetBoolean",
 	"SetBoolean",
-	"GetChar",
-	"SetChar",
+	"GetCharacter",
+	"SetCharacter",
 	"GetFloat",
 	"SetFloat",
 	"GetDouble",
@@ -82,9 +82,9 @@ const g_vecInputContracts = [
 	["EntityDatamapsGetEntityDatamapMethodCallback", "CallbackInformation.GetReturnValue().Set(LocalDatamapObject);"],
 	["EntityDatamapsGetEntityDatamapMethodCallback", "} catch (...) {"],
 	["EntityDatamapsGetEntityDatamapMethodCallback", "\"Entity.GetEntityDataMap failed with a native C++ exception.\""],
-	["EntityDatamapsGetEntityDatamapPropertyMethodCallback", "constexpr int kRequiredArgumentCount = 1;"],
+	["EntityDatamapsGetEntityDatamapPropertyMethodCallback", "constexpr int kRequiredArgumentCount = kPropertyArgumentIndex + 1;"],
 	["EntityDatamapsGetEntityDatamapPropertyMethodCallback", "EntityDatamapsGetGenericProperty(CallbackInformation, LocalEntityReceiver, LocalPropertyValue, LocalPropertyTypeValue);"],
-	["EntityDatamapsSetEntityDatamapPropertyMethodCallback", "constexpr int kRequiredArgumentCount = 2;"],
+	["EntityDatamapsSetEntityDatamapPropertyMethodCallback", "constexpr int kRequiredArgumentCount = kNewPropertyValueArgumentIndex + 1;"],
 	["EntityDatamapsSetEntityDatamapPropertyMethodCallback", "EntityDatamapsSetGenericProperty(CallbackInformation, LocalEntityReceiver, LocalPropertyValue, LocalNewPropertyValue, LocalPropertyTypeValue);"],
 	["EntityDatamapsGetEntityDatamapPropertyIntegerMethodCallback", "constexpr int kRequiredArgumentCount = 1;"],
 	["EntityDatamapsGetEntityDatamapPropertyIntegerMethodCallback", "EntityDatamapsGetSignedProperty<int>(CallbackInformation, LocalEntityReceiver, LocalPropertyValue);"],
@@ -111,9 +111,9 @@ const g_vecInputContracts = [
 	["SetEntityDataMapPropertyEntityCallback", "\"SetEntityDataMapPropertyEntity(Entity, Property, EntityValue) expects Entity, Property, and EntityValue.\""],
 	["EntityDatamapsSetEntityDatamapPropertyEntityMethodCallback", "\"Entity.SetEntityDataMapPropertyEntity(Property, EntityValue) expects Property and EntityValue.\""],
 	["GetEntityDataMapPropertyCharacterCallback", "constexpr int kRequiredArgumentCount = 2;"],
-	["GetEntityDataMapPropertyCharacterCallback", "EntityDatamapsGetCharProperty(CallbackInformation, LocalEntityValue, LocalPropertyValue);"],
+	["GetEntityDataMapPropertyCharacterCallback", "EntityDatamapsGetCharacterProperty(CallbackInformation, LocalEntityValue, LocalPropertyValue);"],
 	["SetEntityDataMapPropertyCharacterCallback", "constexpr int kRequiredArgumentCount = 3;"],
-	["SetEntityDataMapPropertyCharacterCallback", "EntityDatamapsSetCharProperty(CallbackInformation, LocalEntityValue, LocalPropertyValue, LocalNewPropertyValue);"],
+	["SetEntityDataMapPropertyCharacterCallback", "EntityDatamapsSetCharacterProperty(CallbackInformation, LocalEntityValue, LocalPropertyValue, LocalNewPropertyValue);"],
 	["GetEntityDataMapPropertyUnsignedCharacterCallback", "constexpr int kRequiredArgumentCount = 2;"],
 	["GetEntityDataMapPropertyUnsignedCharacterCallback", "EntityDatamapsGetUnsignedProperty<unsigned char>(CallbackInformation, LocalEntityValue, LocalPropertyValue);"],
 	["SetEntityDataMapPropertyUnsignedCharacterCallback", "constexpr int kRequiredArgumentCount = 3;"],
@@ -174,8 +174,8 @@ const g_vecInputContracts = [
 	["GetEntityDataMapPropertyVectorCallback", "EntityDatamapsGetVectorProperty(CallbackInformation, LocalEntityValue, LocalPropertyValue);"],
 	["SetEntityDataMapPropertyVectorCallback", "constexpr int kRequiredArgumentCount = 3;"],
 	["SetEntityDataMapPropertyVectorCallback", "EntityDatamapsSetVectorProperty(CallbackInformation, LocalEntityValue, LocalPropertyValue, LocalNewPropertyValue);"],
-	["EntityDatamapsGetCharProperty", "\"GetEntityDataMapPropertyCharacter failed with a native C++ exception.\""],
-	["EntityDatamapsSetCharProperty", "\"SetEntityDataMapPropertyCharacter failed with a native C++ exception.\""],
+	["EntityDatamapsGetCharacterProperty", "\"GetEntityDataMapPropertyCharacter failed with a native C++ exception.\""],
+	["EntityDatamapsSetCharacterProperty", "\"SetEntityDataMapPropertyCharacter failed with a native C++ exception.\""],
 	["SetEntityDataMapPropertyUnsignedCharacterCallback", "\"SetEntityDataMapPropertyUnsignedCharacter(Entity, Property, unValue) expects Entity, Property, and unValue.\""],
 	["EntityDatamapsRequireArgumentCount", "CallbackInformation.Length() >= nRequiredArgumentCount"],
 	["EntityDatamapsRequireArgumentCount", "ThrowError(pIsolate, pszUsageErrorMessage);"],
@@ -204,25 +204,21 @@ const g_vecInputContracts = [
 	["GetEntityDataMapFieldCallback", "reinterpret_cast<typedescription_t*>(unFieldTableAddress + unFieldByteOffset)"],
 	["GetEntityInputFunctionCallback", "!ResolveEntityDatamapsBaseEntityFromValue(pIsolate, LocalContext, LocalEntityValue, pTargetBaseEntity)"],
 	["GetEntityInputFunctionCallback", "GetEntityBaseEntityFromAddressValue(LocalEntityValue)"],
-	["GetEntityInputFunctionCallback", "FieldResolutionFailure.HasCaught()"],
-	["GetEntityInputFunctionCallback", "FieldResolutionFailure.ReThrow();"],
-	["GetEntityInputFunctionCallback", "TargetEntityHandle.Init(EntityHandle.GetEntryIndex(), EntityHandle.GetSerialNumber());"],
+	["GetEntityInputFunctionCallback", "!ResolveDatamapTypeDescriptionFromValue(pIsolate, LocalContext, LocalFieldValue, pInputTypeDescription)"],
+	["ResolveDatamapTypeDescriptionFromValue", "pTypeDescriptionOut = pTypeDescription;"],
+	["GetEntityInputFunctionCallback", "TargetEntityHandle.Init(pEntityHandle->GetEntryIndex(), pEntityHandle->GetSerialNumber());"],
 	["GetEntityInputFunctionCallback", "!bHasTargetIdentity || !EntityDatamapsIsEntityHandleCurrent(TargetEntityHandle, pTargetBaseEntity)"],
 	["GetEntityInputFunctionCallback", "!EntityDatamapsIsRecordStorageRangeValid(pInputTypeDescription, sizeof(typedescription_t), alignof(typedescription_t))"],
 	["GetEntityInputFunctionCallback", "SetRecordProperty(pIsolate, LocalContext, LocalInputFunctionObject, kAddressPropertyName,"],
 	["GetEntityInputFunctionCallback", "SetRecordProperty(pIsolate, LocalContext, LocalInputFunctionObject, kEntityPropertyName,"],
 	["GetEntityInputFunctionCallback", "SetRecordProperty(pIsolate, LocalContext, LocalInputFunctionObject, kDescriptionPropertyName,"],
-	["GetEntityDataMapFieldCallback", "DatamapResolutionFailure.HasCaught()"],
-	["GetEntityDataMapFieldCallback", "DatamapResolutionFailure.ReThrow();"],
+	["GetEntityDataMapFieldCallback", "!ResolveDatamapFromValue(pIsolate, LocalContext, LocalDatamapValue, pDatamap)"],
 	["GetEntityDataMapFieldCallback", "!EntityDatamapsIsRecordStorageRangeValid(pDatamap, sizeof(datamap_t), alignof(datamap_t))"],
-	["FindEntityDataMapFieldCallback", "DatamapResolutionFailure.HasCaught()"],
-	["FindEntityDataMapFieldCallback", "DatamapResolutionFailure.ReThrow();"],
+	["FindEntityDataMapFieldCallback", "!ResolveDatamapFromValue(pIsolate, LocalContext, LocalDatamapValue, pDatamap)"],
 	["FindEntityDataMapFieldCallback", "!EntityDatamapsIsRecordStorageRangeValid(pDatamap, sizeof(datamap_t), alignof(datamap_t))"],
-	["FindEntityDataMapFieldOffsetCallback", "DatamapResolutionFailure.HasCaught()"],
-	["FindEntityDataMapFieldOffsetCallback", "DatamapResolutionFailure.ReThrow();"],
+	["FindEntityDataMapFieldOffsetCallback", "!ResolveDatamapFromValue(pIsolate, LocalContext, LocalDatamapValue, pDatamap)"],
 	["FindEntityDataMapFieldOffsetCallback", "!EntityDatamapsIsRecordStorageRangeValid(pDatamap, sizeof(datamap_t), alignof(datamap_t))"],
-	["GetEntityDataMapFieldsCallback", "DatamapResolutionFailure.HasCaught()"],
-	["GetEntityDataMapFieldsCallback", "DatamapResolutionFailure.ReThrow();"],
+	["GetEntityDataMapFieldsCallback", "!ResolveDatamapFromValue(pIsolate, LocalContext, CallbackInformation[kDatamapArgumentIndex], pDatamap)"],
 	["GetEntityDataMapFieldsCallback", "!EntityDatamapsIsRecordStorageRangeValid(pDatamap, sizeof(datamap_t), alignof(datamap_t))"],
 	["GetEntityDataMapFieldCallback", "} catch (...) {"],
 	["GetEntityDataMapFieldCallback", "\"GetEntityDataMapField failed with a native C++ exception.\""],
@@ -256,34 +252,33 @@ const g_vecInputContracts = [
 	["EntityDatamapsSetStringIDProperty", "!EntityDatamapsValidatePropertyEntity(pIsolate, PropertyEntityHandle, pPropertyBaseEntity)"],
 	["EntityDatamapsSetStringIDProperty", "ThrowError(pIsolate, kStringAllocationErrorMessage);"],
 	["EntityDatamapsGetVariantFieldTypeFromValue", "VariantFieldTypeOut = static_cast<fieldtype_t>(nVariantFieldTypeID);"],
-	["EntityDatamapsGetVariantFieldTypeFromValue", "VariantFieldTypeOut = VariantFieldTypeBindingInformation.m_VariantFieldType;"],
+	["EntityDatamapsGetVariantFieldTypeFromValue", "VariantFieldTypeOut = FieldTypeBinding.m_VariantFieldType;"],
 	["CallEntityInputFunctionCallback", "!ResolveEntityDatamapsBaseEntityFromValue(pIsolate, LocalContext, LocalValue, pBaseEntity)"],
 	["CallEntityInputFunctionCallback", "!pBaseEntity && bAllowAddress"],
-	["CallEntityInputFunctionCallback", "FieldResolutionFailure.HasCaught()"],
-	["CallEntityInputFunctionCallback", "FieldResolutionFailure.ReThrow();"],
+	["CallEntityInputFunctionCallback", "!ResolveDatamapTypeDescriptionFromValue(pIsolate, LocalContext, CallbackInformation[kFieldArgumentIndex], pInputTypeDescription)"],
 	["CallEntityInputFunctionCallback", "ValueConversionFailure.HasCaught()"],
 	["CallEntityInputFunctionCallback", "ValueConversionFailure.ReThrow();"],
-	["CallEntityInputFunctionCallback", "!pServerUnknown->GetRefEHandle().IsValid()"],
+	["CallEntityInputFunctionCallback", "!pEntityHandle || !pEntityHandle->IsValid()"],
 	["CallEntityInputFunctionCallback", "pServerUnknown->GetBaseEntity() != pBaseEntity"],
-	["CallEntityInputFunctionCallback", "EntityHandleOut.Init(EntityHandle.GetEntryIndex(), EntityHandle.GetSerialNumber());"],
+	["CallEntityInputFunctionCallback", "EntityHandleOut.Init(pEntityHandle->GetEntryIndex(), pEntityHandle->GetSerialNumber());"],
 	["CallEntityInputFunctionCallback", "!EntityDatamapsIsEntityHandleCurrent(EntityHandle, pBaseEntity)"],
-	["CallEntityInputFunctionCallback", "unInputFieldAddress % kInputFieldAlignment"],
-	["CallEntityInputFunctionCallback", "std::numeric_limits<std::uintptr_t>::max() - (kInputFieldSize - 1)"],
+	["CallEntityInputFunctionCallback", "!EntityDatamapsIsRecordStorageRangeValid(pInputTypeDescription, sizeof(typedescription_t), alignof(typedescription_t))"],
+	["CallEntityInputFunctionCallback", "ThrowError(pIsolate, kInvalidInputStorageErrorMessage);"],
 	["CallEntityInputFunctionCallback", "inputfunc_t const InputFunction = pInputTypeDescription->inputFunc;"],
 	["CallEntityInputFunctionCallback", "const fieldtype_t InputFieldType = pInputTypeDescription->fieldType;"],
-	["CallEntityInputFunctionCallback", "InputData.value, InputFieldType, CallbackInformation[kValueArgumentIndex]"],
+	["CallEntityInputFunctionCallback", "InputData.value, InputFieldType, LocalInputValue"],
 	["CallEntityInputFunctionCallback", "!ValidateInputEntity(TargetEntityHandle, pTargetBaseEntity)"],
 	["CallEntityInputFunctionCallback", "!ValidateInputEntity(ActivatorEntityHandle, pActivatorBaseEntity)"],
 	["CallEntityInputFunctionCallback", "!ValidateInputEntity(CallerEntityHandle, pCallerBaseEntity)"],
 	["CallEntityInputFunctionCallback", "(pTargetBaseEntity->*InputFunction)(InputData);"],
 	["CallEntityInputFunctionCallback", "\"CallEntityInputFunction failed with a native C++ exception.\""],
 	["CallEntityInputFunctionCallback", "} catch (...) {"],
-	["InstallEntityDataMapConstants", "SetRecordProperty(pIsolate, LocalContext, LocalEntityDataMapsObject, \"FieldType\", LocalFieldTypeConstants)"],
-	["InstallEntityDataMapConstants", "SetRecordProperty(pIsolate, LocalContext, LocalEntityDataMapsObject, \"TypeDescriptionFlags\", LocalTypeDescriptionFlags)"],
-	["InstallEntityDataMapConstants", "SetRecordProperty(pIsolate, LocalContext, LocalFieldTypeConstants, ConstantBinding.m_pszConstantName, v8::Integer::New"],
-	["InstallEntityDataMapConstants", "SetRecordProperty(pIsolate, LocalContext, LocalTypeDescriptionFlags, ConstantBinding.m_pszConstantName, v8::Integer::New"],
-	["GetEntityDataMapCallback", "DatamapResolutionFailure.HasCaught()"],
-	["GetEntityDataMapCallback", "DatamapResolutionFailure.ReThrow();"],
+	["InstallEntityDataMapConstants", "InstallConstants(\"FieldType\", kFieldTypeConstantBindings) &&"],
+	["InstallEntityDataMapConstants", "InstallConstants(\"TypeDescriptionFlags\", kTypeDescriptionFlagBindings)"],
+	["InstallEntityDataMapConstants", "SetRecordProperty(pIsolate, LocalContext, LocalConstants, ConstantBinding.m_pszConstantName, v8::Integer::New"],
+	["InstallEntityDataMapConstants", "return SetRecordProperty(pIsolate, LocalContext, LocalEntityDataMapsObject, pszPropertyName, LocalConstants);"],
+	["GetEntityDataMapCallback", "!ResolveDatamapFromValue(pIsolate, LocalContext, CallbackInformation[kValueArgumentIndex], pDatamap)"],
+	["ResolveDatamapFromValue", "pDatamapOut = pDatamap;"],
 	["GetEntityDataMapCallback", "constexpr char kDatamapStorageErrorMessage[] = \"GetEntityDataMap requires an aligned live SDK datamap with a non-overflowing storage range.\";"],
 	["GetEntityDataMapCallback", "if (!EntityDatamapsIsRecordStorageRangeValid(pDatamap, sizeof(datamap_t), alignof(datamap_t))) {\n\t\t\t\tThrowError(pIsolate, kDatamapStorageErrorMessage);\n\t\t\t\treturn;\n\t\t\t}"],
 	["GetEntityDataMapCallback", "\"GetEntityDataMap failed with a native C++ exception.\""],
@@ -291,14 +286,9 @@ const g_vecInputContracts = [
 ];
 
 const g_vecDatamapOuterOwnerContracts = [
-	["GetEntityDataMapCallback", "DatamapResolutionFailure"],
-	["GetEntityDataMapFieldCallback", "DatamapResolutionFailure"],
-	["FindEntityDataMapFieldCallback", "DatamapResolutionFailure"],
-	["FindEntityDataMapFieldOffsetCallback", "DatamapResolutionFailure"],
-	["GetEntityDataMapFieldsCallback", "DatamapResolutionFailure"],
-	["CallEntityInputFunctionCallback", "FieldResolutionFailure"],
+	["ResolveDatamapFromValue", "DatamapResolutionFailure"],
+	["ResolveDatamapTypeDescriptionFromValue", "FieldResolutionFailure"],
 	["CallEntityInputFunctionCallback", "ValueConversionFailure"],
-	["GetEntityInputFunctionCallback", "FieldResolutionFailure"],
 ];
 
 function RequirePattern(strSource, Pattern, strMessage) {
@@ -426,7 +416,9 @@ function VerifyContracts(strSource) {
 	const strColorParser = ExtractDefinition(strSource, "EntityDatamapsGetColorFromValue");
 	RequirePattern(strColorParser, /color32 ColorValue \{\};\n\t\tColorValue.a = kOpaqueAlphaValue;/, "Initialize the candidate SDK color.");
 	g_Assert.ok(!/ColorValueOut\.[rgba]/.test(strColorParser), "No partial color output writes.");
-	g_Assert.equal(strColorParser.split("ColorValueOut = ColorValue;").length, 3, "Commit only after each complete color branch.");
+	const strColorCommit = "ColorValueOut = ColorValue;";
+	g_Assert.equal(strColorParser.split(strColorCommit).length, 2, "Commit the parsed color once.");
+	g_Assert.ok(strColorParser.indexOf(strColorCommit) > strColorParser.lastIndexOf("EntityDatamapsGetColorComponent("), "Commit after completing the component reads.");
 
 	const strFloatAddress = ExtractDefinition(strSource, "EntityDatamapsGetFloatPropertyAddress");
 	RequirePattern(strFloatAddress, /if \(\(reinterpret_cast<std::uintptr_t>\(pComponentAddress\) % kFloatAlignment\) != 0\) \{\n\t\t\tThrowError\(pIsolate, kUnalignedAddressMessage\);\n\t\t\treturn nullptr;/, "Reject misaligned float storage before dereference.");
@@ -441,7 +433,7 @@ function VerifyContracts(strSource) {
 	RequirePattern(strFloatInstaller, /if \(LocalComponentData\.IsEmpty\(\)\) \{\n\t\t\treturn false;/, "Check float component metadata creation.");
 	RequirePattern(strFloatInstaller, /SetNativeDataProperty\(LocalContext, LocalPropertyName, EntityDatamapsGetFloatComponentProperty, EntityDatamapsSetFloatComponentProperty, LocalComponentData\)/, "Only install checked float handles.");
 
-	for (const vecView of [["Vector", "float", "reinterpret_cast<float*>(unVectorAddress + kYComponentOffset)"], ["Interval", "interval_t", "&pIntervalValue->start"]]) {
+	for (const vecView of [["Vector", "float", "reinterpret_cast<float*>(unVectorAddress + offsetof(Vector, y))"], ["Interval", "interval_t", "&pIntervalValue->start"]]) {
 		const strView = ExtractDefinition(strSource, `EntityDatamapsMake${vecView[0]}PropertyObject`);
 		g_Assert.ok(strView.includes(`k${vecView[0]}Alignment = alignof(${vecView[1]});`), "Use actual storage alignment.");
 		RequirePattern(strView, new RegExp(`% k${vecView[0]}Alignment\\) != 0\\) \\{\\n\\t\\t\\tThrowError\\(pIsolate, kUnalignedAddressMessage\\);\\n\\t\\t\\treturn \\{\\};`), "Reject unaligned live storage.");
@@ -451,13 +443,15 @@ function VerifyContracts(strSource) {
 
 	const strVectorView = ExtractDefinition(strSource, "EntityDatamapsMakeVectorPropertyObject");
 	g_Assert.ok(!/pflVectorComponents\[/.test(strVectorView), "SDK components are distinct float subobjects, not a float array.");
-	RequirePattern(strVectorView, /static_assert\(std::is_standard_layout_v<Vector>\);/, "Guard the SDK vector layout.");
-	for (const vecComponent of [["x", "X"], ["y", "Y"], ["z", "Z"]]) {
-		g_Assert.ok(strVectorView.includes(`static_assert(offsetof(Vector, ${vecComponent[0]}) == k${vecComponent[1]}ComponentOffset);`), "Assert every SDK component offset.");
+	const strVectorLayout = ExtractDefinition(strSource, "GetDatamapVectorByteCount");
+	RequirePattern(strVectorLayout, /static_assert\(std::is_standard_layout_v<Vector>\);/, "Guard the SDK vector layout.");
+	for (const vecComponent of [["x", "0"], ["y", "sizeof(float)"], ["z", "kVectorXYByteCount"]]) {
+		g_Assert.ok(strVectorLayout.includes(`static_assert(offsetof(Vector, ${vecComponent[0]}) == ${vecComponent[1]});`), "Assert every SDK component offset.");
 	}
+	g_Assert.ok(strVectorView.includes("unVectorByteCount = GetDatamapVectorByteCount(bHasZComponent);"), "Validate the view using the shared SDK vector extent.");
 
 	RequirePattern(strVectorView, /if \(unVectorAddress > \(std::numeric_limits<std::uintptr_t>::max\(\) - \(unVectorByteCount - 1\)\)\) \{\n\t\t\tThrowError\(pIsolate, kAddressRangeMessage\);\n\t\t\treturn \{\};/, "Check the full component range before integer address addition.");
-	g_Assert.ok(strVectorView.indexOf("kAddressRangeMessage);") < strVectorView.indexOf("unVectorAddress + kYComponentOffset"), "Reject overflowing ranges before creating component addresses.");
+	g_Assert.ok(strVectorView.indexOf("kAddressRangeMessage);") < strVectorView.indexOf("unVectorAddress + offsetof(Vector, y)"), "Reject overflowing ranges before creating component addresses.");
 
 	const strIntervalSnapshot = ExtractDefinition(strSource, "EntityDatamapsMakeIntervalObject");
 	for (const strComponent of ["Start", "Range"]) {
@@ -469,7 +463,9 @@ function VerifyContracts(strSource) {
 	const strIntervalParser = ExtractDefinition(strSource, "EntityDatamapsGetIntervalFromValue");
 	RequirePattern(strIntervalParser, /interval_t IntervalValue \{\};/, "Initialize a candidate interval.");
 	g_Assert.ok(!/IntervalValueOut\./.test(strIntervalParser), "No partial interval output writes.");
-	g_Assert.equal(strIntervalParser.split("IntervalValueOut = IntervalValue;").length, 3, "Commit only each complete interval branch.");
+	const strIntervalCommit = "IntervalValueOut = IntervalValue;";
+	g_Assert.equal(strIntervalParser.split(strIntervalCommit).length, 2, "Commit the parsed interval once.");
+	g_Assert.ok(strIntervalParser.indexOf(strIntervalCommit) > strIntervalParser.lastIndexOf("EntityDatamapsGetIntervalComponent("), "Commit after validating both interval components.");
 
 	const strDatamapSelector = ExtractDefinition(strSource, "EntityDatamapsGetDatamapFromValue");
 	RequirePattern(strDatamapSelector, /if \(!ResolveEntityDatamapsBaseEntityFromValue\(pIsolate, LocalContext, LocalValue, pBaseEntity\)\) \{\n\t\t\treturn nullptr;/, "Stop entity resolution exceptions through the shared TryCatch owner before selector fallback.");
@@ -495,8 +491,8 @@ function VerifyContracts(strSource) {
 	}
 
 	const strTypeDescription = ExtractDefinition(strSource, "EntityDatamapsMakeTypeDescriptionObject");
-	RequirePattern(strTypeDescription, /constexpr std::size_t kInputFunctionCopySize = \(sizeof\(std::uintptr_t\) < sizeof\(pTypeDescription->inputFunc\)\) \? sizeof\(std::uintptr_t\) : sizeof\(pTypeDescription->inputFunc\);/, "Bound the descriptive member-function representation copy.");
-	RequirePattern(strTypeDescription, /std::memcpy\(&unInputFunctionAddress, &pTypeDescription->inputFunc, kInputFunctionCopySize\);/, "Copy only the bounded SDK representation word.");
+	RequirePattern(strTypeDescription, /constexpr std::size_t kInputFunctionCopyByteCount = std::min\(sizeof\(std::uintptr_t\), sizeof\(pTypeDescription->inputFunc\)\);/, "Bound the descriptive member-function representation copy.");
+	RequirePattern(strTypeDescription, /std::memcpy\(&unInputFunctionRepresentation, &pTypeDescription->inputFunc, kInputFunctionCopyByteCount\);/, "Copy only the bounded SDK representation word.");
 
 	const strCollector = ExtractDefinition(strSource, "EntityDatamapsCollectFields");
 	for (const strRequired of ["pDatamap->dataNumFields < 0", "(pDatamap->dataNumFields > 0) && !pDatamap->dataDesc", "std::uint32_t unFieldWriteIndex = unFieldWriteIndexOut;", "LocalFieldArray->CreateDataProperty(LocalContext, unFieldWriteIndex, LocalTypeDescriptionObject)", "pDatamap->baseMap, nBaseFieldOffset, strParentFieldPath, true", "unFieldWriteIndexOut = unFieldWriteIndex;"]) {
@@ -505,7 +501,7 @@ function VerifyContracts(strSource) {
 
 	g_Assert.ok(!/\+\+unFieldWriteIndexOut|LocalFieldArray->Set\(/.test(strCollector), "No partial cursor commits or inherited array setters.");
 	const strPropertySelector = ExtractDefinition(strSource, "EntityDatamapsGetPropertyAddressFromValues");
-	for (const strRequired of ["PropertyTryCatch.HasCaught()", "PropertyTryCatch.ReThrow();", "LocalOffsetName.IsEmpty()", "LocalPropertyName.IsEmpty()", "LocalNameValue->IsString()", "PropertyEntityHandle.Init(EntityHandle.GetEntryIndex(), EntityHandle.GetSerialNumber());", "pServerUnknown->GetRefEHandle().ToInt() != PropertyEntityHandle.ToInt()", "reinterpret_cast<std::uintptr_t>(pServerUnknown->GetBaseEntity()) != unEntityAddress", "std::numeric_limits<std::uintptr_t>::max() - unEntityAddress", "FieldInformationOut = std::move(FieldInformation);", "bHasFieldInformationOut = bHasFieldInformation;"]) {
+	for (const strRequired of ["PropertyTryCatch.HasCaught()", "PropertyTryCatch.ReThrow();", "LocalOffsetName.IsEmpty()", "LocalPropertyName.IsEmpty()", "LocalNameValue->IsString()", "PropertyEntityHandle.Init(EntityHandle.GetEntryIndex(), EntityHandle.GetSerialNumber());", "LocalPropertyValue->IsObject() && !EntityDatamapsValidatePropertyEntity(pIsolate, PropertyEntityHandle, pBaseEntity)", "std::numeric_limits<std::uintptr_t>::max() - unEntityAddress", "FieldInformationOut = std::move(FieldInformation);", "bHasFieldInformationOut = bHasFieldInformation;"]) {
 		g_Assert.ok(strPropertySelector.includes(strRequired), `Missing property selection contract: ${strRequired}`);
 	}
 
@@ -518,19 +514,19 @@ function VerifyContracts(strSource) {
 	RequirePattern(strPropertySelector, /catch \(\.\.\.\) \{\n\t\t\t\tif \(PropertyTryCatch\.HasCaught\(\)\) \{\n\t\t\t\t\tPropertyTryCatch\.ReThrow\(\);\n\t\t\t\t\}\n\n\t\t\t\tthrow;/, "Preserve pending property getter exceptions before native unwinding.");
 	g_Assert.ok(strPropertySelector.includes("std::is_nothrow_move_assignable_v<EntityDatamapsFieldInformation>"), "Metadata transfer must not allocate or throw during output commit.");
 	g_Assert.ok(strPropertySelector.indexOf("FieldInformationOut = std::move(FieldInformation);") < strPropertySelector.indexOf("pchPropertyAddressOut = pchPropertyAddress;"), "Complete metadata transfer before exposing the scalar output.");
-	g_Assert.ok(strPropertySelector.indexOf("PropertyEntityHandle.ToInt()") < strPropertySelector.indexOf("EntityDatamapsGetDatamapFromBaseEntity("), "Revalidate the entity before reading native metadata.");
+	g_Assert.ok(strPropertySelector.indexOf("EntityDatamapsValidatePropertyEntity(") < strPropertySelector.indexOf("EntityDatamapsGetDatamapFromBaseEntity("), "Revalidate the entity before reading native metadata.");
 
 	const strStorageRange = ExtractDefinition(strSource, "EntityDatamapsValidatePropertyStorageRange");
 	for (const strRequired of ["unPropertyByteCount == 0", "unPropertyByteCount - 1", "std::numeric_limits<std::uintptr_t>::max() - unPropertyAddress"]) {
 		g_Assert.ok(strStorageRange.includes(strRequired), `Missing complete storage range check: ${strRequired}`);
 	}
 
-	for (const strOperation of ["GetSigned", "GetUnsigned", "SetSigned", "SetUnsigned", "GetBoolean", "SetBoolean", "GetChar", "SetChar"]) {
+	for (const strOperation of ["GetSigned", "GetUnsigned", "SetSigned", "SetUnsigned", "GetBoolean", "SetBoolean", "GetCharacter", "SetCharacter"]) {
 		const strAccessor = ExtractDefinition(strSource, `EntityDatamaps${strOperation}Property`);
 		g_Assert.ok(strAccessor.includes("EntityDatamapsValidatePropertyStorageRange(pIsolate, pchPropertyAddress,"), `Validate storage: ${strOperation}`);
 		g_Assert.ok(!/reinterpret_cast<T\s*(?:const)?\*>/.test(strAccessor), "Integer access must not require aligned typed storage.");
 
-		if (!strOperation.endsWith("Char")) {
+		if (!strOperation.endsWith("Character")) {
 			g_Assert.ok(strAccessor.includes("std::memcpy("), `Transfer the scalar representation: ${strOperation}`);
 		}
 	}
@@ -584,10 +580,11 @@ function VerifyContracts(strSource) {
 		g_Assert.ok(strEntitySetter.includes(strRequired), `Preserve the checked SDK representation: ${strRequired}`);
 	}
 
-	g_Assert.equal(strEntitySetter.split("TargetTryCatch.HasCaught()").length, 7, "Check the three inline target selectors during ordinary failure and C++ unwinding.");
-	g_Assert.equal(strEntitySetter.split("TargetTryCatch.ReThrow();").length, 7, "Preserve both exception paths of each inline target selector.");
-	g_Assert.equal((strEntitySetter.match(/v8::TryCatch TargetTryCatch\(pIsolate\);\n(\t+)try \{/g) ?? []).length, 3, "Keep every inline target selector inside its live TryCatch owner's C++ guard.");
-	g_Assert.equal((strEntitySetter.match(/} catch \(\.\.\.\) \{\n(\t+)if \(TargetTryCatch\.HasCaught\(\)\) \{\n\1\tTargetTryCatch\.ReThrow\(\);\n\1}\n\n\1throw;/g) ?? []).length, 3, "Rethrow pending target errors before every inline owner unwinds.");
+	g_Assert.equal(strEntitySetter.split("TargetTryCatch.HasCaught()").length, 3, "Check target exceptions during ordinary failure and C++ unwinding.");
+	g_Assert.equal(strEntitySetter.split("TargetTryCatch.ReThrow();").length, 3, "Preserve both exception paths in the shared target reader.");
+	g_Assert.equal((strEntitySetter.match(/v8::TryCatch TargetTryCatch\(pIsolate\);\n(\t+)try \{/g) ?? []).length, 1, "Keep target conversion inside the shared TryCatch owner's C++ guard.");
+	g_Assert.equal((strEntitySetter.match(/} catch \(\.\.\.\) \{\n(\t+)if \(TargetTryCatch\.HasCaught\(\)\) \{\n\1\tTargetTryCatch\.ReThrow\(\);\n\1}\n\n\1throw;/g) ?? []).length, 1, "Rethrow pending target errors before the shared owner unwinds.");
+	g_Assert.equal(strEntitySetter.split("if (!ReadTargetValue([&] {").length, 4, "Route edict, handle and index resolution through the shared exception boundary.");
 	RequirePattern(strEntitySetter, /if \(!ResolveEntityDatamapsBaseEntityFromValue\(pIsolate, LocalContext, LocalSetValue, pTargetBaseEntity\)\) \{\n\t{5}return;/, "Stop failed target class resolution before raw-address fallback.");
 	g_Assert.ok(strEntitySetter.indexOf("ResolveEntityDatamapsBaseEntityFromValue(") < strEntitySetter.indexOf("GetEntityBaseEntityFromAddressValue("), "Retain checked target resolution before successful-null fallback.");
 
@@ -625,6 +622,7 @@ function VerifyContracts(strSource) {
 
 	g_Assert.ok(!strStringWriter.includes("std::strncpy("), "Use explicit portable bounded copy rather than a deprecated CRT call.");
 	const strVectorWriter = ExtractDefinition(strSource, "EntityDatamapsSetVectorProperty");
+	g_Assert.ok(strVectorWriter.includes("unVectorByteCount = GetDatamapVectorByteCount(bHasZComponent);"), "Validate the write using the shared SDK vector extent.");
 	g_Assert.ok(!/pflVectorComponents\[|\*pVectorPropertyValue\s*=/.test(strVectorWriter), "Do not treat SDK vector subobjects as an array or assign an unaligned SDK object.");
 	for (const strComponent of ["x", "y", "z"]) {
 		g_Assert.ok(strVectorWriter.includes(`&VectorValue.${strComponent}, sizeof(float)`), "Copy each real SDK component separately.");
@@ -675,7 +673,7 @@ function VerifyContracts(strSource) {
 
 const g_strEntityResolutionUnwindGuard = "if (EntityResolutionFailure.HasCaught()) {\n\t\t\t\tEntityResolutionFailure.ReThrow();\n\t\t\t}\n\n\t\t\tthrow;";
 const g_strPropertyUnwindGuard = "if (PropertyTryCatch.HasCaught()) {\n\t\t\t\t\tPropertyTryCatch.ReThrow();\n\t\t\t\t}\n\n\t\t\t\tthrow;";
-const g_strTargetUnwindGuard = "if (TargetTryCatch.HasCaught()) {\n\t\t\t\t\t\t\tTargetTryCatch.ReThrow();\n\t\t\t\t\t\t}\n\n\t\t\t\t\t\tthrow;";
+const g_strTargetUnwindGuard = "if (TargetTryCatch.HasCaught()) {\n\t\t\t\t\t\tTargetTryCatch.ReThrow();\n\t\t\t\t\t}\n\n\t\t\t\t\tthrow;";
 
 const g_vecMutations = [
 	["InstallEntityDataMapFunctions", "SetRecordFunction(", "SetFunction("],
@@ -743,12 +741,12 @@ const g_vecMutations = [
 	["EntityDatamapsInstallFloatComponentProperty", "SetNativeDataProperty(LocalContext, LocalPropertyName,", "SetNativeDataProperty(LocalContext, MakeString(pIsolate, pszPropertyName),"],
 	["EntityDatamapsMakeVectorPropertyObject", "% kVectorAlignment", "% 1"],
 	["EntityDatamapsMakeVectorPropertyObject", "alignof(float)", "1"],
-	["EntityDatamapsMakeVectorPropertyObject", "std::is_standard_layout_v<Vector>", "std::is_class_v<Vector>"],
-	["EntityDatamapsMakeVectorPropertyObject", "offsetof(Vector, x) == kXComponentOffset", "offsetof(Vector, x) >= kXComponentOffset"],
-	["EntityDatamapsMakeVectorPropertyObject", "offsetof(Vector, y) == kYComponentOffset", "offsetof(Vector, y) >= kYComponentOffset"],
-	["EntityDatamapsMakeVectorPropertyObject", "offsetof(Vector, z) == kZComponentOffset", "offsetof(Vector, z) >= kZComponentOffset"],
+	["GetDatamapVectorByteCount", "std::is_standard_layout_v<Vector>", "std::is_class_v<Vector>"],
+	["GetDatamapVectorByteCount", "offsetof(Vector, x) == 0", "offsetof(Vector, x) >= 0"],
+	["GetDatamapVectorByteCount", "offsetof(Vector, y) == sizeof(float)", "offsetof(Vector, y) >= sizeof(float)"],
+	["GetDatamapVectorByteCount", "offsetof(Vector, z) == kVectorXYByteCount", "offsetof(Vector, z) >= kVectorXYByteCount"],
 	["EntityDatamapsMakeVectorPropertyObject", "unVectorByteCount - 1", "0"],
-	["EntityDatamapsMakeVectorPropertyObject", "reinterpret_cast<float*>(unVectorAddress + kYComponentOffset)", "&pflVectorComponents[kYComponentOffset]"],
+	["EntityDatamapsMakeVectorPropertyObject", "reinterpret_cast<float*>(unVectorAddress + offsetof(Vector, y))", "&pflVectorComponents[offsetof(Vector, y)]"],
 	["EntityDatamapsMakeVectorPropertyObject", "SetRecordProperty(pIsolate, LocalContext, LocalVectorPropertyObject", "SetValue(pIsolate, LocalContext, LocalVectorPropertyObject"],
 	["EntityDatamapsMakeIntervalPropertyObject", "% kIntervalAlignment", "% 1"],
 	["EntityDatamapsMakeIntervalPropertyObject", "alignof(interval_t)", "1"],
@@ -775,8 +773,8 @@ const g_vecMutations = [
 	["EntityDatamapsFillFieldInformation", "FieldInformationOut = std::move(FieldInformation);", "FieldInformationOut.m_strFieldPath = strFieldPath;"],
 	["EntityDatamapsMakeDatamapObject", "SetRecordProperty(pIsolate, LocalContext, LocalDatamapObject", "SetValue(pIsolate, LocalContext, LocalDatamapObject"],
 	["EntityDatamapsMakeTypeDescriptionObject", "SetRecordProperty(pIsolate, LocalContext, LocalTypeDescriptionObject", "SetValue(pIsolate, LocalContext, LocalTypeDescriptionObject"],
-	["EntityDatamapsMakeTypeDescriptionObject", "sizeof(std::uintptr_t) < sizeof(pTypeDescription->inputFunc)", "sizeof(std::uintptr_t) > sizeof(pTypeDescription->inputFunc)"],
-	["EntityDatamapsMakeTypeDescriptionObject", "&pTypeDescription->inputFunc, kInputFunctionCopySize", "&pTypeDescription->inputFunc, sizeof(std::uintptr_t)"],
+	["EntityDatamapsMakeTypeDescriptionObject", "std::min(sizeof(std::uintptr_t), sizeof(pTypeDescription->inputFunc))", "std::max(sizeof(std::uintptr_t), sizeof(pTypeDescription->inputFunc))"],
+	["EntityDatamapsMakeTypeDescriptionObject", "&pTypeDescription->inputFunc, kInputFunctionCopyByteCount", "&pTypeDescription->inputFunc, sizeof(std::uintptr_t)"],
 	["EntityDatamapsCollectFields", "pDatamap->dataNumFields < 0", "pDatamap->dataNumFields > 0"],
 	["EntityDatamapsCollectFields", "(pDatamap->dataNumFields > 0) && !pDatamap->dataDesc", "!pDatamap->dataDesc"],
 	["EntityDatamapsCollectFields", "std::uint32_t unFieldWriteIndex = unFieldWriteIndexOut;", "std::uint32_t unFieldWriteIndex = 0;"],
@@ -791,8 +789,8 @@ const g_vecMutations = [
 	["EntityDatamapsGetPropertyAddressFromValues", "LocalPropertyName.IsEmpty()", "false"],
 	["EntityDatamapsGetPropertyAddressFromValues", "LocalNameValue->IsString()", "!LocalNameValue->IsUndefined()"],
 	["EntityDatamapsGetPropertyAddressFromValues", "PropertyEntityHandle.Init(EntityHandle.GetEntryIndex(), EntityHandle.GetSerialNumber());", "PropertyEntityHandle.Init(0, 0);"],
-	["EntityDatamapsGetPropertyAddressFromValues", "pServerUnknown->GetRefEHandle().ToInt() != PropertyEntityHandle.ToInt()", "false"],
-	["EntityDatamapsGetPropertyAddressFromValues", "reinterpret_cast<std::uintptr_t>(pServerUnknown->GetBaseEntity()) != unEntityAddress", "false"],
+	["EntityDatamapsGetPropertyAddressFromValues", "LocalPropertyValue->IsObject() && !EntityDatamapsValidatePropertyEntity(", "false && !EntityDatamapsValidatePropertyEntity("],
+	["EntityDatamapsGetPropertyAddressFromValues", "EntityDatamapsValidatePropertyEntity(pIsolate, PropertyEntityHandle, pBaseEntity)", "EntityDatamapsValidatePropertyEntity(pIsolate, PropertyEntityHandle, nullptr)"],
 	["EntityDatamapsGetPropertyAddressFromValues", "std::numeric_limits<std::uintptr_t>::max() - unEntityAddress", "std::numeric_limits<std::uintptr_t>::max()"],
 	["EntityDatamapsGetPropertyAddressFromValues", "FieldInformationOut = std::move(FieldInformation);", "FieldInformationOut = {};"],
 	["EntityDatamapsGetPropertyAddressFromValues", "FieldInformationOut = std::move(FieldInformation);", "FieldInformationOut = FieldInformation;"],
@@ -811,8 +809,8 @@ const g_vecMutations = [
 	["EntityDatamapsSetUnsignedProperty", "EntityDatamapsValidatePropertyStorageRange(", "OtherPropertyStorageRange("],
 	["EntityDatamapsGetBooleanProperty", "EntityDatamapsValidatePropertyStorageRange(", "OtherPropertyStorageRange("],
 	["EntityDatamapsSetBooleanProperty", "EntityDatamapsValidatePropertyStorageRange(", "OtherPropertyStorageRange("],
-	["EntityDatamapsGetCharProperty", "EntityDatamapsValidatePropertyStorageRange(", "OtherPropertyStorageRange("],
-	["EntityDatamapsSetCharProperty", "EntityDatamapsValidatePropertyStorageRange(", "OtherPropertyStorageRange("],
+	["EntityDatamapsGetCharacterProperty", "EntityDatamapsValidatePropertyStorageRange(", "OtherPropertyStorageRange("],
+	["EntityDatamapsSetCharacterProperty", "EntityDatamapsValidatePropertyStorageRange(", "OtherPropertyStorageRange("],
 	["EntityDatamapsGetSignedProperty", "std::memcpy(", "OtherCopy("],
 	["EntityDatamapsGetUnsignedProperty", "std::memcpy(", "OtherCopy("],
 	["EntityDatamapsSetSignedProperty", "std::memcpy(", "OtherCopy("],

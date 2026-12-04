@@ -818,7 +818,7 @@ VerifyWorldCollisionExample(g_Collisions);
 const g_strDocumentation = g_FileSystem.readFileSync(g_strDocumentationPath, "utf8");
 g_Assert.ok(!/not (?:itself a valid native setter input|returned live views)|(?:Returned `X\/Y\/Z` live views and `mathlib\.Vector` instances are not accepted)/.test(g_strDocumentation), "collision documentation must not reject valid live/getter-backed vector inputs");
 g_Assert.ok(g_strDocumentation.includes("new Vector(-24, -24, 0)"), "collision documentation must demonstrate direct mathlib.Vector input");
-g_Assert.ok(g_strDocumentation.includes("SetEntityCollisionBounds(g_EntityReference, g_LiveMinimums, g_LiveMaximums)"), "collision documentation must demonstrate direct live-vector input");
+g_Assert.ok(g_strDocumentation.includes("SetEntityCollisionBounds(EntityReference, LiveMinimums, LiveMaximums)"), "collision documentation must demonstrate direct live-vector input");
 
 const g_vecDocumentationBlocks = ExtractJavaScriptBlocks(g_strDocumentation);
 const g_setExercisedExports = new Set();

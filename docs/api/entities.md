@@ -1,8 +1,14 @@
 # `require("entities")`
 
-> Warning: this page documents both the root module and the live Entity objects it returns. Use the table of contents to jump to the relevant ownership boundary.
+> AI navigation: use Import and capabilities for the root exports and Entity objects for wrapper lifetime and engine-backed fields.
 
-The root `entities` module lives in [packages/sourcejs/entities/index.js](../../packages/sourcejs/entities/index.js); native live objects are implemented in [src/sourcejs/modules/ModuleBindings.cpp](../../src/sourcejs/modules/ModuleBindings.cpp). It scans the current edict list, creates live Entity objects, adds reflection, timer, sound, model, and hitbox conveniences, and exposes direct lifecycle operations. Entity fields are read from the engine when accessed; they are not snapshots. Use engine-backed operations on the server/game thread while the selected entity and metadata remain live. An index-bearing wrapper does not pin lifetime or prove the same entity still occupies that index.
+The root `entities` module lists live edicts and resolves Entity wrappers by
+index. It also exposes lifecycle operations and helpers for reflection,
+timers, sound, models, and hitboxes. The wrappers read engine-backed fields
+on access. Use them on the game thread while the entity and its metadata are
+live. A wrapper resolves the current occupant of its index, which can change
+when the engine reuses the slot.
+[Package entry point](../../packages/sourcejs/entities/index.js) · [Native implementation](../../src/sourcejs/modules/ModuleBindings.cpp)
 
 ## Table of contents
 
@@ -21,41 +27,60 @@ The root `entities` module lives in [packages/sourcejs/entities/index.js](../../
 
 ## Import and capabilities
 
-Import the operations that the plugin owns directly:
+Use named imports for the root operations the plugin calls. This example
+reports counts after the world entity is available.
 
 ```js
-const { Entity, GetEntitiesByClassName, GetEntityCount, GetMaximumEntityCount } = require("entities");
+const { Entity, GetEntityCount, GetEntitiesByClassName, GetMaximumEntityCount } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_unWorldEntityIndex = 0;
-const g_WorldEntity = Entity(g_unWorldEntityIndex);
-if (g_WorldEntity === null) {
-	throw new Error("The world entity is not available before map initialization.");
+function ReportRootEntityCounts() {
+	const unWorldEntityIndex = 0;
+	const WorldEntity = Entity(unWorldEntityIndex);
+	if (WorldEntity === null) {
+		throw new Error("The world entity is not available before map initialization.");
+	}
+
+	LogInfo("ReportRootEntityCounts Result=%j", {
+		ActiveEntityCount: GetEntityCount(),
+		DynamicPropEntityCount: GetEntitiesByClassName("prop_dynamic").length,
+		MaximumEntityCount: GetMaximumEntityCount(),
+		WorldEntityIndex: WorldEntity.Index,
+	});
 }
 
-LogInfo("ReportRootEntityCounts Result=%j", { ActiveEntityCount: GetEntityCount(), DynamicPropEntityCount: GetEntitiesByClassName("prop_dynamic").length, MaximumEntityCount: GetMaximumEntityCount(), WorldEntityIndex: g_WorldEntity.Index });
+ReportRootEntityCounts();
 ```
 
-`Entity(nEntityIndex)` returns `null` when the edict is absent or free. Scans return only occupied edicts. Native Entity methods backed by send properties or datamaps are installed only when the selected HL2SDK exposes those systems; inspect the method before using an optional capability:
+`Entity(nEntityIndex)` returns `null` for an absent or free edict. Scans
+return occupied edicts. The selected HL2SDK determines which send-property
+and datamap methods are installed. Check the method before calling it.
 
 ```js
 const { Entity } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_unEntityIndex = 1;
-const g_EntityValue = Entity(g_unEntityIndex);
-if (g_EntityValue === null) {
-	throw new Error(`Entity ${g_unEntityIndex} is not available on the current server.`);
+function ReportRootEntityCapabilities() {
+	const unEntityIndex = 1;
+	const EntityValue = Entity(unEntityIndex);
+	if (EntityValue === null) {
+		throw new Error(`Entity ${unEntityIndex} is not available on the current server.`);
+	}
+
+	const EntityCapabilities = {
+		DataMapsSupported: typeof EntityValue.GetEntityDataMap === "function",
+		SendPropertiesSupported: typeof EntityValue.GetEntityProperty === "function",
+	};
+	LogInfo("ReportRootEntityCapabilities Result=%j", EntityCapabilities);
 }
 
-const g_EntityCapabilities = {
-	DataMapsSupported: typeof g_EntityValue.GetEntityDataMap === "function",
-	SendPropertiesSupported: typeof g_EntityValue.GetEntityProperty === "function",
-};
-LogInfo("ReportRootEntityCapabilities Result=%j", g_EntityCapabilities);
+ReportRootEntityCapabilities();
 ```
 
-Importing the module does not require an active map. Entity lookup and scans require the current global variables and edict list; `GetMaximumEntityCount()` requires `CGlobalVars`, while `GetEntityCount()` requires `IVEngineServer`. Missing prerequisites raise native errors. Use world/entity lookups after the server has established the required state.
+Import is available before map initialization. Run entity lookups and scans
+after the server has established its globals and edict list.
+`GetMaximumEntityCount()` requires `CGlobalVars`, and `GetEntityCount()`
+requires `IVEngineServer`. Missing prerequisites cause the operation to throw.
 
 ## Exports
 
@@ -65,12 +90,12 @@ Importing the module does not require an active map. Entity lookup and scans req
 | `GetAllEntities` | `GetAllEntities()` | Returns decorated live objects for every occupied edict. |
 | `GetEntitiesByClassName` | `GetEntitiesByClassName(strEntityClassName)` | Returns occupied entities whose engine class name matches exactly. |
 | `CallEntityInputFunction` | `CallEntityInputFunction(EntityReference, strInputName, InputValue = undefined, flInputDelay = 0)` | Sends or schedules an engine input. |
-| `CancelEntityTimers` | `CancelEntityTimers(EntityReference)` | Cancels every `TickDelay` and `RepeatingTickTask` tracked for that entity index. |
-| `GetEntityClassNameByIndex` | `GetEntityClassNameByIndex(EntityReference)` | Returns the current class name, or `""` for a free edict. |
+| `CancelEntityTimers` | `CancelEntityTimers(EntityReference)` | Cancels running delays and stops repeats for that entity index. Returns `true` on success. If a timer fails to stop, attempts the remaining timers and throws the original failure or an `AggregateError` for multiple failures. |
+| `GetEntityClassNameByIndex` | `GetEntityClassNameByIndex(EntityReference)` | Returns the current class name, or `""` if the resolved index has no class name. |
 | `GetEntityCount` | `GetEntityCount()` | Returns the engine's current entity count. |
-| `DelayEntityCallback` | `DelayEntityCallback(EntityReference, flDelaySeconds, Callback, vecCallbackArguments = [], DelayOptions = {})` | Creates and tracks a `listeners/tick.TickDelay`. |
-| `RepeatEntityCallback` | `RepeatEntityCallback(EntityReference, Callback, vecCallbackArguments = [], RepeatOptions = {})` | Creates and tracks a `listeners/tick.RepeatingTickTask`; call `StartRepeat()` explicitly. |
-| `DecorateEntity` | `DecorateEntity(EntityObject)` | Installs missing convenience methods on an existing object in place. |
+| `DelayEntityCallback` | `DelayEntityCallback(EntityReference, flDelaySeconds, Callback, vecCallbackArguments = [], DelayOptions = {})` | Creates and tracks a `listeners/tick.Delay`. |
+| `RepeatEntityCallback` | `RepeatEntityCallback(EntityReference, Callback, vecCallbackArguments = [], RepeatOptions = {})` | Creates and tracks a `listeners/tick.Repeat`; call `StartRepeat()` explicitly. |
+| `DecorateEntity` | `DecorateEntity(EntityObject)` | Installs missing convenience methods in place and returns the original value. |
 | `EmitEntitySound` | `EmitEntitySound(EntityReference, strSoundSample, SoundOptions = {})` | Creates, plays, and returns a `Sound` or `StreamSound`. |
 | `GetEntityDynamicAttributes` | `GetEntityDynamicAttributes(EntityReference)` | Returns current reflection arrays grouped by role. |
 | `GetEntityHitbox` | `GetEntityHitbox(EntityReference, unHitboxIndex, unHitboxSet = 0)` | Returns a live studio hitbox view. |
@@ -85,15 +110,23 @@ Importing the module does not require an active map. Entity lookup and scans req
 | `GetEntityServerClasses` | `GetEntityServerClasses(EntityReference)` | Returns the entity's server class followed by its base classes. |
 | `IsEntityNetworked` | `IsEntityNetworked(EntityReference)` | Reports whether a server class can be resolved. |
 | `GetMaximumEntityCount` | `GetMaximumEntityCount()` | Returns the current `CGlobalVars.maxEntities`. |
-| `RemoveEntityByIndex` | `RemoveEntityByIndex(EntityReference)` | Removes one occupied entity and returns the native result. An exception thrown by the record's `Index` getter is preserved; no removal is attempted after that read fails. Native C++ failures become `Error` without replacing an already pending JavaScript exception. |
+| `RemoveEntityByIndex` | `RemoveEntityByIndex(EntityReference)` | Returns `true` after requesting removal of an occupied edict, or `false` if the resolved index has no occupied edict. |
+
+`RemoveEntityByIndex()` propagates an exception from an entity reference's
+`Index` getter before attempting removal. The binding translates native C++
+failures into `Error` and preserves any pending JavaScript exception.
 
 ## World queries
 
-`GetEntityCount()` is the engine count; `GetAllEntities().length` is the number of occupied edicts found during that particular scan. Do not assume the two remain equal across callbacks.
+`GetEntityCount()` reports the engine's count at the time of the call.
+`GetAllEntities().length` counts the occupied edicts visited by that scan.
+Re-run a scan when later work depends on current membership.
 
-Native `Entity()`, `GetEntityCount()`, and `GetMaximumEntityCount()` translate C++ exceptions into contextual JavaScript errors while preserving any existing JavaScript exception. Their normal nullable entity and numeric count results are unchanged; these boundaries do not pin an entity or extend the lifetime of SDK interfaces.
-
-The native backing operations for `GetAllEntities()`, `GetEntitiesByClassName()` and `GetEntityClassNameByIndex()` translate C++ exceptions into contextual JavaScript errors while retaining an existing JavaScript exception. Failed collection construction does not publish a partial array. The scans skip absent/free edicts; zero or negative native capacity retains the existing empty result. These guards do not make membership atomic, keep entities alive or guarantee allocator/OOM recovery.
+Both scans skip absent and free edicts and return an empty array when the
+native capacity is zero or negative. `GetEntitiesByClassName()` requires a
+nonempty class name and matches it exactly. Native lookups, counts, and
+scans translate C++ failures into contextual JavaScript errors and preserve
+pending JavaScript exceptions.
 
 ```js
 const {
@@ -105,22 +138,29 @@ const {
 } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_GetEntityIndex = function GetEntityIndex(EntityValue) {
-	return EntityValue.Index;
-};
+function ReportOccupiedEntityScan() {
+	const vecOccupiedEntities = GetAllEntities();
+	const vecDynamicPropEntities = GetEntitiesByClassName("prop_dynamic");
+	if (vecOccupiedEntities.length === 0) {
+		throw new Error("No occupied edicts are available before map initialization.");
+	}
 
-const g_vecOccupiedEntities = GetAllEntities();
-const g_vecDynamicPropEntities = GetEntitiesByClassName("prop_dynamic");
-if (g_vecOccupiedEntities.length === 0) {
-	throw new Error("No occupied edicts are available before map initialization.");
+	LogInfo("ReportOccupiedEntityScan Result=%j", {
+		DynamicPropEntityIndexes: vecDynamicPropEntities.map(EntityValue => EntityValue.Index),
+		FirstEntityClassName: GetEntityClassNameByIndex(vecOccupiedEntities[0].Index),
+		ActiveEntityCount: GetEntityCount(),
+		MaximumEntityCount: GetMaximumEntityCount(),
+		OccupiedEdictCount: vecOccupiedEntities.length,
+	});
 }
 
-LogInfo("ReportOccupiedEntityScan Result=%j", { DynamicPropEntityIndexes: g_vecDynamicPropEntities.map(g_GetEntityIndex), FirstEntityClassName: GetEntityClassNameByIndex(g_vecOccupiedEntities[0].Index), ActiveEntityCount: GetEntityCount(), MaximumEntityCount: GetMaximumEntityCount(), OccupiedEdictCount: g_vecOccupiedEntities.length });
+ReportOccupiedEntityScan();
 ```
 
-The returned array is a scan result; each Entity inside it is an index-based live view, not a snapshot or lifetime pin. An entity may be removed or its index reused after the scan. Re-run `GetAllEntities()` or `GetEntitiesByClassName()` when membership matters.
-
-Native entity scans create own indexed data properties; inherited numeric setters do not intercept the array entries. A failure to create an Entity wrapper aborts the result instead of returning a partially built array. Missing and free edicts are still omitted normally.
+Each scan result contains live, index-based Entity wrappers. An entity may
+be removed or its index reused after the scan. The native scan defines its
+own indexed data properties, bypassing inherited numeric setters, and
+publishes the array only after all wrappers are created.
 
 ## Entity objects
 
@@ -128,60 +168,73 @@ Native entity scans create own indexed data properties; inherited numeric setter
 
 | Field | Access | Meaning |
 | --- | --- | --- |
-| `Index` | read-only integer | Edict index captured by the object. |
-| `Valid` | read-only boolean | The indexed edict currently exists and is not free. |
-| `Free` | live boolean | Inverse of `Valid`; writing it changes the edict free flag and is dangerous. |
-| `ClassName` | read-only string | Current engine class name, or `""` after invalidation. |
-| `StateFlags` | live integer | Current `edict_t::m_fStateFlags`; writable. |
-| `NetworkSerialNumber` | live integer | Current edict serial number; writable, but normally engine-owned. |
+| `Index` | read-only integer | Edict index captured by the wrapper. |
+| `Valid` | read-only boolean | `true` while the indexed edict is occupied. |
+| `Free` | read/write boolean | `true` for a free or absent edict. Writes change the SDK's free flag on an existing edict. |
+| `ClassName` | read-only string | Current engine class name, or `""` if unavailable. |
+| `StateFlags` | read/write signed 32-bit integer | Current `edict_t::m_fStateFlags`, or `0` if the edict is absent. |
+| `NetworkSerialNumber` | read/write signed 32-bit integer | Current edict serial number, or `0` if the edict is absent. The engine normally owns this field. |
 | `Edict` | read-only object or `null` | Opaque live edict value. |
 | `BaseEntity` | read-only object or `null` | Opaque live `CBaseEntity` value. |
-| `Address` | read-only `bigint` | Numeric `CBaseEntity*` address, or `0n` when unavailable. |
+| `Address` | read-only `bigint` | Native base-entity address, or `0n` if unavailable. |
 | `BaseHandle` | read-only object or `null` | Current SDK base-handle record. |
 | `HandleValue` | read-only integer | Packed handle value, or `-1` when unavailable. |
 
-Read a field at the point where it is needed. `StateFlags` and `NetworkSerialNumber` are writable, but direct writes do not notify the engine. Use [`entities/transmit`](entities-transmit.md) for transmit-mode changes, and change another engine-owned field only when the selected SDK contract is understood.
+Read live fields at the point of use. Direct writes to `StateFlags` and
+`NetworkSerialNumber` assign the native fields. Use the transmit API for
+mode changes that require engine notification. Review the selected SDK's
+contract before changing engine-owned fields. [`entities/transmit`](entities-transmit.md)
 
-If a native live property cannot be installed, creation stops without returning a partial wrapper. An existing JavaScript exception propagates unchanged; a nonthrowing installation failure reports `Failed to install Entity live properties.`
+Wrapper creation publishes the object after all native live properties are
+installed. It propagates a JavaScript exception from installation or reports
+`Failed to install Entity live properties.` if installation otherwise fails.
 
 ```js
 const { Entity } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_unEntityIndex = 2;
-const g_EntityValue = Entity(g_unEntityIndex);
-if (g_EntityValue === null) {
-	throw new Error(`Expected entity ${g_unEntityIndex} to exist.`);
+function ReportRootLiveEntityFields() {
+	const unEntityIndex = 2;
+	const EntityValue = Entity(unEntityIndex);
+	if (EntityValue === null) {
+		throw new Error(`Expected entity ${unEntityIndex} to exist.`);
+	}
+
+	LogInfo("ReportRootLiveEntityFields Result=%j", {
+		Free: EntityValue.Free,
+		Valid: EntityValue.Valid,
+		HandleValue: EntityValue.HandleValue,
+		HasBaseEntity: EntityValue.BaseEntity !== null,
+		HasBaseHandle: EntityValue.BaseHandle !== null,
+		HasEdict: EntityValue.Edict !== null,
+		Address: `0x${EntityValue.Address.toString(16).toUpperCase()}`,
+		ClassName: EntityValue.ClassName,
+		Index: EntityValue.Index,
+		NetworkSerialNumber: EntityValue.NetworkSerialNumber,
+		StateFlags: EntityValue.StateFlags,
+	});
 }
 
-LogInfo("ReportRootLiveEntityFields Result=%j", {
-	Free: g_EntityValue.Free,
-	Valid: g_EntityValue.Valid,
-	HandleValue: g_EntityValue.HandleValue,
-	HasBaseEntity: g_EntityValue.BaseEntity !== null,
-	HasBaseHandle: g_EntityValue.BaseHandle !== null,
-	HasEdict: g_EntityValue.Edict !== null,
-	Address: `0x${g_EntityValue.Address.toString(16).toUpperCase()}`,
-	ClassName: g_EntityValue.ClassName,
-	Index: g_EntityValue.Index,
-	NetworkSerialNumber: g_EntityValue.NetworkSerialNumber,
-	StateFlags: g_EntityValue.StateFlags,
-});
+ReportRootLiveEntityFields();
 ```
 
-This report formats the `bigint` address as lossless hexadecimal and reports only the presence of borrowed native records. It does not serialize those records or change engine-owned fields. The separate live reads are not an atomic snapshot.
+The report formats the `bigint` address as lossless hexadecimal and records
+whether the borrowed native values are present. It reads each field separately.
 
 ### Native lifecycle methods
 
-Every Entity has `RemoveEntity()`. Branches compiled with `SOURCEJS_HAS_BASE_ENTITY` also install the two input-backed methods:
+Every Entity has `RemoveEntity()`. Builds with `SOURCEJS_HAS_BASE_ENTITY`
+also install the input methods below.
 
 | Method | Availability | Result |
 | --- | --- | --- |
-| `SlayEntity()` | `SOURCEJS_HAS_BASE_ENTITY`; requires `CBaseEntity::AcceptInput()` at runtime. | Attempts `SetHealth 0`, then falls back to `Kill`; returns whether an input was accepted. |
-| `CallEntityInput(strInputName, InputValue = undefined, flInputDelay = 0)` | `SOURCEJS_HAS_BASE_ENTITY`; requires `CBaseEntity::AcceptInput()` at runtime. | Sends or schedules an SDK input and returns the native result. |
-| `RemoveEntity()` | Every supported branch. | Removes this entity and returns the native result. |
+| `SlayEntity()` | `SOURCEJS_HAS_BASE_ENTITY` with `CBaseEntity::AcceptInput()` support. | Tries `SetHealth 0`, then `Kill` if needed. Returns whether an input was accepted. |
+| `CallEntityInput(strInputName, InputValue = undefined, flInputDelay = 0)` | `SOURCEJS_HAS_BASE_ENTITY` with `CBaseEntity::AcceptInput()` support. | Sends or schedules the input and returns the native result. |
+| `RemoveEntity()` | Every supported branch. | Returns `true` after requesting removal, or `false` if the indexed edict is absent or free. |
 
-Use temporary entities when demonstrating destructive operations. The root `RemoveEntityByIndex(EntityReference)` and object `RemoveEntity()` are separate entry points:
+This example creates temporary entities for the removal operations. The root
+`RemoveEntityByIndex(EntityReference)` takes an entity reference, and the
+`RemoveEntity()` method acts on its receiver.
 
 ```js
 const { Entity, RemoveEntityByIndex } = require("entities");
@@ -189,79 +242,101 @@ const { CreateAndSpawnEntityByClassName } = require("entities/factories");
 
 const g_strTemporaryEntityClassName = "info_target";
 
-const g_CreateTemporaryEntity = function CreateTemporaryEntity() {
+function CreateTemporaryEntity() {
 	const TemporaryEntity = CreateAndSpawnEntityByClassName(g_strTemporaryEntityClassName);
 	if (TemporaryEntity === null) {
 		throw new Error(`The selected SDK could not create ${g_strTemporaryEntityClassName}.`);
 	}
 
 	return TemporaryEntity;
-};
+}
 
-const g_SlainEntity = g_CreateTemporaryEntity();
-const g_nSlainEntityHandleValue = g_SlainEntity.HandleValue;
-const g_nSlainEntityNetworkSerialNumber = g_SlainEntity.NetworkSerialNumber;
+function VerifyEntityLifecycleOperations() {
+	const SlainEntity = CreateTemporaryEntity();
+	const nSlainEntityHandleValue = SlainEntity.HandleValue;
+	const nSlainEntityNetworkSerialNumber = SlainEntity.NetworkSerialNumber;
 
-try {
-	if (typeof g_SlainEntity.SlayEntity !== "function") {
-		throw new Error("The selected SDK does not expose Entity.SlayEntity().");
-	}
+	try {
+		if (typeof SlainEntity.SlayEntity !== "function") {
+			throw new Error("The selected SDK does not expose Entity.SlayEntity().");
+		}
 
-	if (!g_SlainEntity.SlayEntity()) {
-		throw new Error("The temporary entity rejected its kill input.");
-	}
-} finally {
-	if (g_SlainEntity.Valid && (g_SlainEntity.HandleValue === g_nSlainEntityHandleValue) && (g_SlainEntity.NetworkSerialNumber === g_nSlainEntityNetworkSerialNumber)) {
-		if (!g_SlainEntity.RemoveEntity()) {
-			throw new Error("The temporary slain entity could not be removed.");
+		if (!SlainEntity.SlayEntity()) {
+			throw new Error("The temporary entity rejected its kill input.");
+		}
+	} finally {
+		if (SlainEntity.Valid &&
+			(SlainEntity.HandleValue === nSlainEntityHandleValue) &&
+			(SlainEntity.NetworkSerialNumber === nSlainEntityNetworkSerialNumber)) {
+			if (!SlainEntity.RemoveEntity()) {
+				throw new Error("The temporary slain entity could not be removed.");
+			}
 		}
 	}
-}
 
-const g_ObjectRemovedEntity = g_CreateTemporaryEntity();
-const g_nObjectRemovedEntityHandleValue = g_ObjectRemovedEntity.HandleValue;
-const g_nObjectRemovedEntityNetworkSerialNumber = g_ObjectRemovedEntity.NetworkSerialNumber;
+	const ObjectRemovedEntity = CreateTemporaryEntity();
+	const nObjectRemovedEntityHandleValue = ObjectRemovedEntity.HandleValue;
+	const nObjectRemovedEntityNetworkSerialNumber = ObjectRemovedEntity.NetworkSerialNumber;
 
-try {
-	if (!g_ObjectRemovedEntity.RemoveEntity()) {
-		throw new Error("Entity.RemoveEntity() failed for the temporary entity.");
-	}
-} finally {
-	if (g_ObjectRemovedEntity.Valid && (g_ObjectRemovedEntity.HandleValue === g_nObjectRemovedEntityHandleValue) && (g_ObjectRemovedEntity.NetworkSerialNumber === g_nObjectRemovedEntityNetworkSerialNumber)) {
-		if (!g_ObjectRemovedEntity.RemoveEntity()) {
-			throw new Error("The original object-removed temporary entity could not be cleaned up.");
+	try {
+		if (!ObjectRemovedEntity.RemoveEntity()) {
+			throw new Error("Entity.RemoveEntity() failed for the temporary entity.");
+		}
+	} finally {
+		if (ObjectRemovedEntity.Valid &&
+			(ObjectRemovedEntity.HandleValue === nObjectRemovedEntityHandleValue) &&
+			(ObjectRemovedEntity.NetworkSerialNumber === nObjectRemovedEntityNetworkSerialNumber)) {
+			if (!ObjectRemovedEntity.RemoveEntity()) {
+				throw new Error("The original object-removed temporary entity could not be cleaned up.");
+			}
 		}
 	}
-}
 
-const g_RootRemovedEntity = g_CreateTemporaryEntity();
-const g_unRootRemovedEntityIndex = g_RootRemovedEntity.Index;
-const g_nRootRemovedEntityHandleValue = g_RootRemovedEntity.HandleValue;
-const g_nRootRemovedEntityNetworkSerialNumber = g_RootRemovedEntity.NetworkSerialNumber;
+	const RootRemovedEntity = CreateTemporaryEntity();
+	const unRootRemovedEntityIndex = RootRemovedEntity.Index;
+	const nRootRemovedEntityHandleValue = RootRemovedEntity.HandleValue;
+	const nRootRemovedEntityNetworkSerialNumber = RootRemovedEntity.NetworkSerialNumber;
 
-try {
-	if (!RemoveEntityByIndex(g_unRootRemovedEntityIndex)) {
-		throw new Error("entities.RemoveEntityByIndex(EntityReference) failed for the temporary entity.");
-	}
-} finally {
-	if (g_RootRemovedEntity.Valid && (g_RootRemovedEntity.HandleValue === g_nRootRemovedEntityHandleValue) && (g_RootRemovedEntity.NetworkSerialNumber === g_nRootRemovedEntityNetworkSerialNumber)) {
-		if (!g_RootRemovedEntity.RemoveEntity()) {
-			throw new Error("The original root-removed temporary entity could not be cleaned up.");
+	try {
+		if (!RemoveEntityByIndex(unRootRemovedEntityIndex)) {
+			throw new Error("entities.RemoveEntityByIndex(EntityReference) failed for the temporary entity.");
+		}
+	} finally {
+		if (RootRemovedEntity.Valid &&
+			(RootRemovedEntity.HandleValue === nRootRemovedEntityHandleValue) &&
+			(RootRemovedEntity.NetworkSerialNumber === nRootRemovedEntityNetworkSerialNumber)) {
+			if (!RootRemovedEntity.RemoveEntity()) {
+				throw new Error("The original root-removed temporary entity could not be cleaned up.");
+			}
 		}
 	}
+
+	const RemainingRootEntity = Entity(unRootRemovedEntityIndex);
+	if ((RemainingRootEntity !== null) &&
+		(RemainingRootEntity.HandleValue === nRootRemovedEntityHandleValue) &&
+		(RemainingRootEntity.NetworkSerialNumber === nRootRemovedEntityNetworkSerialNumber)) {
+		throw new Error("The root remove operation left the temporary edict occupied.");
+	}
 }
 
-const g_RemainingRootEntity = Entity(g_unRootRemovedEntityIndex);
-if ((g_RemainingRootEntity !== null) && (g_RemainingRootEntity.HandleValue === g_nRootRemovedEntityHandleValue) && (g_RemainingRootEntity.NetworkSerialNumber === g_nRootRemovedEntityNetworkSerialNumber)) {
-	throw new Error("The root remove operation left the temporary edict occupied.");
-}
+VerifyEntityLifecycleOperations();
 ```
 
-A successful `SlayEntity()` means an input was accepted, not necessarily that the entity was removed. Once identity is captured, these examples attempt cleanup in `finally`, including exceptional exits, and skip a replacement whose handle or serial differs. Cleanup is best-effort: if it fails, its error takes precedence over the original operation's error. After removal, existing wrappers keep their `Index` but their live `Valid`, `Free`, `Address`, `BaseHandle`, and `ClassName` fields change; an index can later resolve to a different entity. The final check distinguishes a replacement from the original temporary entity. Saved handle/serial generations are finite, not permanent lifetime pins.
+`SlayEntity()` reports whether the entity accepted the input. The example
+checks the handle and network serial before attempting cleanup in `finally`,
+including after an exception. If cleanup throws, its error takes precedence.
+Wrappers keep their captured `Index` and read fields from the indexed slot
+after removal or reuse. The final identity check distinguishes the original
+entity from any new occupant. Discard saved identities when the engine
+lifetime ends.
 
 ### Decorated convenience methods
 
-`Entity()`, `GetAllEntities()`, and `GetEntitiesByClassName()` call `DecorateEntity()` automatically. Decoration installs only methods that are not already present. It adds `CallEntityInputFunction()` only when the native runtime exposes `CallInput`, and adds the three model methods only when the runtime exposes `GetModel`:
+`Entity()`, `GetAllEntities()`, and `GetEntitiesByClassName()` decorate their
+results. `DecorateEntity()` adds methods under unused property names, including
+inherited names in its presence check. It requires the native `CallInput`
+function to add `CallEntityInputFunction()` and `GetModel` to add the three
+model methods.
 
 | Method | Equivalent root operation |
 | --- | --- |
@@ -274,37 +349,53 @@ A successful `SlayEntity()` means an input was accepted, not necessarily that th
 | `GetEntityKeyValues()` | `GetEntityKeyValues(EntityReference)` |
 | `GetEntityInput(strInputName)` | `GetEntityInput(EntityReference, strInputName)` |
 | `GetEntityOutput(strOutputName)` | `GetEntityOutput(EntityReference, strOutputName)` |
-| `CallEntityInputFunction(strInputName, InputValue = undefined, flInputDelay = 0)` | Preserves the native method when one already exists; otherwise delegates to `CallEntityInputFunction(EntityReference, ...)` when available. |
-| `DelayEntityCallback(flDelaySeconds, Callback, vecCallbackArguments = [], DelayOptions = {})` | `DelayEntityCallback(EntityReference, ...)` |
-| `RepeatEntityCallback(Callback, vecCallbackArguments = [], RepeatOptions = {})` | `RepeatEntityCallback(EntityReference, ...)` |
+| `CallEntityInputFunction(strInputName, InputValue = undefined, flInputDelay = 0)` | `CallEntityInputFunction(EntityReference, strInputName, InputValue, flInputDelay)` |
+| `DelayEntityCallback(flDelaySeconds, Callback, vecCallbackArguments = [], DelayOptions = {})` | `DelayEntityCallback(EntityReference, flDelaySeconds, Callback, vecCallbackArguments, DelayOptions)` |
+| `RepeatEntityCallback(Callback, vecCallbackArguments = [], RepeatOptions = {})` | `RepeatEntityCallback(EntityReference, Callback, vecCallbackArguments, RepeatOptions)` |
 | `CancelEntityTimers()` | `CancelEntityTimers(EntityReference)` |
-| `EmitEntitySound(strSoundSample, SoundOptions = {})` | `EmitEntitySound(EntityReference, ...)` |
+| `EmitEntitySound(strSoundSample, SoundOptions = {})` | `EmitEntitySound(EntityReference, strSoundSample, SoundOptions)` |
 | `GetEntityModelName()` | `GetEntityModelName(EntityReference)` |
 | `GetEntityModelHeader()` | `GetEntityModelHeader(EntityReference)` |
-| `GetEntityHitbox(unHitboxIndex, unHitboxSet = 0)` | `GetEntityHitbox(EntityReference, ...)` |
+| `GetEntityHitbox(unHitboxIndex, unHitboxSet = 0)` | `GetEntityHitbox(EntityReference, unHitboxIndex, unHitboxSet)` |
 
-An extension can decorate an index-bearing object without replacing its own methods. Decoration does not turn arbitrary data into a native Entity and does not validate that the index remains occupied:
+An extension can add these helpers to its own index-bearing object. The
+object retains its original identity and existing properties. Verify that
+the indexed entity is still live before invoking engine-backed methods.
 
 ```js
 const { DecorateEntity, Entity } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_unEntityIndex = 2;
-const g_LiveEntity = Entity(g_unEntityIndex);
-if (g_LiveEntity === null) {
-	throw new Error(`Expected entity ${g_unEntityIndex} to exist.`);
+function ReportDecoratedEntity() {
+	const unEntityIndex = 2;
+	const LiveEntity = Entity(unEntityIndex);
+	if (LiveEntity === null) {
+		throw new Error(`Expected entity ${unEntityIndex} to exist.`);
+	}
+
+	const ExtensionEntity = { Source: "example-extension", Index: LiveEntity.Index };
+	const DecoratedEntity = DecorateEntity(ExtensionEntity);
+	const bEntityModelMethodsAvailable = typeof DecoratedEntity.GetEntityModelName === "function";
+	const strEntityModelName = bEntityModelMethodsAvailable ? DecoratedEntity.GetEntityModelName() : "";
+
+	LogInfo("ReportDecoratedEntity Result=%j", {
+		EntityModelMethodsAvailable: bEntityModelMethodsAvailable,
+		Networked: DecoratedEntity.IsEntityNetworked(),
+		EntityModelName: strEntityModelName,
+		Source: DecoratedEntity.Source,
+	});
 }
 
-const g_ExtensionEntity = { Source: "example-extension", Index: g_LiveEntity.Index };
-const g_DecoratedEntity = DecorateEntity(g_ExtensionEntity);
-const g_bEntityModelMethodsAvailable = typeof g_DecoratedEntity.GetEntityModelName === "function";
-const g_strEntityModelName = g_bEntityModelMethodsAvailable ? g_DecoratedEntity.GetEntityModelName() : "";
-LogInfo("ReportDecoratedEntity Result=%j", { EntityModelMethodsAvailable: g_bEntityModelMethodsAvailable, Networked: g_DecoratedEntity.IsEntityNetworked(), EntityModelName: g_strEntityModelName, Source: g_DecoratedEntity.Source });
+ReportDecoratedEntity();
 ```
 
 ## Reflection
 
-Reflection helpers combine the canonical `entities/classes` and `entities/datamaps` modules. Metadata fields are copied into JavaScript records; their `bigint` addresses still refer to borrowed native structures. These records are not live Entity property views: editing a record does not write SDK storage, and retaining it does not extend native lifetime. Query again when current metadata is required. Raw records containing `bigint` values cannot be passed directly to `JSON.stringify()` without an explicit conversion.
+Reflection combines server-class and datamap metadata in JavaScript records.
+Edits to a record stay in JavaScript. Its `bigint` addresses borrow native
+storage, so re-query metadata as needed and keep the underlying engine state
+live when using those addresses. Convert `bigint` fields explicitly before
+serializing with `JSON.stringify()`. [`entities/classes`](entities-classes.md) · [`entities/datamaps`](entities-datamaps.md)
 
 ```js
 const {
@@ -319,510 +410,670 @@ const {
 } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_GetReflectionFieldName = function GetReflectionFieldName(ReflectionField) {
-	return ReflectionField.Name;
-};
-
-const g_GetServerClassName = function GetServerClassName(ServerClass) {
-	return ServerClass.Name;
-};
-
-const g_unEntityIndex = 2;
-const g_EntityValue = Entity(g_unEntityIndex);
-if (g_EntityValue === null) {
-	throw new Error(`Expected entity ${g_unEntityIndex} to exist.`);
+function GetMetadataName(Metadata) {
+	return Metadata.Name;
 }
 
-const g_EntityDynamicAttributes = GetEntityDynamicAttributes(g_EntityValue);
-LogInfo("ReportRootEntityReflection Result=%j", {
-	InputNames: GetEntityInputs(g_EntityValue).map(g_GetReflectionFieldName),
-	KeyValueNames: GetEntityKeyValues(g_EntityValue).map(g_GetReflectionFieldName),
-	OutputNames: GetEntityOutputs(g_EntityValue).map(g_GetReflectionFieldName),
-	PropertyNames: GetEntityProperties(g_EntityValue).map(g_GetReflectionFieldName),
-	ServerClassNames: GetEntityServerClasses(g_EntityValue).map(g_GetServerClassName),
-	Networked: IsEntityNetworked(g_EntityValue),
-	DynamicCounts: {
-		InputCount: g_EntityDynamicAttributes.Inputs.length,
-		KeyValueCount: g_EntityDynamicAttributes.KeyValues.length,
-		OutputCount: g_EntityDynamicAttributes.Outputs.length,
-		PropertyCount: g_EntityDynamicAttributes.Properties.length,
-		ServerClassCount: g_EntityDynamicAttributes.ServerClasses.length,
-	},
-});
+function ReportRootEntityReflection() {
+	const unEntityIndex = 2;
+	const EntityValue = Entity(unEntityIndex);
+	if (EntityValue === null) {
+		throw new Error(`Expected entity ${unEntityIndex} to exist.`);
+	}
+
+	const EntityDynamicAttributes = GetEntityDynamicAttributes(EntityValue);
+
+	LogInfo("ReportRootEntityReflection Result=%j", {
+		InputNames: GetEntityInputs(EntityValue).map(GetMetadataName),
+		KeyValueNames: GetEntityKeyValues(EntityValue).map(GetMetadataName),
+		OutputNames: GetEntityOutputs(EntityValue).map(GetMetadataName),
+		PropertyNames: GetEntityProperties(EntityValue).map(GetMetadataName),
+		ServerClassNames: GetEntityServerClasses(EntityValue).map(GetMetadataName),
+		Networked: IsEntityNetworked(EntityValue),
+		DynamicCounts: {
+			InputCount: EntityDynamicAttributes.Inputs.length,
+			KeyValueCount: EntityDynamicAttributes.KeyValues.length,
+			OutputCount: EntityDynamicAttributes.Outputs.length,
+			PropertyCount: EntityDynamicAttributes.Properties.length,
+			ServerClassCount: EntityDynamicAttributes.ServerClasses.length,
+		},
+	});
+}
+
+ReportRootEntityReflection();
 ```
 
-Metadata names and available fields differ by SDK branch and entity class. Discover them at runtime instead of copying names from another game.
+Discover metadata names and fields at runtime for the active SDK and entity
+class.
 
 ## Inputs and outputs
 
-`GetEntityInput()` resolves a native datamap input-function descriptor with `Address`, `Entity`, and `Description` fields. Its `Address` identifies the native `typedescription_t` record, not directly callable machine code; `Entity` is the borrowed native entity address, and `Description` is field metadata. `GetEntityOutput()` returns the matching output field metadata. Both return `null` when the named field exists but has the wrong role, or when it is absent. Invoke ordinary named inputs through `CallEntityInputFunction()`; use `entities/datamaps.CallEntityInputFunction()` with the resolved descriptor when needed. Do not call its metadata address as machine code.
+`GetEntityInput()` resolves a datamap input descriptor. Its `Address`
+identifies the native `typedescription_t` record, `Entity` is the borrowed
+entity address, and `Description` is the field metadata. `GetEntityOutput()`
+returns the matching output field metadata. Both return `null` for an absent
+field or a field with a different role. Invoke a named input through the root
+`CallEntityInputFunction()`, or pass the resolved descriptor to the datamap
+module's `CallEntityInputFunction()`. [`entities/datamaps`](entities-datamaps.md)
+
+Run the example on a test map with a disposable `prop_dynamic` as the first
+match. It changes that prop's animation and disables it.
 
 ```js
-const { CallEntityInputFunction, GetEntitiesByClassName, GetEntityInput, GetEntityOutput } = require("entities");
+const { GetEntitiesByClassName, GetEntityInput, GetEntityOutput, CallEntityInputFunction } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_strAnimationInputName = "SetAnimation";
-const [g_AnimatedProp] = GetEntitiesByClassName("prop_dynamic");
-if (g_AnimatedProp === undefined) {
-	throw new Error("The current map has no prop_dynamic entity.");
+function ReportRootEntityInputMetadata() {
+	const strAnimationInputName = "SetAnimation";
+	const [AnimatedProp] = GetEntitiesByClassName("prop_dynamic");
+	if (AnimatedProp === undefined) {
+		throw new Error("The current map has no prop_dynamic entity.");
+	}
+
+	const SetAnimationInput = GetEntityInput(AnimatedProp, strAnimationInputName);
+	const AnimationDoneOutput = GetEntityOutput(AnimatedProp, "OnAnimationDone");
+	if ((SetAnimationInput === null) || (AnimationDoneOutput === null)) {
+		throw new Error("The selected entity profile does not expose the expected input/output pair.");
+	}
+
+	if (typeof AnimatedProp.CallEntityInputFunction !== "function") {
+		throw new Error("The selected SDK does not expose CBaseEntity::AcceptInput().");
+	}
+
+	if (!CallEntityInputFunction(AnimatedProp, strAnimationInputName, "idle_open")) {
+		throw new Error("The prop rejected SetAnimation.");
+	}
+
+	if (!AnimatedProp.CallEntityInputFunction("Disable")) {
+		throw new Error("The prop rejected Disable.");
+	}
+
+	LogInfo("ReportRootEntityInputMetadata Result=%j", {
+		InputDescriptionAddress: `0x${SetAnimationInput.Address.toString(16).toUpperCase()}`,
+		OutputName: AnimationDoneOutput.Name,
+	});
 }
 
-const g_SetAnimationInput = GetEntityInput(g_AnimatedProp, g_strAnimationInputName);
-const g_AnimationDoneOutput = GetEntityOutput(g_AnimatedProp, "OnAnimationDone");
-if ((g_SetAnimationInput === null) || (g_AnimationDoneOutput === null)) {
-	throw new Error("The selected entity profile does not expose the expected input/output pair.");
-}
-
-if (typeof g_AnimatedProp.CallEntityInputFunction !== "function") {
-	throw new Error("The selected SDK does not expose CBaseEntity::AcceptInput().");
-}
-
-if (!CallEntityInputFunction(g_AnimatedProp, g_strAnimationInputName, "idle_open")) {
-	throw new Error("The prop rejected SetAnimation.");
-}
-
-if (!g_AnimatedProp.CallEntityInputFunction("Disable")) {
-	throw new Error("The prop rejected Disable.");
-}
-
-LogInfo("ReportRootEntityInputMetadata Result=%j", { InputDescriptionAddress: `0x${g_SetAnimationInput.Address.toString(16).toUpperCase()}`, OutputName: g_AnimationDoneOutput.Name });
+ReportRootEntityInputMetadata();
 ```
 
-This example changes the first matching prop's animation and disables it. Run it only against a disposable entity on a test map; input acceptance does not mean the entity preserves its previous state.
+The binding converts `InputValue` to the selected SDK's `variant_t`. Strings
+use the game's string pool. With engine globals available, SourceJS queues a
+positive `flInputDelay` and checks the packed entity handle again at dispatch.
+Queueing returns `false` for an invalid handle, an unrepresentable game fire
+time, or an exhausted sequence counter. Nonpositive delays and calls without
+engine globals execute immediately.
 
-The `InputValue` argument is converted through the selected SDK's `variant_t`; strings use the game's string pool. With global variables available, a positive `flInputDelay` is queued by SourceJS with the entity's full native handle and checked at dispatch, not scheduled by the engine. Queueing rejects an invalid handle, non-finite/out-of-range fire time, or exhausted internal sequence counter. Without global variables, even a positive delay falls back to an immediate call; do not rely on that path for deferred execution. Pending inputs are discarded at level shutdown and SourceJS unload; `CancelEntityTimers()` does not own this queue. Each pump considers only entries queued before it began. Inputs queued by a handler wait for a later pump, even when a positive delay rounds to the current 32-bit game time. Clearing the queue cancels its old pending entries; newly queued entries still wait for a later pump. Nonpositive delays and the missing-global-variables fallback remain immediate.
+Each pump considers inputs queued before it began. A handler can enqueue work
+for a later pump even when the new fire time rounds to the current game time.
+Clearing the queue discards its pending entries. Level shutdown and SourceJS
+unload clear this queue. `CancelEntityTimers()` acts on plugin timers.
 
 ## Timers
 
-Entity timers wrap `listeners/tick.TickDelay` and `listeners/tick.RepeatingTickTask` and are owned by the plugin runtime. Callback `this` is the original `EntityReference` passed to the helper, not a serial-pinned identity. The registry is keyed by entity index; it does not automatically detect removal or index reuse. Before a delayed callback accesses native state, verify a saved handle and network serial against a still-valid entity, as in the examples below. Skip stale callbacks and cancel tracked tasks before the entity lifetime or plugin context ends. These finite-generation checks do not pin lifetime.
+Entity timers wrap plugin-owned `Delay` and `Repeat` tasks. The helper
+passes the original `EntityReference` as the callback receiver and tracks
+tasks by entity index. Before accessing native state in a callback, verify
+the saved handle and network serial against a live entity. Cancel tracked
+tasks before the entity lifetime or plugin context ends. [`listeners/tick`](listeners-tick.md)
 
-`Callback` must be a function; invalid callbacks throw synchronously before a timer is created. Stopping a repeat releases its entity tracking, and starting or restarting it restores tracking before any immediate callback. Direct tick-task start/stop methods and the entity aliases share this lifecycle. Natural completion and `CancelOnLevelEnd` cancellation release tracking; failed starts release it when the task remains stopped. A callback exception does not detach a task that is still running.
+`Callback` must be a function. Invalid callbacks throw synchronously before
+task creation. Stopping a repeat removes tracking, and starting it restores
+tracking before any immediate callback. The tick-task methods and entity
+aliases share that lifecycle. Natural completion and `CancelOnLevelEnd`
+cancellation release tracking. After a start or callback throws, the helper
+removes tracking if the repeat is stopped.
 
 ### Delay
+
+Run the example with a test entity at index `2` that supports `Enable`. It
+reports the scheduled delay, invokes the callback immediately, and cancels
+any pending timer before returning.
 
 ```js
 const { DelayEntityCallback, Entity } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_unEntityIndex = 2;
-const g_flDelaySeconds = 0.25;
-const g_EntityValue = Entity(g_unEntityIndex);
-if (g_EntityValue === null) {
-	throw new Error(`Expected entity ${g_unEntityIndex} to exist.`);
-}
+function ReportRootEntityDelay() {
+	const unEntityIndex = 2;
+	const flDelaySeconds = 0.25;
 
-if (typeof g_EntityValue.CallEntityInputFunction !== "function") {
-	throw new Error("The selected SDK does not expose CBaseEntity::AcceptInput().");
-}
-
-const g_nEntityHandleValue = g_EntityValue.HandleValue;
-const g_nEntityNetworkSerialNumber = g_EntityValue.NetworkSerialNumber;
-
-const g_EnableEntity = function EnableEntity(strInputName) {
-	if (!this.Valid || (this.HandleValue !== g_nEntityHandleValue) || (this.NetworkSerialNumber !== g_nEntityNetworkSerialNumber)) {
-		return;
+	const EntityValue = Entity(unEntityIndex);
+	if (EntityValue === null) {
+		throw new Error(`Expected entity ${unEntityIndex} to exist.`);
 	}
 
-	if (!this.CallEntityInputFunction(strInputName)) {
-		throw new Error(`Entity ${this.Index} rejected ${strInputName}.`);
+	if (typeof EntityValue.CallEntityInputFunction !== "function") {
+		throw new Error("The selected SDK does not expose CBaseEntity::AcceptInput().");
 	}
-};
 
-const g_Delay = DelayEntityCallback(g_EntityValue, g_flDelaySeconds, g_EnableEntity, ["Enable"], { CancelOnLevelEnd: true });
+	const nEntityHandleValue = EntityValue.HandleValue;
+	const nEntityNetworkSerialNumber = EntityValue.NetworkSerialNumber;
 
-try {
-	LogInfo("ReportRootEntityDelay Result=%j", { Running: g_Delay.Running, TimeRemainingSeconds: g_Delay.TimeRemainingSeconds });
-	g_Delay.CallDelay();
-} finally {
-	if (g_Delay.Running && !g_Delay.Cancel()) {
-		throw new Error("Unable to cancel the entity delay.");
+	function EnableEntity(strInputName) {
+		if (!this.Valid ||
+			(this.HandleValue !== nEntityHandleValue) ||
+			(this.NetworkSerialNumber !== nEntityNetworkSerialNumber)) {
+			return;
+		}
+
+		if (!this.CallEntityInputFunction(strInputName)) {
+			throw new Error(`Entity ${this.Index} rejected ${strInputName}.`);
+		}
+	}
+
+	const Delay = DelayEntityCallback(EntityValue, flDelaySeconds, EnableEntity, ["Enable"], { CancelOnLevelEnd: true });
+
+	try {
+		LogInfo("ReportRootEntityDelay Result=%j", { Running: Delay.Running, TimeRemainingSeconds: Delay.TimeRemainingSeconds });
+		Delay.CallDelay();
+	} finally {
+		if (Delay.Running && !Delay.Cancel()) {
+			throw new Error("Unable to cancel the entity delay.");
+		}
 	}
 }
+
+ReportRootEntityDelay();
 ```
 
 ### Repeat and cancellation
 
-`RepeatEntityCallback()` creates a stopped `RepeatingTickTask`. The entity wrapper exposes `StartRepeat(flIntervalSeconds, unLoopCountLimit = Infinity, bExecuteCallbackOnStart = false)` as a bound alias for `StartRepeatingTickTask()`.
+`RepeatEntityCallback()` creates a stopped `Repeat`. Call
+`Repeat.StartRepeat(flIntervalSeconds, unLoopCountLimit = Infinity, bExecuteCallbackOnStart = false)`
+on the returned timer. The helper also supplies a bound `Stop()` alias.
+Run the example with a test entity at index `2` that supports `Toggle`.
 
 ```js
-const { CancelEntityTimers, Entity, RepeatEntityCallback } = require("entities");
+const { Entity, RepeatEntityCallback, CancelEntityTimers } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_unEntityIndex = 2;
-const g_flRepeatIntervalSeconds = 1;
-const g_unRepeatLoopCountLimit = 3;
-const g_bExecuteCallbackOnStart = true;
-const g_EntityValue = Entity(g_unEntityIndex);
-if (g_EntityValue === null) {
-	throw new Error(`Expected entity ${g_unEntityIndex} to exist.`);
+function ReportRootEntityRepeat() {
+	const unEntityIndex = 2;
+	const flRepeatIntervalSeconds = 1;
+	const unRepeatLoopCountLimit = 3;
+	const bExecuteCallbackOnStart = true;
+
+	const EntityValue = Entity(unEntityIndex);
+	if (EntityValue === null) {
+		throw new Error(`Expected entity ${unEntityIndex} to exist.`);
+	}
+
+	if (typeof EntityValue.CallEntityInputFunction !== "function") {
+		throw new Error("The selected SDK does not expose CBaseEntity::AcceptInput().");
+	}
+
+	const nEntityHandleValue = EntityValue.HandleValue;
+	const nEntityNetworkSerialNumber = EntityValue.NetworkSerialNumber;
+
+	function ToggleEntity(strInputName) {
+		if (!this.Valid ||
+			(this.HandleValue !== nEntityHandleValue) ||
+			(this.NetworkSerialNumber !== nEntityNetworkSerialNumber)) {
+			return;
+		}
+
+		if (!this.CallEntityInputFunction(strInputName)) {
+			throw new Error(`Entity ${this.Index} rejected ${strInputName}.`);
+		}
+	}
+
+	const Repeat = RepeatEntityCallback(EntityValue, ToggleEntity, ["Toggle"], { CancelOnLevelEnd: true });
+
+	try {
+		if (!Repeat.StartRepeat(flRepeatIntervalSeconds, unRepeatLoopCountLimit, bExecuteCallbackOnStart)) {
+			throw new Error("Unable to start the entity repeat.");
+		}
+	} finally {
+		if (!CancelEntityTimers(EntityValue)) {
+			throw new Error("Unable to cancel the entity timers.");
+		}
+	}
+
+	LogInfo("ReportRootEntityRepeat Result=%j", { Running: Repeat.Running, Status: Repeat.Status });
 }
 
-if (typeof g_EntityValue.CallEntityInputFunction !== "function") {
-	throw new Error("The selected SDK does not expose CBaseEntity::AcceptInput().");
-}
-
-const g_nEntityHandleValue = g_EntityValue.HandleValue;
-const g_nEntityNetworkSerialNumber = g_EntityValue.NetworkSerialNumber;
-
-const g_ToggleEntity = function ToggleEntity(strInputName) {
-	if (!this.Valid || (this.HandleValue !== g_nEntityHandleValue) || (this.NetworkSerialNumber !== g_nEntityNetworkSerialNumber)) {
-		return;
-	}
-
-	if (!this.CallEntityInputFunction(strInputName)) {
-		throw new Error(`Entity ${this.Index} rejected ${strInputName}.`);
-	}
-};
-
-const g_Repeat = RepeatEntityCallback(g_EntityValue, g_ToggleEntity, ["Toggle"], { CancelOnLevelEnd: true });
-
-try {
-	if (!g_Repeat.StartRepeat(g_flRepeatIntervalSeconds, g_unRepeatLoopCountLimit, g_bExecuteCallbackOnStart)) {
-		throw new Error("Unable to start the entity repeat.");
-	}
-} finally {
-	if (!CancelEntityTimers(g_EntityValue)) {
-		throw new Error("Unable to cancel the entity timers.");
-	}
-}
-
-LogInfo("ReportRootEntityRepeat Result=%j", { Running: g_Repeat.Running, Status: g_Repeat.Status });
+ReportRootEntityRepeat();
 ```
 
-The decorated methods use the same ownership registry:
+The decorated methods use the same per-index timer registry.
 
 ```js
 const { Entity } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_unEntityIndex = 2;
-const g_flDelaySeconds = 5;
-const g_flRepeatIntervalSeconds = 2;
-const g_EntityValue = Entity(g_unEntityIndex);
-if (g_EntityValue === null) {
-	throw new Error(`Expected entity ${g_unEntityIndex} to exist.`);
-}
+function ReportDecoratedRootEntityTimers() {
+	const unEntityIndex = 2;
+	const flDelaySeconds = 5;
+	const flRepeatIntervalSeconds = 2;
 
-if (typeof g_EntityValue.CallEntityInputFunction !== "function") {
-	throw new Error("The selected SDK does not expose CBaseEntity::AcceptInput().");
-}
-
-const g_nEntityHandleValue = g_EntityValue.HandleValue;
-const g_nEntityNetworkSerialNumber = g_EntityValue.NetworkSerialNumber;
-
-const g_Delay = g_EntityValue.DelayEntityCallback(g_flDelaySeconds, function DisableLater() {
-	if (!this.Valid || (this.HandleValue !== g_nEntityHandleValue) || (this.NetworkSerialNumber !== g_nEntityNetworkSerialNumber)) {
-		return;
+	const EntityValue = Entity(unEntityIndex);
+	if (EntityValue === null) {
+		throw new Error(`Expected entity ${unEntityIndex} to exist.`);
 	}
 
-	if (!this.CallEntityInputFunction("Disable")) {
-		throw new Error(`Entity ${this.Index} rejected Disable.`);
+	if (typeof EntityValue.CallEntityInputFunction !== "function") {
+		throw new Error("The selected SDK does not expose CBaseEntity::AcceptInput().");
 	}
-});
 
-let g_Repeat = null;
+	const nEntityHandleValue = EntityValue.HandleValue;
+	const nEntityNetworkSerialNumber = EntityValue.NetworkSerialNumber;
 
-try {
-	g_Repeat = g_EntityValue.RepeatEntityCallback(function Pulse() {
-		if (!this.Valid || (this.HandleValue !== g_nEntityHandleValue) || (this.NetworkSerialNumber !== g_nEntityNetworkSerialNumber)) {
+	function DisableLater() {
+		if (!this.Valid ||
+			(this.HandleValue !== nEntityHandleValue) ||
+			(this.NetworkSerialNumber !== nEntityNetworkSerialNumber)) {
+			return;
+		}
+
+		if (!this.CallEntityInputFunction("Disable")) {
+			throw new Error(`Entity ${this.Index} rejected Disable.`);
+		}
+	}
+
+	function Pulse() {
+		if (!this.Valid ||
+			(this.HandleValue !== nEntityHandleValue) ||
+			(this.NetworkSerialNumber !== nEntityNetworkSerialNumber)) {
 			return;
 		}
 
 		if (!this.CallEntityInputFunction("Enable")) {
 			throw new Error(`Entity ${this.Index} rejected Enable.`);
 		}
-	});
-	if (!g_Repeat.StartRepeat(g_flRepeatIntervalSeconds)) {
-		throw new Error("Unable to start the decorated entity repeat.");
 	}
 
-} finally {
-	if (!g_EntityValue.CancelEntityTimers()) {
-		throw new Error("Unable to cancel the decorated entity timers.");
+	const Delay = EntityValue.DelayEntityCallback(flDelaySeconds, DisableLater);
+	let Repeat = null;
+
+	try {
+		Repeat = EntityValue.RepeatEntityCallback(Pulse);
+		if (!Repeat.StartRepeat(flRepeatIntervalSeconds)) {
+			throw new Error("Unable to start the decorated entity repeat.");
+		}
+	} finally {
+		if (!EntityValue.CancelEntityTimers()) {
+			throw new Error("Unable to cancel the decorated entity timers.");
+		}
 	}
+
+	LogInfo("ReportDecoratedRootEntityTimers Result=%j", { DelayRunning: Delay.Running, RepeatRunning: Repeat.Running });
 }
 
-LogInfo("ReportDecoratedRootEntityTimers Result=%j", { DelayRunning: g_Delay.Running, RepeatRunning: g_Repeat.Running });
+ReportDecoratedRootEntityTimers();
 ```
 
-`CancelEntityTimers()` does not cancel delayed engine inputs created through `CallEntityInputFunction(..., flInputDelay)`.
+`CancelEntityTimers()` stops tasks tracked for the entire entity index.
+Delayed inputs from `CallEntityInputFunction()` use their own queue.
 
-These demonstrations cancel their tracked tasks in `finally`, including a delay created before repeat creation or immediate callback failure. Cleanup failures take precedence over the original failure; cancellation does not roll back callback side effects. The registry is index-based, so entity-wide cancellation affects all timers tracked for that index.
+These demonstrations cancel tracked tasks in `finally`, including a delay
+created before repeat creation or a start-time callback fails. If cleanup
+also throws, that error takes precedence. Effects of callbacks that already
+ran persist.
 
 ## Sound
 
-`EmitEntitySound()` selects `Sound` by default and `StreamSound` when `SoundOptions.Stream === true`. It shallow-copies the options and defaults `Entity` to the supplied entity's index only when `SoundOptions.Entity` is missing or `undefined`. An explicit `Entity` follows the `Sound` constructor's signed-index and nullish-default rules; `EntityIndex` is not a source-entity option. It then calls `PlaySound()` with the copied `Recipients` (or `null` when absent/`undefined`) and returns the sound object so the caller retains lifecycle control. The caller's options are not modified; native dispatch does not prove client playback.
+`EmitEntitySound()` shallow-copies the options. `Stream: true` selects
+`StreamSound`, and `false` or omission selects `Sound`. A supplied stream
+flag must be a boolean. Set the source with `SoundOptions.Entity`, a signed
+32-bit index. Omitted or `undefined` `Entity` uses the supplied entity's
+index, and `Entity: null` selects the constructor's `SOUND_FROM_WORLD` default.
+
+The helper calls `PlaySound()` with the copied `Recipients` value, or
+`null` for omission or `undefined`. It throws if playback dispatch fails
+and returns the sound object when dispatch succeeds. Use that object to
+manage the sound's lifecycle.
 
 ```js
 const { EmitEntitySound, Entity } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_unEntityIndex = 2;
-const g_unRecipientPlayerIndex = 1;
-const g_vecRecipients = [g_unRecipientPlayerIndex];
-const g_EntityValue = Entity(g_unEntityIndex);
-if (g_EntityValue === null) {
-	throw new Error(`Expected entity ${g_unEntityIndex} to exist.`);
-}
+function ReportRootEntitySounds() {
+	const unEntityIndex = 2;
+	const unRecipientPlayerIndex = 1;
+	const vecRecipients = [unRecipientPlayerIndex];
 
-const g_vecActiveSounds = [];
+	const EntityValue = Entity(unEntityIndex);
+	if (EntityValue === null) {
+		throw new Error(`Expected entity ${unEntityIndex} to exist.`);
+	}
 
-try {
-	const MechanicalSound = EmitEntitySound(g_EntityValue, "doors/door_metal_medium_open1.wav", { Recipients: g_vecRecipients, Volume: 0.8 });
-	g_vecActiveSounds.push(MechanicalSound);
+	const vecActiveSounds = [];
 
-	const StreamedVoice = g_EntityValue.EmitEntitySound("sourcejs/tutorial/line01.wav", { Recipients: g_vecRecipients, Stream: true });
-	g_vecActiveSounds.push(StreamedVoice);
+	try {
+		const MechanicalSound = EmitEntitySound(EntityValue, "doors/door_metal_medium_open1.wav", { Recipients: vecRecipients, Volume: 0.8 });
+		vecActiveSounds.push(MechanicalSound);
 
-	LogInfo("ReportRootEntitySounds Result=%j", { StreamSample: StreamedVoice.EngineSample, MechanicalEntityIndex: MechanicalSound.Entity });
-} finally {
-	const vecStopFailures = [];
-	for (const ActiveSound of g_vecActiveSounds) {
-		try {
-			if (!ActiveSound.StopSound()) {
-				vecStopFailures.push(new Error("Unable to stop one or more entity sounds."));
+		const StreamedVoice = EntityValue.EmitEntitySound("sourcejs/tutorial/line01.wav", { Recipients: vecRecipients, Stream: true });
+		vecActiveSounds.push(StreamedVoice);
+
+		LogInfo("ReportRootEntitySounds Result=%j", { StreamSample: StreamedVoice.EngineSample, MechanicalEntityIndex: MechanicalSound.Entity });
+	} finally {
+		const vecStopFailures = [];
+		for (const ActiveSound of vecActiveSounds) {
+			try {
+				if (!ActiveSound.StopSound()) {
+					vecStopFailures.push(new Error("Unable to stop one or more entity sounds."));
+				}
+			} catch (StopFailure) {
+				vecStopFailures.push(StopFailure);
 			}
-		} catch (ErrorValue) {
-			vecStopFailures.push(ErrorValue);
+		}
+
+		if (vecStopFailures.length !== 0) {
+			throw vecStopFailures[0];
 		}
 	}
-
-	if (vecStopFailures.length !== 0) {
-		throw vecStopFailures[0];
-	}
 }
+
+ReportRootEntitySounds();
 ```
 
-Resource precaching and download ownership remain the caller's responsibility; see [`engines/sound`](engines-sound.md).
+The caller owns resource precaching and downloads. [`engines/sound`](engines-sound.md)
 
-Cleanup attempts to stop every successfully returned sound even when an earlier stop throws or returns `false`. The first cleanup failure takes precedence over an emission or logging failure; this is best-effort cleanup, not rollback of native effects.
+Cleanup tries to stop every returned sound, including after a prior stop
+throws or returns `false`. The first cleanup failure takes precedence over
+an emission or logging failure.
 
 ## Models and hitboxes
 
-`GetEntityModelHeader()` resolves `GetEntityModelName(EntityReference) -> studio/cache.FindModelHandle(strModelPath) -> studio/cache.RequireModelHeader(hModelHandle)` and balances the temporary valid handle reference with `studio/cache.Release()` on success or failure. A single lookup or release failure propagates unchanged; if both fail, `AggregateError([HeaderError, ReleaseError], ...)` preserves both thrown values in order, including falsy values. Invalid handles are never released. It throws if releasing that reference leaves no owner; it never returns an unretained header. The returned header and `GetEntityHitbox()` result are borrowed live model-memory views, not owning cache references. The engine or another cache owner must keep the model retained; do not keep views across model unload or cache flush. For a longer lifetime, acquire and explicitly release an owning reference through [`studio/cache`](studio-cache.md#model-headers). A header and its hitboxes can be shared by many entities.
+`GetEntityModelHeader()` gets the entity's model path, finds the cache
+handle, and requires its header. It releases a valid temporary cache
+reference even when header lookup throws. A single failure propagates its
+original thrown value. If lookup and release both throw, `AggregateError`
+stores both values in that order, including falsy values. The function
+throws if release leaves no owner.
+
+The header and hitbox are borrowed views of shared model memory. Use them
+while the engine or another caller owns a valid cache reference. For a
+longer lifetime, acquire and explicitly release your own reference.
+[`studio/cache`](studio-cache.md#model-headers)
 
 ```js
-const { Entity, GetEntityHitbox, GetEntityModelHeader, GetEntityModelName } = require("entities");
+const { Entity, GetEntityModelName, GetEntityModelHeader, GetEntityHitbox } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_unEntityIndex = 2;
-const g_unHitboxIndex = 0;
-const g_flMinimumXAdjustment = 1;
-const g_EntityValue = Entity(g_unEntityIndex);
-if (g_EntityValue === null) {
-	throw new Error(`Expected entity ${g_unEntityIndex} to exist.`);
+function ReportRootEntityHitbox() {
+	const unEntityIndex = 2;
+	const unHitboxIndex = 0;
+	const flMinimumXAdjustment = 1;
+
+	const EntityValue = Entity(unEntityIndex);
+	if (EntityValue === null) {
+		throw new Error(`Expected entity ${unEntityIndex} to exist.`);
+	}
+
+	if (typeof EntityValue.GetEntityModelHeader !== "function") {
+		throw new Error("The selected SDK does not expose entity model methods.");
+	}
+
+	const strModelPath = GetEntityModelName(EntityValue);
+	const ModelHeader = GetEntityModelHeader(EntityValue);
+	const Hitbox = GetEntityHitbox(EntityValue, unHitboxIndex);
+	if (Hitbox === null) {
+		throw new Error(`Expected hitbox ${unHitboxIndex} to exist.`);
+	}
+
+	const flPreviousMinimumX = Hitbox.Mins.X;
+	if (!Number.isFinite(flPreviousMinimumX)) {
+		throw new RangeError("Temporary hitbox access requires a finite original minimum X component.");
+	}
+
+	try {
+		Hitbox.Mins.X = flPreviousMinimumX - flMinimumXAdjustment;
+
+		LogInfo("ReportRootEntityHitbox Result=%j", {
+			HitboxAddress: `0x${Hitbox.Address.toString(16).toUpperCase()}`,
+			ModelHeaderAddress: `0x${ModelHeader.Address.toString(16).toUpperCase()}`,
+			ModelPath: strModelPath,
+		});
+	} finally {
+		Hitbox.Mins.X = flPreviousMinimumX;
+	}
 }
 
-if (typeof g_EntityValue.GetEntityModelHeader !== "function") {
-	throw new Error("The selected SDK does not expose entity model methods.");
-}
-
-const g_strModelPath = GetEntityModelName(g_EntityValue);
-const g_ModelHeader = GetEntityModelHeader(g_EntityValue);
-const g_Hitbox = GetEntityHitbox(g_EntityValue, g_unHitboxIndex);
-if (g_Hitbox === null) {
-	throw new Error(`Expected hitbox ${g_unHitboxIndex} to exist.`);
-}
-
-const g_flPreviousMinimumX = g_Hitbox.Mins.X;
-if (!Number.isFinite(g_flPreviousMinimumX)) {
-	throw new RangeError("Temporary hitbox access requires a finite original minimum X component.");
-}
-
-try {
-	g_Hitbox.Mins.X = g_flPreviousMinimumX - g_flMinimumXAdjustment;
-
-	LogInfo("ReportRootEntityHitbox Result=%j", { HitboxAddress: `0x${g_Hitbox.Address.toString(16).toUpperCase()}`, ModelHeaderAddress: `0x${g_ModelHeader.Address.toString(16).toUpperCase()}`, ModelPath: g_strModelPath });
-} finally {
-	g_Hitbox.Mins.X = g_flPreviousMinimumX;
-}
+ReportRootEntityHitbox();
 ```
 
-Changing `Mins`, `Maxs`, bones, or other studio structures writes directly into shared model memory. The example rejects a non-finite original component before writing, because the public setter cannot restore it. Restore temporary changes and coordinate them across plugins. See [`studio`](studio.md) and [`studio/cache`](studio-cache.md).
+Writes to `Mins`, `Maxs`, bones, and other studio fields affect the model
+shared by all users of the cached data. The example requires a finite
+original value so the public setter can restore it. Coordinate temporary
+changes across plugins and restore them while the model is live. [`studio`](studio.md)
 
 ## Send properties and datamaps
 
 ### Entity send-property methods
 
-When send properties are supported, native Entity objects also expose:
+On SDKs with send-property support, the native Entity wrapper exposes these
+methods.
 
-- `GetEntityProperty(PropertyReference, strPropertyType?)` and `SetEntityProperty(PropertyReference, PropertyValue, strPropertyType?)`;
-- `GetEntityPropertyInteger` / `SetEntityPropertyInteger`;
-- `GetEntityPropertyFloat` / `SetEntityPropertyFloat`;
-- `GetEntityPropertyString` / `SetEntityPropertyString`;
-- `GetEntityPropertyVector` / `SetEntityPropertyVector`;
-- `GetEntityPropertyEntity` / `SetEntityPropertyEntity`.
+| Read | Write |
+| --- | --- |
+| `GetEntityProperty(PropertyReference, strPropertyType?)` | `SetEntityProperty(PropertyReference, PropertyValue, strPropertyType?)` |
+| `GetEntityPropertyInteger(PropertyReference)` | `SetEntityPropertyInteger(PropertyReference, nPropertyValue)` |
+| `GetEntityPropertyFloat(PropertyReference)` | `SetEntityPropertyFloat(PropertyReference, flPropertyValue)` |
+| `GetEntityPropertyString(PropertyReference)` | `SetEntityPropertyString(PropertyReference, strPropertyValue)` |
+| `GetEntityPropertyVector(PropertyReference)` | `SetEntityPropertyVector(PropertyReference, VectorValue)` |
+| `GetEntityPropertyEntity(PropertyReference)` | `SetEntityPropertyEntity(PropertyReference, EntityReference)` |
 
-These are direct methods on the native object, not convenience methods installed by `DecorateEntity()`:
+Run the example with a test player at index `1` and verified native storage
+for `m_iHealth` and `m_vecOrigin`.
 
 ```js
 const { Entity } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_strHealthPropertyName = "m_iHealth";
-const g_strOriginPropertyName = "m_vecOrigin";
-const g_unPlayerEntityIndex = 1;
-const g_nMinimumHealth = 1;
-const g_nHealthAdjustment = 1;
-const g_flOriginXAdjustment = 8;
-const g_PlayerEntity = Entity(g_unPlayerEntityIndex);
-if ((g_PlayerEntity === null) || (typeof g_PlayerEntity.GetEntityPropertyInteger !== "function")) {
-	throw new Error("The selected SDK does not expose Entity send-property methods.");
-}
+function ReportRootEntityProperties() {
+	const strHealthPropertyName = "m_iHealth";
+	const strOriginPropertyName = "m_vecOrigin";
+	const unPlayerEntityIndex = 1;
+	const nMinimumHealth = 1;
+	const nHealthAdjustment = 1;
+	const flOriginXAdjustment = 8;
 
-const g_nPlayerEntityHandleValue = g_PlayerEntity.HandleValue;
-const g_nPlayerEntityNetworkSerialNumber = g_PlayerEntity.NetworkSerialNumber;
-const g_nPreviousHealth = g_PlayerEntity.GetEntityPropertyInteger(g_strHealthPropertyName);
-const g_Origin = g_PlayerEntity.GetEntityPropertyVector(g_strOriginPropertyName);
-if (!Number.isInteger(g_nPreviousHealth) || (g_Origin === null) || (g_Origin === undefined)) {
-	throw new Error("Unable to read the player's health or origin.");
-}
-
-const g_flPreviousOriginX = g_Origin.X;
-if (!Number.isFinite(g_flPreviousOriginX)) {
-	throw new RangeError("Temporary entity property access requires a finite original origin X component.");
-}
-
-const g_nTemporaryHealth = Math.max(g_nMinimumHealth, g_nPreviousHealth - g_nHealthAdjustment);
-
-try {
-	if (!g_PlayerEntity.SetEntityPropertyInteger(g_strHealthPropertyName, g_nTemporaryHealth)) {
-		throw new Error("Unable to write m_iHealth.");
+	const PlayerEntity = Entity(unPlayerEntityIndex);
+	if ((PlayerEntity === null) || (typeof PlayerEntity.GetEntityPropertyInteger !== "function")) {
+		throw new Error("The selected SDK does not expose Entity send-property methods.");
 	}
 
-	g_Origin.X = g_flPreviousOriginX + g_flOriginXAdjustment;
-
-	if (g_PlayerEntity.GetEntityPropertyInteger(g_strHealthPropertyName) !== g_nTemporaryHealth) {
-		throw new Error("m_iHealth did not expose the native write.");
+	const nPlayerEntityHandleValue = PlayerEntity.HandleValue;
+	const nPlayerEntityNetworkSerialNumber = PlayerEntity.NetworkSerialNumber;
+	const nPreviousHealth = PlayerEntity.GetEntityPropertyInteger(strHealthPropertyName);
+	const Origin = PlayerEntity.GetEntityPropertyVector(strOriginPropertyName);
+	if (!Number.isInteger(nPreviousHealth) || (Origin === null) || (Origin === undefined)) {
+		throw new Error("Unable to read the player's health or origin.");
 	}
 
-	const nReportedHealth = g_PlayerEntity.GetEntityProperty(g_strHealthPropertyName, "int");
-	const CurrentOrigin = g_PlayerEntity.GetEntityPropertyVector(g_strOriginPropertyName);
-	const OriginSnapshot = ("Z" in CurrentOrigin) ? { X: CurrentOrigin.X, Y: CurrentOrigin.Y, Z: CurrentOrigin.Z } : { X: CurrentOrigin.X, Y: CurrentOrigin.Y };
-	LogInfo("ReportRootEntityProperties Result=%j", { Health: nReportedHealth, Origin: OriginSnapshot });
-} finally {
-	if (g_PlayerEntity.Valid && (g_PlayerEntity.HandleValue === g_nPlayerEntityHandleValue) && (g_PlayerEntity.NetworkSerialNumber === g_nPlayerEntityNetworkSerialNumber)) {
-		g_Origin.X = g_flPreviousOriginX;
+	const flPreviousOriginX = Origin.X;
+	if (!Number.isFinite(flPreviousOriginX)) {
+		throw new RangeError("Temporary entity property access requires a finite original origin X component.");
+	}
 
-		if (!g_PlayerEntity.SetEntityProperty(g_strHealthPropertyName, g_nPreviousHealth, "int")) {
-			throw new Error("Unable to restore m_iHealth.");
+	const nTemporaryHealth = Math.max(nMinimumHealth, nPreviousHealth - nHealthAdjustment);
+
+	try {
+		if (!PlayerEntity.SetEntityPropertyInteger(strHealthPropertyName, nTemporaryHealth)) {
+			throw new Error("Unable to write m_iHealth.");
+		}
+
+		Origin.X = flPreviousOriginX + flOriginXAdjustment;
+
+		if (PlayerEntity.GetEntityPropertyInteger(strHealthPropertyName) !== nTemporaryHealth) {
+			throw new Error("m_iHealth did not expose the native write.");
+		}
+
+		const nReportedHealth = PlayerEntity.GetEntityProperty(strHealthPropertyName, "int");
+		const CurrentOrigin = PlayerEntity.GetEntityPropertyVector(strOriginPropertyName);
+		const OriginSnapshot = ("Z" in CurrentOrigin)
+			? { X: CurrentOrigin.X, Y: CurrentOrigin.Y, Z: CurrentOrigin.Z }
+			: { X: CurrentOrigin.X, Y: CurrentOrigin.Y };
+		LogInfo("ReportRootEntityProperties Result=%j", { Health: nReportedHealth, Origin: OriginSnapshot });
+	} finally {
+		if (PlayerEntity.Valid &&
+			(PlayerEntity.HandleValue === nPlayerEntityHandleValue) &&
+			(PlayerEntity.NetworkSerialNumber === nPlayerEntityNetworkSerialNumber)) {
+			Origin.X = flPreviousOriginX;
+
+			if (!PlayerEntity.SetEntityProperty(strHealthPropertyName, nPreviousHealth, "int")) {
+				throw new Error("Unable to restore m_iHealth.");
+			}
 		}
 	}
 }
+
+ReportRootEntityProperties();
 ```
 
-Property paths such as `m_iHealth` and `m_vecOrigin` are exact external SDK names, not SourceJS public-field spellings. They are selected-SDK and class-specific. Discover them through `GetEntityProperties()` and use [`entities/props`](entities-props.md) for the complete typed API. The temporary examples restore state only while the saved handle and network serial still match a valid entity; cleanup skips a destroyed or replaced entity instead of touching its borrowed vector or another entity's properties. These are not atomic transactions: individual writes or cleanup can fail, and a cleanup failure is reported rather than proving complete restoration.
+Preserve the exact SDK names of paths such as `m_iHealth` and
+`m_vecOrigin`. Discover the selected class's properties through
+`GetEntityProperties()`. These examples restore saved values while the
+entity remains live and its handle and network serial still match. Each
+write takes effect separately and cleanup can fail. [`entities/props`](entities-props.md)
 
 ### Entity datamap methods
 
-When datamaps are supported, native Entity objects also expose:
+On SDKs with datamap support, `GetEntityDataMap()` returns the metadata
+record or `null` if a live entity has no datamap. The native wrapper also
+exposes these property methods.
 
-- `GetEntityDataMap()`;
-- `GetEntityDataMapProperty(Property, strType?)` and `SetEntityDataMapProperty(Property, Value, strType?)`;
-- `GetEntityDataMapPropertyInteger` / `SetEntityDataMapPropertyInteger`;
-- `GetEntityDataMapPropertyFloat` / `SetEntityDataMapPropertyFloat`;
-- `GetEntityDataMapPropertyString` / `SetEntityDataMapPropertyString`;
-- `GetEntityDataMapPropertyVector` / `SetEntityDataMapPropertyVector`;
-- `GetEntityDataMapPropertyEntity` / `SetEntityDataMapPropertyEntity`.
+| Read | Write |
+| --- | --- |
+| `GetEntityDataMapProperty(Property, strType?)` | `SetEntityDataMapProperty(Property, Value, strType?)` |
+| `GetEntityDataMapPropertyInteger(Property)` | `SetEntityDataMapPropertyInteger(Property, nValue)` |
+| `GetEntityDataMapPropertyFloat(Property)` | `SetEntityDataMapPropertyFloat(Property, flValue)` |
+| `GetEntityDataMapPropertyString(Property)` | `SetEntityDataMapPropertyString(Property, strValue)` |
+| `GetEntityDataMapPropertyVector(Property)` | `SetEntityDataMapPropertyVector(Property, Vector)` |
+| `GetEntityDataMapPropertyEntity(Property)` | `SetEntityDataMapPropertyEntity(Property, EntityValue)` |
 
-Use discovered fields and restore engine-owned state:
+Run the example with a test `logic_relay` whose active datamap contains a
+native `float` named `m_flDelay`. Keep it live through restoration.
 
 ```js
 const { GetEntitiesByClassName } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_strRelayEntityClassName = "logic_relay";
-const g_strDelayFieldName = "m_flDelay";
-const g_flDelayAdjustment = 0.25;
-const [g_RelayEntity] = GetEntitiesByClassName(g_strRelayEntityClassName);
-if ((g_RelayEntity === undefined) || (typeof g_RelayEntity.GetEntityDataMapPropertyFloat !== "function")) {
-	throw new Error("The selected SDK does not expose Entity datamap methods.");
-}
-
-const g_EntityDataMap = g_RelayEntity.GetEntityDataMap();
-if (g_EntityDataMap === null) {
-	throw new Error("The logic_relay has no datamap.");
-}
-
-const g_nRelayEntityHandleValue = g_RelayEntity.HandleValue;
-const g_nRelayEntityNetworkSerialNumber = g_RelayEntity.NetworkSerialNumber;
-const g_flPreviousDelay = g_RelayEntity.GetEntityDataMapPropertyFloat(g_strDelayFieldName);
-if (!Number.isFinite(g_flPreviousDelay)) {
-	throw new Error("Unable to read m_flDelay.");
-}
-
-const g_flTemporaryDelay = Math.fround(g_flPreviousDelay + g_flDelayAdjustment);
-
-try {
-	if (!g_RelayEntity.SetEntityDataMapPropertyFloat(g_strDelayFieldName, g_flTemporaryDelay)) {
-		throw new Error("Unable to write m_flDelay.");
+function ReportRootEntityDatamap() {
+	const strRelayEntityClassName = "logic_relay";
+	const strDelayFieldName = "m_flDelay";
+	const flDelayAdjustment = 0.25;
+	const [RelayEntity] = GetEntitiesByClassName(strRelayEntityClassName);
+	if ((RelayEntity === undefined) || (typeof RelayEntity.GetEntityDataMapPropertyFloat !== "function")) {
+		throw new Error("The selected SDK does not expose Entity datamap methods.");
 	}
 
-	if (g_RelayEntity.GetEntityDataMapPropertyFloat(g_strDelayFieldName) !== g_flTemporaryDelay) {
-		throw new Error("m_flDelay did not expose the native write.");
+	const EntityDataMap = RelayEntity.GetEntityDataMap();
+	if (EntityDataMap === null) {
+		throw new Error("The logic_relay has no datamap.");
 	}
 
-	LogInfo("ReportRootEntityDatamap Result=%j", { Delay: g_RelayEntity.GetEntityDataMapProperty(g_strDelayFieldName, "float"), ClassName: g_EntityDataMap.ClassName });
-} finally {
-	if (g_RelayEntity.Valid && (g_RelayEntity.HandleValue === g_nRelayEntityHandleValue) && (g_RelayEntity.NetworkSerialNumber === g_nRelayEntityNetworkSerialNumber)) {
-		if (!g_RelayEntity.SetEntityDataMapProperty(g_strDelayFieldName, g_flPreviousDelay, "float")) {
-			throw new Error("Unable to restore m_flDelay.");
+	const nRelayEntityHandleValue = RelayEntity.HandleValue;
+	const nRelayEntityNetworkSerialNumber = RelayEntity.NetworkSerialNumber;
+	const flPreviousDelay = RelayEntity.GetEntityDataMapPropertyFloat(strDelayFieldName);
+	if (!Number.isFinite(flPreviousDelay)) {
+		throw new Error("Unable to read m_flDelay.");
+	}
+
+	const flTemporaryDelay = Math.fround(flPreviousDelay + flDelayAdjustment);
+
+	try {
+		if (!RelayEntity.SetEntityDataMapPropertyFloat(strDelayFieldName, flTemporaryDelay)) {
+			throw new Error("Unable to write m_flDelay.");
+		}
+
+		if (RelayEntity.GetEntityDataMapPropertyFloat(strDelayFieldName) !== flTemporaryDelay) {
+			throw new Error("m_flDelay did not expose the native write.");
+		}
+
+		LogInfo("ReportRootEntityDatamap Result=%j", { Delay: RelayEntity.GetEntityDataMapProperty(strDelayFieldName, "float"), ClassName: EntityDataMap.ClassName });
+	} finally {
+		if (RelayEntity.Valid &&
+			(RelayEntity.HandleValue === nRelayEntityHandleValue) &&
+			(RelayEntity.NetworkSerialNumber === nRelayEntityNetworkSerialNumber)) {
+			if (!RelayEntity.SetEntityDataMapProperty(strDelayFieldName, flPreviousDelay, "float")) {
+				throw new Error("Unable to restore m_flDelay.");
+			}
 		}
 	}
 }
+
+ReportRootEntityDatamap();
 ```
 
-The datamap `float` field stores a native 32-bit value. Round the computed temporary value with `Math.fround()` before exact read-back comparison; a JavaScript `Number` can otherwise retain precision the native field cannot represent. `m_flDelay` is an exact selected-SDK field name. See [`entities/datamaps`](entities-datamaps.md) for every type, variant, interval, input-function, and metadata operation.
+The datamap `float` field stores a native 32-bit value. `Math.fround()`
+rounds the temporary value to that precision before exact read-back
+comparison. [`entities/datamaps`](entities-datamaps.md)
 
 ## Lifecycle and safety
 
-Entity indexes are reusable. Never retain an object indefinitely and assume its index still names the same engine object. Capture numeric `HandleValue` and `NetworkSerialNumber` snapshots before an operation that can remove or replace it; re-check both against a valid entity before a delayed mutation or cleanup. Comparing two live wrappers is not a snapshot: both can now resolve to the replacement. Saved generations are finite, not lifetime pins.
+Entity indexes are reusable. Save `HandleValue` and `NetworkSerialNumber`
+as numbers before an operation that can remove or replace the entity. Check
+both values against a live wrapper before delayed mutation or cleanup. Two
+live wrappers at the same index can resolve to its new occupant. Discard
+saved identities at the end of the engine lifetime.
 
-A practical cleanup pass should scan current membership, use an engine input when the class owns cleanup behavior, and tolerate objects disappearing between the scan and operation:
+This example sends `Kill` to the current `env_sprite` entities whose saved
+identity still matches. Run it on a test map where all matching sprites are
+intended for removal.
 
 ```js
 const { Entity, GetEntitiesByClassName } = require("entities");
 
-const g_strSpriteEntityClassName = "env_sprite";
-const g_strCleanupInputName = "Kill";
+function RemoveTestSprites() {
+	const strSpriteEntityClassName = "env_sprite";
+	const strCleanupInputName = "Kill";
 
-for (const Sprite of GetEntitiesByClassName(g_strSpriteEntityClassName)) {
-	const nSpriteHandleValue = Sprite.HandleValue;
-	const nSpriteNetworkSerialNumber = Sprite.NetworkSerialNumber;
-	const CurrentEntity = Entity(Sprite.Index);
-	if ((CurrentEntity === null) || !CurrentEntity.Valid || (CurrentEntity.HandleValue !== nSpriteHandleValue) || (CurrentEntity.NetworkSerialNumber !== nSpriteNetworkSerialNumber)) {
-		continue;
-	}
+	for (const Sprite of GetEntitiesByClassName(strSpriteEntityClassName)) {
+		const nSpriteHandleValue = Sprite.HandleValue;
+		const nSpriteNetworkSerialNumber = Sprite.NetworkSerialNumber;
+		const CurrentEntity = Entity(Sprite.Index);
+		if ((CurrentEntity === null) || !CurrentEntity.Valid ||
+			(CurrentEntity.HandleValue !== nSpriteHandleValue) ||
+			(CurrentEntity.NetworkSerialNumber !== nSpriteNetworkSerialNumber)) {
+			continue;
+		}
 
-	if (typeof CurrentEntity.CallEntityInputFunction !== "function") {
-		throw new Error("The selected SDK does not expose CBaseEntity::AcceptInput().");
-	}
+		if (typeof CurrentEntity.CallEntityInputFunction !== "function") {
+			throw new Error("The selected SDK does not expose CBaseEntity::AcceptInput().");
+		}
 
-	if (!CurrentEntity.CallEntityInputFunction(g_strCleanupInputName)) {
-		throw new Error(`Entity ${CurrentEntity.Index} rejected ${g_strCleanupInputName}.`);
+		if (!CurrentEntity.CallEntityInputFunction(strCleanupInputName)) {
+			throw new Error(`Entity ${CurrentEntity.Index} rejected ${strCleanupInputName}.`);
+		}
 	}
 }
+
+RemoveTestSprites();
 ```
 
-`Entity()` returning `null` is the normal missing/free result. The example checks an illustrative index; choose one known to be unoccupied on the selected server:
+`Entity()` returns `null` for a missing or free edict. To exercise that
+result, choose a signed 32-bit index known to be unoccupied.
 
 ```js
 const { Entity } = require("entities");
 const { LogInfo } = require("loggers");
 
-const g_unExampleEntityIndex = 9999;
-const g_MissingEntity = Entity(g_unExampleEntityIndex);
-LogInfo("ReportMissingRootEntity Result=%j", { EntityIndex: g_unExampleEntityIndex, Missing: g_MissingEntity === null });
+function ReportMissingRootEntity() {
+	const unExampleEntityIndex = 9999;
+	const EntityValue = Entity(unExampleEntityIndex);
+	LogInfo("ReportMissingRootEntity Result=%j", { EntityIndex: unExampleEntityIndex, Missing: EntityValue === null });
+}
+
+ReportMissingRootEntity();
 ```
 
 ## Common mistakes
 
-- Passing a player user ID or Steam account ID to `Entity(nEntityIndex)`. It accepts an edict index only.
-- Treating `GetAllEntities()` as a live collection. Its members are live, but the array membership is a point-in-time scan.
-- Calling `RepeatEntityCallback()` without `RepeatTask.StartRepeat(...)`.
-- Expecting `CancelEntityTimers()` to cancel delayed engine inputs.
-- Writing `EntityReference.Free`, `NetworkSerialNumber`, send properties, datamaps, or studio memory without restoring temporary state.
-- Keeping an Entity across map changes without re-resolving it.
-- Assuming a send-property/datamap path from one game exists in another SDK branch.
-- Passing native addresses back to APIs as a JavaScript `Number` or string. SourceJS address values are `bigint`; hexadecimal strings in these reports are display-only.
-- Using `DecorateEntity()` as validation. It only installs missing helper methods on the object supplied by the caller.
+- Pass an edict index to `Entity(nEntityIndex)`.
+- Refresh a `GetAllEntities()` result when current membership matters. The
+  wrappers read live fields from their indexed slots.
+- Call `StartRepeat()` on the task returned by `RepeatEntityCallback()`.
+- Use `CancelEntityTimers()` for tasks tracked by entity index. Delayed
+  engine inputs leave the input queue at dispatch or when the queue clears.
+- Restore temporary writes to engine-owned fields while the entity or model
+  is still live.
+- Resolve a fresh entity after a map change.
+- Discover send-property and datamap paths on the active SDK.
+- Pass native addresses to SourceJS as `bigint` values. Format hexadecimal
+  strings for display.
+- Validate the current entity before calling engine-backed methods added
+  by `DecorateEntity()`.

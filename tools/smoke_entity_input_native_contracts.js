@@ -39,9 +39,18 @@ function ExtractDefinition(strStart, unDeclarationIndent) {
 }
 
 const g_strDelayedRecord = Extract("\tstruct DelayedEntityInput {", "\n\tstruct EntityConstantGroupEntry {").replace(/^(?=.)/gm, "\t");
-const g_strQueueHelpers = g_strDelayedRecord + "\n\t// Empty fixture registry has no dependency on another global.\n\tstd::vector<DelayedEntityInput> g_vecDelayedEntityInputs {};\n\n" + ExtractDefinition("\t\tbool ScheduleEntityInput(", 2) + "\n\n" + ExtractDefinition("\tvoid ClearDelayedEntityInputs()", 1) + "\n\n" + ExtractDefinition("\tvoid ProcessDelayedEntityInputs()", 1);
+const g_strQueueState = Extract("\t\t// MSVC debug iterators allocate proxy state while constructing this empty registry.", "\n\t\tconstinit unsigned int g_unFilesystemTemporaryFilePathCounter");
+const g_strQueuePumpHelpers = Extract("\t\tvoid CompactDelayedEntityInputs()", "\n\t\tbool ScheduleEntityInput(");
+const g_strQueueHelpers = [
+	g_strDelayedRecord,
+	g_strQueueState,
+	g_strQueuePumpHelpers,
+	ExtractDefinition("\t\tbool ScheduleEntityInput(", 2),
+	ExtractDefinition("\tvoid ClearDelayedEntityInputs()", 1),
+	ExtractDefinition("\tvoid ProcessDelayedEntityInputs()", 1),
+].join("\n\n");
 const g_strHandleHelpers = ExtractDefinition("\t\tbool GetEntityBaseHandleFromEdictAddress(", 2) + "\n\n" + Extract("\t\tbool GetEntityIndexFromBaseHandleValue(", "\n\t\tbool GetEntityBaseHandleFromValue(");
-const g_strHelpers = Extract("\t\t// Borrowed world-name storage remains live", "\n#endif") + "\n\n" + g_strHandleHelpers + "\n\n" + g_strQueueHelpers;
+const g_strHelpers = Extract("\t\t// Borrowed world-name storage remains live", "\n#endif\n\n\t\tbool VariantFromValue(") + "\n\n" + g_strHandleHelpers + "\n\n" + g_strQueueHelpers;
 const g_strMarker = "\t\t// SOURCEJS_ENTITY_INPUT_HELPERS";
 g_Assert.equal(g_strTemplate.split(g_strMarker).length, 2);
 
@@ -89,8 +98,12 @@ const g_vecMutations = [
 	{ Name: "ExceptionRestore", Old: g_strRestore, New: "if (std::uncaught_exceptions() == 0) {\n\t\t\t" + g_strRestore + "\n\t\t}" },
 	{ Name: "ZeroHandle", Old: "bool GetEntityIndexFromBaseHandleValue(CBaseHandle const& EntityHandle, int& nEntityIndexOut) {\n\t\tif (!EntityHandle.IsValid()) {", New: "bool GetEntityIndexFromBaseHandleValue(CBaseHandle const& EntityHandle, int& nEntityIndexOut) {\n\t\tif (!EntityHandle.IsValid() || !EntityHandle.ToInt()) {" },
 	{ Name: "SerialIdentity", Old: "(LiveHandle.ToInt() != EntityHandle.ToInt())", New: "false" },
-	{ Name: "DelayedPumpBoundary", Old: "g_vecDelayedEntityInputs[unDelayedInputIndex].m_unSequence > unLastPendingInputSequence", New: "g_vecDelayedEntityInputs[unDelayedInputIndex].m_unSequence < unLastPendingInputSequence" },
-	{ Name: "DelayedSequenceLimit", Old: "g_unLastDelayedInputSequence == std::numeric_limits<std::uint64_t>::max()", New: "g_unLastDelayedInputSequence != std::numeric_limits<std::uint64_t>::max()" },
+	{ Name: "RepeatedEdictCheck", Old: "GetEntityBaseHandleFromEdictAddress(pEdict, LiveHandle, true)", New: "GetEntityBaseHandleFromEdictAddress(pEdict, LiveHandle)", Failure: /Live slot was checked more than once/ },
+	{ Name: "DelayedPumpBoundary", Old: "unSequence > unLastPendingInputSequence", New: "unSequence < unLastPendingInputSequence" },
+	{ Name: "DelayedExactDeadline", Old: "g_flNextDelayedEntityInputTime > pGlobalVariables->curtime", New: "g_flNextDelayedEntityInputTime >= pGlobalVariables->curtime" },
+	{ Name: "DelayedQueueRetirement", Old: "g_vecDelayedEntityInputs[unDelayedInputIndex].m_unSequence = 0;", New: "g_vecDelayedEntityInputs[unDelayedInputIndex].m_unSequence = unSequence;" },
+	{ Name: "DelayedNestedCompaction", Old: "if (!m_bOutermost) {", New: "if (!g_bPumpingDelayedEntityInputs) {", Failure: /Nested pump stranded a still-pending input/ },
+	{ Name: "DelayedSequenceLimit", Old: "g_unLastDelayedInputSequence == kMaximumInputSequence", New: "g_unLastDelayedInputSequence != kMaximumInputSequence" },
 	{ Name: "ZeroDelayPayload", Old: "if (flDelay <= 0.0f) {\n\t\t\treturn CallEntityInputNow(nEntityIndex, strInputName, InputValue);", New: "if (flDelay <= 0.0f) {\n\t\t\treturn CallEntityInputNow(nEntityIndex, strInputName, variant_t {});", Failure: /Immediate fallback changed payloads or queued work/ },
 	{ Name: "MissingGlobalsPayload", Old: "if (!pGlobalVariables) {\n\t\t\treturn CallEntityInputNow(nEntityIndex, strInputName, InputValue);", New: "if (!pGlobalVariables) {\n\t\t\treturn CallEntityInputNow(nEntityIndex, strInputName, variant_t {});", Failure: /Immediate fallback changed payloads or queued work/ },
 	{ Name: "DelayedClearSequence", Old: "g_vecDelayedEntityInputs.clear();", New: "g_vecDelayedEntityInputs.clear();\n\t\tg_unLastDelayedInputSequence = 0;" },
@@ -128,7 +141,14 @@ endif()
 			g_FileSystem.writeFileSync(strProgramPath, MakeFixtureSource(Case.Source, Case.Name !== "Current"));
 			RequireSuccess("cmake", ["--build", strBinaryRoot, "--config", g_strConfiguration, "--parallel", String(g_unMaximumParallelBuildJobs)]);
 
-			const Result = Run(strExecutable, []);
+			let strCaseExecutable = strExecutable;
+			if (process.platform === "win32") {
+				// Run each case from a copy so a Windows image lock cannot block the next link.
+				strCaseExecutable = g_Path.join(g_Path.dirname(strExecutable), Case.Name + ".exe");
+				g_FileSystem.copyFileSync(strExecutable, strCaseExecutable);
+			}
+
+			const Result = Run(strCaseExecutable, []);
 			g_Assert.equal(Result.status, (Case.Name === "Current") ? 0 : 1, Case.Name + ": compiled runtime assertion required.\n" + Result.stdout + Result.stderr);
 
 			if (Case.Name === "Current") {

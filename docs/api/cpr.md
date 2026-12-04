@@ -20,9 +20,7 @@ Module guide: [external-libraries.md](../external-libraries.md)
 
 ## Location and purpose
 
-[`src/sourcejs/modules/ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp) installs `cpr` as a native module, validates JavaScript request values, runs each CPR request on its own thread, and converts each response into a stable JavaScript record on the game thread.
-
-Use this module when a plugin must make an HTTP or HTTPS request without blocking the Source server thread. Each accepted request gets a separate worker thread, so unrelated requests can progress concurrently. Its completion callback runs on the Source server thread.
+`cpr` validates request options on the Source server thread. Each accepted request runs on its own worker, so unrelated requests can progress concurrently. The native binding builds the response record and calls JavaScript back on the Source server thread. [ModuleBindings.cpp](../../src/sourcejs/modules/ModuleBindings.cpp)
 
 ## Import
 
@@ -30,7 +28,7 @@ Use this module when a plugin must make an HTTP or HTTPS request without blockin
 const { Request, Get, Post } = require("cpr");
 ```
 
-Each request uses its own worker thread. Asynchronous callbacks are delivered by the game-frame pump on the Source server thread; keep them short. Argument validation is synchronous, and asynchronous queue admission happens before return, so invalid arguments or a full queue throw immediately. With `Blocking: true`, the call waits for its worker and invokes the callback on the calling server thread before returning.
+The game-frame pump delivers asynchronous callbacks. With `Blocking: true`, the calling thread waits for that request and invokes its callback before returning.
 
 If argument or option getters remove the calling JavaScript context, request admission throws synchronously before starting a worker or retaining the callback for delivery. This applies to asynchronous and blocking requests.
 
@@ -49,7 +47,7 @@ Each game-frame pump delivers at most the number of completions ready when it be
 | [`Head`](#headoptions-callback) | `Head(Options, Callback)` | `HEAD` |
 | [`Options`](#optionsoptions-callback) | `Options(Options, Callback)` | `OPTIONS` |
 
-Every function requires exactly two arguments: an `Options` object and a `Callback` function. It normally returns `undefined`, never a response record or request handle, including in blocking mode. `Options.URL` must be a non-empty string. `Callback` receives `(ErrorValue, Response)`: `ErrorValue` is `null` when CPR produces a response record; HTTP status and CPR transport diagnostics are reported on `Response`, not in `ErrorValue`. After a request is accepted, a worker-operation exception or response-record conversion failure produces an `Error` in `ErrorValue` and `undefined` in `Response`; argument validation, request-admission, and worker-start failures throw synchronously. Omit `Options.Blocking` for asynchronous execution; it defaults to `false`. Setting it to `true` waits for completion on the game thread, but still requires and invokes `Callback` before the method returns. Only `Request(Options, Callback)` accepts a non-null `Options.Method` field. Named-method functions reject it even when it matches their fixed method; `null` or `undefined` is treated as absent.
+Every function requires exactly two arguments, a non-array `Options` object and a `Callback` function. It returns `undefined` on normal completion, including in blocking mode. `Options.URL` must be a non-empty string. `Callback` receives `(ErrorValue, Response)`. When CPR produces a response record, `ErrorValue` is `null` and the record carries the HTTP status and transport diagnostics. A worker-operation exception or response conversion failure passes an `Error` and an `undefined` response. Argument validation, request admission, and worker-start failures throw synchronously. Only `Request(Options, Callback)` accepts a non-null `Options.Method`. The named methods require `Method` to be absent, `null`, or `undefined`.
 
 ## Request Options
 
@@ -65,6 +63,7 @@ Every function requires exactly two arguments: an `Options` object and a `Callba
 | `MaximumRedirects` | `number` | Integer from `-1` to `2147483647`; defaults to `50`, and `-1` removes the redirect limit. |
 | `VerifySSL` | `boolean` | Verify the server TLS certificate; defaults to `true`. |
 | `FollowRedirects` | `boolean` | Follow redirects; defaults to `true`. |
+| `NoProxy` | `boolean` | Bypass proxies, including those configured by the process environment; defaults to `false`. |
 | `Blocking` | `boolean` | Missing, `null`, or `undefined` means `false`. When `true`, still runs the request on its own worker thread and blocks the calling thread while waiting; the required callback receives the response before the method returns. Use for controlled pre-server/bootstrap work; calling it during a live server frame blocks that frame. Bounded timeouts are strongly recommended. |
 | `Headers` | `object` | String header names mapped to string values. |
 | `Parameters` | `object` | String query parameter names mapped to string values. |
@@ -107,7 +106,7 @@ When CPR produces a response record, `Response` has these fields:
 
 String fields and header/cookie names and values are decoded as UTF-8 using their full byte length; embedded NUL bytes are not terminators. Use `Bytes` for arbitrary binary bodies. Header and cookie names retain CPR's external spellings, not SourceJS PascalCase names; this does not relax HTTP or cookie syntax requirements.
 
-An HTTP error response such as `404` is still delivered normally with `OK === false`. Invalid arguments, queue-admission failures, and worker-start failures throw synchronously. After a request is accepted, worker-operation exceptions and response-record conversion failures are delivered through `Callback` as an `Error`, with `Response` set to `undefined`.
+An HTTP error such as `404` produces a normal response record with `OK === false`.
 
 ## Examples
 
@@ -118,8 +117,8 @@ Use `Blocking: true` only when startup must wait for remote data before proceedi
 ```js
 const { Get } = require("cpr");
 
-let g_Response = null;
-let g_RequestError = null;
+let Response = null;
+let RequestError = null;
 
 Get({
 	URL: "https://updates.example.net/package-manifest.json",
@@ -127,19 +126,19 @@ Get({
 	Timeout: 5000,
 	ConnectionTimeout: 2000,
 }, (ErrorValue, ResponseValue) => {
-	g_RequestError = ErrorValue;
-	g_Response = ResponseValue;
+	RequestError = ErrorValue;
+	Response = ResponseValue;
 });
 
-if (g_RequestError) {
-	throw g_RequestError;
+if (RequestError) {
+	throw RequestError;
 }
 
-if (!g_Response.OK) {
-	throw new Error(`Package manifest request failed: HTTP ${g_Response.StatusCode}; ${g_Response.Error}`);
+if (!Response.OK) {
+	throw new Error(`Package manifest request failed Status=${Response.StatusCode} Error=${Response.Error}`);
 }
 
-const g_PackageManifest = JSON.parse(g_Response.Text);
+const PackageManifest = JSON.parse(Response.Text);
 ```
 
 ### `Request(Options, Callback)`
@@ -166,14 +165,14 @@ Request({
 	}
 
 	if (!Response.OK) {
-		throw new Error(`Moderation API failed: Status=${Response.StatusCode}; Reason=${Response.Reason}; Error=${Response.Error}`);
+		throw new Error(`Moderation API failed Status=${Response.StatusCode} Reason=${Response.Reason} Error=${Response.Error}`);
 	}
 });
 ```
 
 ### `Get(Options, Callback)`
 
-Download a binary file and write the raw bytes through the Source filesystem API. Enforce an application-specific response-size limit before opening the destination. Its directory must already exist and be writable. Opening with `wb` truncates an existing file: this example is not an atomic replacement, and a failed write can leave a partial file. A close exception can mask an earlier write error; successful close does not prove durable storage.
+Download a binary file and write the raw bytes through the Source filesystem API. The example checks the size of the buffered response before opening a file, so the limit applies to the disk write. Its directory must already exist and be writable. Opening with `wb` truncates an existing file. A failed write can leave partial output, and a close exception can mask an earlier write error.
 
 ```js
 const { Get } = require("cpr");
@@ -202,9 +201,9 @@ Get({
 	const OutputFile = OpenSourceFile("addons/sourcejs/data/sourcejs/rotation.dat", "wb");
 
 	try {
-		const unWrittenBytes = WriteSourceFile(OutputFile.Handle, Response.Bytes);
-		if (unWrittenBytes !== Response.Bytes.byteLength) {
-			throw new Error(`Only ${unWrittenBytes} of ${Response.Bytes.byteLength} bytes were written.`);
+		const unWrittenByteCount = WriteSourceFile(OutputFile.Handle, Response.Bytes);
+		if (unWrittenByteCount !== Response.Bytes.byteLength) {
+			throw new Error(`Only ${unWrittenByteCount} of ${Response.Bytes.byteLength} bytes were written.`);
 		}
 	} finally {
 		if (!CloseSourceFile(OutputFile.Handle)) {
@@ -261,13 +260,13 @@ Replace a complete remote map-rotation resource:
 ```js
 const { Put } = require("cpr");
 
-const g_Rotation = {
+const Rotation = {
 	maps: ["c1m1_hotel", "c2m1_highway", "c5m1_waterfront"],
 	revision: 12,
 };
 Put({
 	URL: "https://admin.example.net/api/servers/eu-1/rotation",
-	Body: JSON.stringify(g_Rotation),
+	Body: JSON.stringify(Rotation),
 	Timeout: 5000,
 	Headers: { "content-type": "application/json" },
 }, (RequestError, Response) => {
@@ -276,7 +275,7 @@ Put({
 	}
 
 	if (!Response.OK) {
-		throw new Error(`Rotation update failed: HTTP ${Response.StatusCode}`);
+		throw new Error(`Rotation update failed Status=${Response.StatusCode}`);
 	}
 });
 ```
@@ -299,7 +298,7 @@ Patch({
 	}
 
 	if (!Response.OK) {
-		throw new Error(`Status update failed: HTTP ${Response.StatusCode}; StatusLine=${Response.StatusLine}; Error=${Response.Error}`);
+		throw new Error(`Status update failed Status=${Response.StatusCode} StatusLine="${Response.StatusLine}" Error=${Response.Error}`);
 	}
 });
 ```
@@ -311,9 +310,9 @@ Delete a remote temporary ban by its stable identifier. Replace the illustrative
 ```js
 const { Delete } = require("cpr");
 
-const g_strBanID = "ban-7f42";
+const strBanID = "ban-7f42";
 Delete({
-	URL: `https://admin.example.net/api/bans/${encodeURIComponent(g_strBanID)}`,
+	URL: `https://admin.example.net/api/bans/${encodeURIComponent(strBanID)}`,
 	BearerToken: "replace-with-plugin-configuration-token",
 	Timeout: 3000,
 }, (RequestError, Response) => {
@@ -322,7 +321,7 @@ Delete({
 	}
 
 	if ((Response.ErrorCode !== 0) || (!Response.OK && (Response.StatusCode !== 404))) {
-		throw new Error(`Could not delete ${g_strBanID}: HTTP ${Response.StatusCode}; Error=${Response.ErrorCode}`);
+		throw new Error(`Ban deletion failed BanID="${strBanID}" Status=${Response.StatusCode} Error=${Response.ErrorCode}`);
 	}
 });
 ```
@@ -342,13 +341,13 @@ Head({ URL: "https://cdn.example.net/sourcejs/rotation.dat", Timeout: 3000, Foll
 	}
 
 	if (!Response.OK) {
-		throw new Error(`Artifact check failed: HTTP ${Response.StatusCode}`);
+		throw new Error(`Artifact check failed Status=${Response.StatusCode}`);
 	}
 
-	const vecContentLengthEntry = Object.entries(Response.Headers).find(function IsContentLengthHeader([strHeaderName]) {
+	const arrContentLengthEntry = Object.entries(Response.Headers).find(function IsContentLengthHeader([strHeaderName]) {
 		return strHeaderName.toLowerCase() === "content-length";
 	});
-	const strContentLength = vecContentLengthEntry ? vecContentLengthEntry[1] : null;
+	const strContentLength = arrContentLengthEntry ? arrContentLengthEntry[1] : null;
 	console.log(`Remote artifact size: ${strContentLength || "unknown"} bytes.`);
 });
 ```
@@ -366,13 +365,13 @@ Options({ URL: "https://admin.example.net/api/bans", Timeout: 3000 }, (RequestEr
 	}
 
 	if (!Response.OK) {
-		throw new Error(`Capability request failed: HTTP ${Response.StatusCode}`);
+		throw new Error(`Capability request failed Status=${Response.StatusCode}`);
 	}
 
-	const vecAllowHeaderEntry = Object.entries(Response.Headers).find(function IsAllowHeader([strHeaderName]) {
+	const arrAllowHeaderEntry = Object.entries(Response.Headers).find(function IsAllowHeader([strHeaderName]) {
 		return strHeaderName.toLowerCase() === "allow";
 	});
-	const strAllowedMethods = vecAllowHeaderEntry ? vecAllowHeaderEntry[1] : "";
+	const strAllowedMethods = arrAllowHeaderEntry ? arrAllowHeaderEntry[1] : "";
 	const vecAllowedMethods = strAllowedMethods
 		.split(",")
 		.map(function NormalizeHTTPMethod(strHTTPMethod) {
@@ -395,10 +394,10 @@ Pass a typed array directly when an endpoint expects raw bytes; `Body` sends the
 ```js
 const { Post } = require("cpr");
 
-const g_arrSnapshotPayload = new Uint8Array([0x53, 0x4A, 0x53, 0x01]);
+const arrSnapshotPayload = new Uint8Array([0x53, 0x4A, 0x53, 0x01]);
 Post({
 	URL: "https://collector.example.net/api/snapshots",
-	Body: g_arrSnapshotPayload,
+	Body: arrSnapshotPayload,
 	Timeout: 5000,
 	Headers: { "content-type": "application/octet-stream" },
 }, (RequestError, Response) => {
@@ -414,10 +413,10 @@ Post({
 
 ## Safe use
 
-- Every request runs on its own worker thread. The shared runtime queue admits at most 128 outstanding nonblocking requests, not 128 per CPR method. Validation, queue-admission, and worker-start failures throw synchronously; after acceptance, ordinary worker-operation and response-conversion failures are delivered through `Callback` as `ErrorValue`.
+- The shared runtime queue admits at most 128 outstanding nonblocking requests across all CPR methods and other users of the queue.
 - Option parsing stops at the first failed getter or conversion, preserves the original JavaScript exception, and commits the parsed request only after all options pass validation. Native allocation or standard-library exceptions are translated at the parsing boundary.
 - Request dispatch validates the required options and callback before starting a worker; the worker captures only native request data, not V8 handles. Dispatch and result conversion preserve pending JavaScript exceptions and execution termination instead of replacing them with a generic CPR error, and contain C++ exceptions at their boundaries.
-- Both `Options` and `Callback` are mandatory in every mode. Nonblocking callbacks run on the Source server thread, but are discarded if their V8 context is removed before completion; removing the context does not cancel the native HTTP operation. `Blocking: true` waits for that request's worker and invokes the same callback on the calling server thread before the request method returns, including before the game-frame loop starts.
+- Removing a V8 context discards its pending nonblocking callbacks. The native HTTP operations continue to completion.
 - Callback exceptions are caught and logged by the runtime, including in blocking mode; they do not propagate as synchronous exceptions from the request method. Runtime termination or failure to construct an error value can prevent callback delivery. Inspect server logs and use explicit callback state, as in the pre-start example, when later work depends on the result.
 - Use bounded `Timeout` and `ConnectionTimeout` values for production calls; `0` leaves the corresponding CPR timeout unlimited or unset. Runtime shutdown waits for active request threads to finish.
 - Preserve the public function, option, and response-key spellings exactly as documented in PascalCase. Local bindings still use the applicable Systems Hungarian categories.
@@ -426,7 +425,7 @@ Post({
 - Use `Bytes` for binary payloads. `Text` is the same response body exposed as a JavaScript string and may not be suitable for arbitrary binary data.
 - `Headers` and `Cookies` have null prototypes. Use `Object.entries()`, `Object.keys()`, or an explicit own-property check instead of assuming inherited object methods exist.
 - Response fields, headers, and cookies are created as own data properties without invoking inherited setters. Conversion stops on a failed property creation, pending exception, or execution termination; no partially constructed response is returned. Native allocation or standard-library exceptions are translated at the response boundary.
-- `UploadedBytes`, `DownloadedBytes`, and `RedirectCount` are always `bigint`; use BigInt-safe arithmetic and handle them explicitly before JSON serialization.
+- `UploadedBytes`, `DownloadedBytes`, and `RedirectCount` are always `bigint`; use `bigint`-safe arithmetic and handle them explicitly before JSON serialization.
 
 ## Related files
 

@@ -2,5 +2,7 @@
 	"Name": "server-protection",
 	"Entry": "index.js",
 	"Autoload": true,
+	"Version": "0.4.0",
+	"Author": "RenardDev",
 	"Description": "Chat flood protection and configurable reserved player slots."
 }

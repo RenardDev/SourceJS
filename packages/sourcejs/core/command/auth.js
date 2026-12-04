@@ -81,18 +81,27 @@ function RemoveParentFromParent(strParentName, strInheritedParentName) {
 	return bInheritanceRemoved;
 }
 
-function PrintAuthPlayers() {
+function PrintAuthorizationOutput(strText, PrintOutput) {
+	if (PrintOutput !== undefined) {
+		PrintOutput(strText);
+		return;
+	}
+
+	CORE_COMMAND.LogCommandMessage(strText);
+}
+
+function PrintAuthPlayers(PrintOutput) {
 	const PlayerPermissions = Players();
 	const strPlayerPermissionsText = JSON.stringify(PlayerPermissions, null, "\t");
-	CORE_COMMAND.LogCommandMessage(strPlayerPermissionsText);
+	PrintAuthorizationOutput(strPlayerPermissionsText, PrintOutput);
 
 	return PlayerPermissions;
 }
 
-function PrintAuthParents() {
+function PrintAuthParents(PrintOutput) {
 	const ParentPermissions = Parents();
 	const strParentPermissionsText = JSON.stringify(ParentPermissions, null, "\t");
-	CORE_COMMAND.LogCommandMessage(strParentPermissionsText);
+	PrintAuthorizationOutput(strParentPermissionsText, PrintOutput);
 
 	return ParentPermissions;
 }
@@ -106,12 +115,13 @@ function TestPermission(Subject, strPermission) {
 	return bPermissionGranted;
 }
 
-function DispatchAuthenticationCommand(vecArguments) {
+function DispatchAuthenticationCommand(vecArguments, PrintOutput) {
 	const unPermissionOperandCount = 2;
 	const unSplitSteam2OperandCount = 6;
+
 	const [strRoot, strCategory, strSubjectKind, strAction, ...vecEngineOperands] = vecArguments;
 	if ((strRoot === "auth") && (vecArguments.length === 1)) {
-		CORE_COMMAND.PrintCommandHelp(["auth"]);
+		PrintAuthorizationOutput(CORE_COMMAND.GetCommandHelp(["auth"]), PrintOutput);
 		return;
 	}
 
@@ -126,18 +136,22 @@ function DispatchAuthenticationCommand(vecArguments) {
 	if (bPlayer && (unExpectedOperands === unPermissionOperandCount) && (vecEngineOperands.length === unSplitSteam2OperandCount)) {
 		const [strUniverse, strFirstSeparator, strParity, strSecondSeparator, strAccount, strPermission] = vecEngineOperands;
 		// Some Source branches tokenize an unquoted Steam2 ID at the colons.
-		if (/^STEAM_\d+$/.test(strUniverse) && (strFirstSeparator === ":") && /^[01]$/.test(strParity) && (strSecondSeparator === ":") && /^\d+$/.test(strAccount)) {
+		if (/^STEAM_\d+$/.test(strUniverse)
+			&& (strFirstSeparator === ":") && /^[01]$/.test(strParity)
+			&& (strSecondSeparator === ":") && /^\d+$/.test(strAccount)) {
 			vecOperands = [`${strUniverse}:${strParity}:${strAccount}`, strPermission];
 		}
 	}
 
-	const IsNonempty = (strOperand) => (typeof strOperand === "string") && (strOperand.trim().length > 0);
-	if ((strRoot !== "auth") || (strCategory !== "permission") || !(bPlayer || bParent) || !(bListsRecords || bEditsRecords || bTestsPlayerPermission) || (vecOperands.length !== unExpectedOperands) || !vecOperands.every(IsNonempty)) {
+	const IsNonemptyOperand = (strOperand) => (typeof strOperand === "string") && (strOperand.trim().length > 0);
+	if ((strRoot !== "auth") || (strCategory !== "permission")
+		|| !(bPlayer || bParent) || !(bListsRecords || bEditsRecords || bTestsPlayerPermission)
+		|| (vecOperands.length !== unExpectedOperands) || !vecOperands.every(IsNonemptyOperand)) {
 		CORE_COMMAND.LogCommandWarning("Invalid authorization command. Use sjs auth to list commands.");
 		return;
 	}
 
-	CORE_COMMAND.RunCommand([strRoot, strCategory, strSubjectKind, strAction, ...vecOperands]);
+	CORE_COMMAND.RunCommand([strRoot, strCategory, strSubjectKind, strAction, ...vecOperands], { PrintOutput });
 }
 
 CORE_COMMAND.RegisterCommand(["auth", "permission", "player", "add"], function GrantPlayerPermissionCommand(CommandContext) {
@@ -165,7 +179,10 @@ CORE_COMMAND.RegisterCommand(["auth", "permission", "player", "test"], function 
 
 	return TestPermission(strPlayerSubject, strPermissionName);
 }, { Description: "Test a player permission." });
-CORE_COMMAND.RegisterCommand(["auth", "permission", "player", "list"], PrintAuthPlayers, { Description: "List player permissions." });
+CORE_COMMAND.RegisterCommand(["auth", "permission", "player", "list"], function PrintAuthorizationPlayersCommand(CommandContext = {}) {
+	return PrintAuthPlayers(CommandContext.PrintOutput);
+}, { Description: "List player permissions." });
+
 CORE_COMMAND.RegisterCommand(["auth", "permission", "parent", "add"], function GrantParentPermissionCommand(CommandContext) {
 	const [strParentName, strPermissionName] = CommandContext.CommandArguments;
 
@@ -186,7 +203,9 @@ CORE_COMMAND.RegisterCommand(["auth", "permission", "parent", "remove_parent"], 
 
 	return RemoveParentFromParent(strParentName, strInheritedParentName);
 }, { Description: "Remove an inherited parent." });
-CORE_COMMAND.RegisterCommand(["auth", "permission", "parent", "list"], PrintAuthParents, { Description: "List parent permissions." });
+CORE_COMMAND.RegisterCommand(["auth", "permission", "parent", "list"], function PrintAuthorizationParentsCommand(CommandContext = {}) {
+	return PrintAuthParents(CommandContext.PrintOutput);
+}, { Description: "List parent permissions." });
 
 module.exports = {
 	MODULE_NAME: g_strModuleName,

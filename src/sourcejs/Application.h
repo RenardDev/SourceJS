@@ -15,11 +15,15 @@
 #error "The selected Source SDK does not provide an interface header."
 #endif
 
+// STL
+#include <string>
+
 // Project
 #include "sourcejs/CommandDispatcher.h"
 #include "sourcejs/EngineInterfaces.h"
 #include "sourcejs/ExtensionManager.h"
 #include "sourcejs/HookManager.h"
+#include "sourcejs/MCPServer.h"
 #include "sourcejs/MemoryHookManager.h"
 #include "sourcejs/ModuleRegistry.h"
 #include "sourcejs/PluginManager.h"
@@ -37,6 +41,7 @@ namespace SourceJS {
 		Application();
 
 	public:
+		bool RunSelfCheck();
 		bool Load(CreateInterfaceFn const InterfaceFactory, CreateInterfaceFn const GameServerFactory);
 		void Unload();
 		void Pause();
@@ -45,26 +50,28 @@ namespace SourceJS {
 		void ServerActivate(const int nEdictCount, const int nMaximumClients);
 		void GameFrame(const bool bSimulating);
 		void LevelShutdown();
-		bool ClientConnect(const int nEntityIndex, char const* const pszPlayerName, char const* const pszAddress, char* const pszReject, const int nMaximumRejectLength);
+		bool ClientConnect(const int nEntityIndex, char const* const pszPlayerName, char const* const pszClientAddress, char* const pszRejectOut, const int nMaximumRejectLength);
 		void ClientActive(const int nEntityIndex);
 		void ClientDisconnect(const int nEntityIndex);
 		void ClientPutInServer(const int nEntityIndex, char const* const pszPlayerName);
 		void ClientSettingsChanged(const int nEntityIndex);
 		void ClientFullyConnect(const int nEntityIndex);
+		void ConVarChanged(char const* const pszName, std::string const& strOldValue);
 		void EdictAllocated(const int nEdictIndex);
 		void EdictFreed(void const* const pEdict);
 		void NetworkIDValidated(char const* const pszUserName, char const* const pszNetworkID);
 		void QueryCVarValueFinished(const int nQueryCookie, const int nEntityIndex, const int nQueryStatus, char const* const pszCVarName, char const* const pszCVarValue);
 		void SetServerOutputHookEnabled(const bool bEnabled);
 		bool EmitServerOutput(const int nSeverity, char const* const pszMessage);
-		bool IsLoaded() const noexcept;
 
 	public:
+		bool IsLoaded() const noexcept;
 		CommandDispatcher& GetCommandDispatcher() noexcept;
 		EngineInterfaces& GetEngineInterfaces() noexcept;
 		ExtensionManager& GetExtensionManager() noexcept;
 		HookManager& GetHookManager() noexcept;
 		MemoryHookManager& GetMemoryHookManager() noexcept;
+		MCPServer& GetMCPServer() noexcept;
 		ModuleRegistry& GetModuleRegistry() noexcept;
 		PluginManager& GetPluginManager() noexcept;
 		RuntimePaths& GetRuntimePaths() noexcept;
@@ -78,6 +85,7 @@ namespace SourceJS {
 		ExtensionManager m_ExtensionManager;
 		HookManager m_HookManager;
 		MemoryHookManager m_MemoryHookManager;
+		MCPServer m_MCPServer;
 		ModuleRegistry m_ModuleRegistry;
 		CommandDispatcher m_CommandDispatcher;
 		bool m_bLoaded;

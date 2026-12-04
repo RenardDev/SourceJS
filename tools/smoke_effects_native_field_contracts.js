@@ -8,7 +8,12 @@ const g_vecArguments = process.argv.slice(2);
 const g_bPrintNativeAliasTest = (g_vecArguments.length === 1) && (g_vecArguments[0] === "--print-native-alias-test");
 if ((g_vecArguments.length > 0) && !g_bPrintNativeAliasTest) {
 	const bShowHelp = (g_vecArguments.length === 1) && (g_vecArguments[0] === "--help");
-	const strUsage = `Usage: node ${g_Path.relative(process.cwd(), __filename)} [--help | --print-native-alias-test]\nChecks effects field source contracts without native V8 execution.\n--print-native-alias-test emits a standalone C++ regression using the actual source helpers; compile and execute it separately.\nUnexpected arguments exit with status 2.\n`;
+	const strScriptPath = g_Path.relative(process.cwd(), __filename);
+	const strUsage = `Usage: node ${strScriptPath} [--help | --print-native-alias-test]\n`
+		+ "Checks effects field contracts in the C++ source.\n"
+		+ "--print-native-alias-test emits a standalone C++ test using the source helpers. Compile and run the emitted program separately.\n"
+		+ "Unexpected arguments exit with status 2.\n";
+
 	g_FileSystem.writeSync(bShowHelp ? process.stdout.fd : process.stderr.fd, strUsage);
 	process.exit(bShowHelp ? 0 : 2);
 }
@@ -50,7 +55,7 @@ const g_vecNativeAliasCases = [
 
 const g_vecAliasMutations = ["\"m_f\"", "std::isupper(chRoleFirstCharacter)", "return NormalizeEffectsName(strName.substr(unMemberPrefixLength));"];
 
-// Structural regression guards complement SDK/V8 execution; they do not prove native memory is mapped or live.
+// Structural checks complement the SDK and V8 execution tests.
 const g_vecContracts = [
 	["EffectsSetArrayValue", "const std::size_t unArrayMemoryByteCount"],
 	["EffectsSetArrayValue", "EntityPropertiesIsRecordStorageRangeValid(pArrayElementProperty, sizeof(SendProp), alignof(SendProp))"],
@@ -140,10 +145,11 @@ const g_vecCallbackContracts = [
 	["CreateTemporaryEntityCallback", "unSenderSize > kMaximumSenderSize"],
 	["CreateTemporaryEntityCallback", "(unSenderSize % kAddressSize) != 0"],
 	["CreateTemporaryEntityCallback", "ApplyEffectsPropertyValues(pIsolate, LocalContext, pchSenderMemory, unSenderSize, pServerClass, LocalPropertyValues)"],
-	["CreateTemporaryEntityCallback", "!AreEffectsServerClassStorageRangesValid(pServerClass) || (pServerClass->m_pTable != pSendTable) || (pServerClass->m_ClassID != nServerClassIndex) || !ComputeEffectsSenderSize(pServerClass, unCurrentSenderSize) || (unCurrentSenderSize > unSenderSize)"],
+	["CreateTemporaryEntityCallback", "!AreEffectsServerClassStorageRangesValid(pServerClass) || (pServerClass->m_pTable != pSendTable) || (pServerClass->m_ClassID != nServerClassIndex) ||\n\t\t\t\t\t!ComputeEffectsSenderSize(pServerClass, unCurrentSenderSize) || (unCurrentSenderSize > unSenderSize)"],
 	["CreateTemporaryEntityCallback", "pEngineServer->PlaybackTempEntity(RecipientFilter, flDelay, pchSenderMemory, pSendTable, nServerClassIndex);"],
 	["CreateTemporaryEntityCallback", "} catch (...) {"],
-	["GetAllInterfaceNamesCallback", "unInterfaceCount > static_cast<std::size_t>(std::numeric_limits<int>::max())"],
+	["GetAllInterfaceNamesCallback", "constexpr std::size_t kMaximumInterfaceCount = static_cast<std::size_t>(std::numeric_limits<int>::max());"],
+	["GetAllInterfaceNamesCallback", "unInterfaceCount > kMaximumInterfaceCount"],
 	["GetAllInterfaceNamesCallback", "LocalInterfaceNamesArray->CreateDataProperty(LocalContext, static_cast<std::uint32_t>(unInterfaceIndex), LocalInterfaceName)"],
 	["GetAllInterfaceNamesCallback", "} catch (...) {"],
 	["GetInterfaceRecordCallback", "std::string(*UTF8InterfaceName, static_cast<std::size_t>(UTF8InterfaceName.length()))"],
@@ -154,8 +160,8 @@ const g_vecCallbackContracts = [
 ];
 
 function GetFunctionSource(strFunctionName, strSource = g_strSource) {
-	const Expression = new RegExp("\\n(\\t+)[^\\n]*\\b" + strFunctionName + "\\([^\\n]*\\) [^{\\n]*\\{");
-	const vecMatch = Expression.exec(strSource);
+	const FunctionPattern = new RegExp("\\n(\\t+)[^\\n]*\\b" + strFunctionName + "\\([^\\n]*\\) [^{\\n]*\\{");
+	const vecMatch = FunctionPattern.exec(strSource);
 	g_Assert.ok(vecMatch, "Missing native definition: " + strFunctionName);
 
 	const strClosingLine = "\n" + vecMatch[1] + "}";
@@ -166,27 +172,38 @@ function GetFunctionSource(strFunctionName, strSource = g_strSource) {
 }
 
 function MakeNativeAliasTest() {
-	const vecHelpers = ["DoesEffectsStringStartWith", "NormalizeEffectsName", "RemoveEffectsNormalizedMemberPrefix", "DoEffectsNamesMatch"].map(strName => GetFunctionSource(strName).replace(/^\t\t/gm, ""));
-	const strTestBody = `
+	const strNativeAliasHelpers = ["NormalizeEffectsName", "RemoveEffectsNormalizedMemberPrefix", "DoEffectsNamesMatch"].map(strName => GetFunctionSource(strName).replace(/^\t\t/gm, "").trimStart()).join("\n\n");
+	return `
+// C++
+#include <cstddef>
+
+// STL
+#include <cctype>
+#include <iostream>
+#include <string>
+#include <string_view>
+
 struct AliasCase {
 	char const* m_pszName;
 	char const* m_pszAlias;
 };
 
 constexpr AliasCase kAliasCases[] = {
-${g_vecNativeAliasCases.map(vecCase => "\t{ " + JSON.stringify(vecCase[0]) + ", " + JSON.stringify(vecCase[1]) + " },").join("\n")}
+${g_vecNativeAliasCases.map(([strNativeName, strAlias]) => "\t{ " + JSON.stringify(strNativeName) + ", " + JSON.stringify(strAlias) + " },").join("\n")}
 };
 
+${strNativeAliasHelpers}
+
 int main() {
-	for (auto const& Case : kAliasCases) {
-		std::string const strAlias = RemoveEffectsNormalizedMemberPrefix(Case.m_pszName);
-		if (strAlias != Case.m_pszAlias) {
-			std::cerr << "Alias mismatch Name=" << Case.m_pszName << " Expected=" << Case.m_pszAlias << " Actual=" << strAlias << '\\n';
+	for (auto const& NativeAliasCase : kAliasCases) {
+		std::string const strAlias = RemoveEffectsNormalizedMemberPrefix(NativeAliasCase.m_pszName);
+		if (strAlias != NativeAliasCase.m_pszAlias) {
+			std::cerr << "Alias mismatch Name=" << NativeAliasCase.m_pszName << " Expected=" << NativeAliasCase.m_pszAlias << " Actual=" << strAlias << '\\n';
 			return 1;
 		}
 
-		if (!DoEffectsNamesMatch(Case.m_pszAlias, Case.m_pszName) || !DoEffectsNamesMatch(Case.m_pszName, Case.m_pszAlias)) {
-			std::cerr << "Bidirectional matching failed Name=" << Case.m_pszName << '\\n';
+		if (!DoEffectsNamesMatch(NativeAliasCase.m_pszAlias, NativeAliasCase.m_pszName) || !DoEffectsNamesMatch(NativeAliasCase.m_pszName, NativeAliasCase.m_pszAlias)) {
+			std::cerr << "Bidirectional matching failed Name=" << NativeAliasCase.m_pszName << '\\n';
 			return 1;
 		}
 	}
@@ -206,11 +223,6 @@ int main() {
 	return 0;
 }
 `;
-
-	const nMainPosition = strTestBody.indexOf("\nint main() {");
-	g_Assert.ok(nMainPosition >= 0, "The native alias program must have a main function");
-
-	return "\n// C++\n#include <cstddef>\n\n// STL\n#include <cctype>\n#include <iostream>\n#include <string>\n" + strTestBody.slice(0, nMainPosition) + vecHelpers.join("\n") + "\n" + strTestBody.slice(nMainPosition);
 }
 
 if (g_bPrintNativeAliasTest) {
@@ -220,7 +232,7 @@ if (g_bPrintNativeAliasTest) {
 
 function VerifyAliasContracts(strSource) {
 	const strHelper = GetFunctionSource("RemoveEffectsNormalizedMemberPrefix", strSource);
-	for (const strRequired of ["\"m_f\"", "DoesEffectsStringStartWith(strName, strMemberPrefix)", "std::isupper(chRoleFirstCharacter)", "std::isdigit(chRoleFirstCharacter)", "return NormalizeEffectsName(strName.substr(unMemberPrefixLength));"]) {
+	for (const strRequired of ["\"m_f\"", "strName.starts_with(strvMemberPrefix)", "std::isupper(chRoleFirstCharacter)", "std::isdigit(chRoleFirstCharacter)", "return NormalizeEffectsName(strName.substr(unMemberPrefixLength));"]) {
 		g_Assert.ok(strHelper.includes(strRequired), "Raw native member prefixes must retain role boundaries: " + strRequired);
 	}
 
@@ -229,47 +241,45 @@ function VerifyAliasContracts(strSource) {
 
 VerifyAliasContracts(g_strSource);
 
+const g_strAliasHelperSource = GetFunctionSource("RemoveEffectsNormalizedMemberPrefix");
 for (const strRequired of g_vecAliasMutations) {
-	const strOriginal = GetFunctionSource("RemoveEffectsNormalizedMemberPrefix");
-	const strMutated = strOriginal.replace(strRequired, "RemovedAliasContract");
-	g_Assert.notEqual(strMutated, strOriginal, "Mutation must change the alias helper");
-	g_Assert.throws(() => VerifyAliasContracts(g_strSource.replace(strOriginal, strMutated)), { name: "AssertionError" }, "Reject native alias prefix regression: " + strRequired);
+	const strMutated = g_strAliasHelperSource.replace(strRequired, "RemovedAliasContract");
+	g_Assert.notEqual(strMutated, g_strAliasHelperSource, "Mutation must change the alias helper");
+	g_Assert.throws(() => VerifyAliasContracts(g_strSource.replace(g_strAliasHelperSource, strMutated)), { name: "AssertionError" }, "Reject native alias prefix regression: " + strRequired);
 }
 
-for (const vecContract of g_vecContracts) {
-	const strFunctionName = vecContract[0];
-	const strRequiredSource = vecContract[1];
+for (const [strFunctionName, strRequiredSource] of g_vecContracts) {
 	g_Assert.ok(GetFunctionSource(strFunctionName).includes(strRequiredSource), strFunctionName + " must retain: " + strRequiredSource);
 }
 
-const g_strMetadata = GetFunctionSource("MakeEffectsTemporaryEntityObject");
+const g_strTemporaryEntityMetadataSource = GetFunctionSource("MakeEffectsTemporaryEntityObject");
 for (const strFieldName of ["Name", "ClassName", "ClassIndex", "TableName", "Size", "ServerClass", "Properties"]) {
-	g_Assert.ok(g_strMetadata.includes("SetRecordProperty(pIsolate, LocalContext, LocalTemporaryEntityObject, \"" + strFieldName + "\""), "Temporary-entity metadata must own field " + strFieldName);
+	g_Assert.ok(g_strTemporaryEntityMetadataSource.includes("SetRecordProperty(pIsolate, LocalContext, LocalTemporaryEntityObject, \"" + strFieldName + "\""), "Temporary-entity metadata must own field " + strFieldName);
 }
 
-g_Assert.ok(!/\bSet(?:String|Integer|Value)\(/.test(g_strMetadata), "Owned metadata must not invoke inherited setters");
+g_Assert.ok(!/\bSet(?:String|Integer|Value)\(/.test(g_strTemporaryEntityMetadataSource), "Owned metadata must not invoke inherited setters");
 
-const g_strCollector = GetFunctionSource("CollectEffectsSendProperties");
-g_Assert.ok(!g_strCollector.includes("LocalPropertiesArray->Set("), "Owned arrays must not invoke inherited numeric setters");
-g_Assert.ok(g_strCollector.indexOf("std::uint32_t unWriteIndex = unWriteIndexInOut;") < g_strCollector.indexOf("unWriteIndexInOut = unWriteIndex;"), "Commit the caller counter only after successful traversal");
+const g_strPropertyCollectorSource = GetFunctionSource("CollectEffectsSendProperties");
+g_Assert.ok(!g_strPropertyCollectorSource.includes("LocalPropertiesArray->Set("), "Owned arrays must not invoke inherited numeric setters");
+g_Assert.ok(g_strPropertyCollectorSource.indexOf("std::uint32_t unWriteIndex = unWriteIndexInOut;") < g_strPropertyCollectorSource.indexOf("unWriteIndexInOut = unWriteIndex;"), "Commit the caller counter only after successful traversal");
 
-const g_strComponents = GetFunctionSource("EffectsSetVectorComponents");
-g_Assert.ok(g_strComponents.indexOf("unComponentOffset > unSenderMemoryByteCount") < g_strComponents.indexOf("WriteEntityPropertiesScalarValue("), "Check complete component capacity before writing");
-g_Assert.ok(!g_strComponents.includes("std::memcpy("), "Component writes must use the checked scalar writer");
+const g_strComponentWriterSource = GetFunctionSource("EffectsSetVectorComponents");
+g_Assert.ok(g_strComponentWriterSource.indexOf("unComponentOffset > unSenderMemoryByteCount") < g_strComponentWriterSource.indexOf("WriteEntityPropertiesScalarValue("), "Check complete component capacity before writing");
+g_Assert.ok(!g_strComponentWriterSource.includes("std::memcpy("), "Component writes must use the checked scalar writer");
 
-// These caller checks cover capacity propagation, not the complete temporary-entity creation callback.
+// Verify that callers pass the native memory extent to the write helpers.
 g_Assert.equal((g_strSource.match(/EffectsSetVectorComponents\(pIsolate, LocalContext, pchSenderMemory, unSenderMemoryByteCount, pServerClass, PropertyInformation, LocalPropertyValue, bHandledAsVectorComponent\)/g) ?? []).length, 2);
 g_Assert.ok(g_strSource.includes("EffectsSetPropertyValue(pIsolate, LocalContext, pchSenderMemory, unSenderMemoryByteCount, pServerClass, PropertyInformation, LocalPropertyValue)"));
 g_Assert.ok(g_strSource.includes("ApplyEffectsPropertyValues(pIsolate, LocalContext, pchSenderMemory, unSenderSize, pServerClass, LocalPropertyValues)"));
 
-const g_strArrayWriter = GetFunctionSource("EffectsSetArrayValue");
-g_Assert.ok(g_strArrayWriter.indexOf("SendPropType const ArrayElementType") < g_strArrayWriter.indexOf("LocalInputArray->Get("), "Capture the checked element type before user getters");
-g_Assert.ok(/if \(!LocalInputArray->Get\([^\n]+\) \{\n\s+return false;/.test(g_strArrayWriter), "Stop processing immediately when an element getter throws");
+const g_strArrayWriterSource = GetFunctionSource("EffectsSetArrayValue");
+g_Assert.ok(g_strArrayWriterSource.indexOf("SendPropType const ArrayElementType") < g_strArrayWriterSource.indexOf("LocalInputArray->Get("), "Capture the checked element type before user getters");
+g_Assert.ok(/if \(!LocalInputArray->Get\([^\n]+\) \{\n\s+return false;/.test(g_strArrayWriterSource), "Stop processing immediately when an element getter throws");
 g_Assert.equal((GetFunctionSource("ApplyEffectsPropertyValues").match(/PropertyFailure\.ReThrow\(\);/g) ?? []).length, 5, "Preserve lower-level errors, newly created diagnostics and the native-unwind rethrow");
 
 function VerifyCallbackContracts(strSource) {
-	for (const vecContract of g_vecCallbackContracts) {
-		g_Assert.ok(GetFunctionSource(vecContract[0], strSource).includes(vecContract[1]), vecContract[0] + " must retain: " + vecContract[1]);
+	for (const [strFunctionName, strRequiredSource] of g_vecCallbackContracts) {
+		g_Assert.ok(GetFunctionSource(strFunctionName, strSource).includes(strRequiredSource), strFunctionName + " must retain: " + strRequiredSource);
 	}
 
 	const strCreate = GetFunctionSource("CreateTemporaryEntityCallback", strSource);
@@ -302,13 +312,14 @@ const g_vecCallbackMutations = [
 	["GetInterfaceRecordCallback", "v8::BigInt::NewFromUnsigned(", "v8::Number::New("],
 	["FindEffectsServerClass", "EntityPropertiesIsRecordStorageRangeValid(pServerGameDLL, sizeof(IServerGameDLL), alignof(IServerGameDLL))", "pServerGameDLL"],
 ];
-for (const vecMutation of g_vecCallbackMutations) {
-	const strOriginal = GetFunctionSource(vecMutation[0]);
-	g_Assert.ok(strOriginal.includes(vecMutation[1]), "Mutation must change actual source: " + vecMutation[0]);
-	const strMutated = strOriginal.replace(vecMutation[1], vecMutation[2]);
-	g_Assert.notEqual(strMutated, strOriginal, "Mutation must change callback bytes: " + vecMutation[0]);
+
+for (const [strFunctionName, strRequiredSource, strReplacement] of g_vecCallbackMutations) {
+	const strOriginal = GetFunctionSource(strFunctionName);
+	g_Assert.ok(strOriginal.includes(strRequiredSource), "Mutation must change actual source: " + strFunctionName);
+	const strMutated = strOriginal.replace(strRequiredSource, strReplacement);
+	g_Assert.notEqual(strMutated, strOriginal, "Mutation must change callback bytes: " + strFunctionName);
 	const strMutatedSource = g_strSource.replace(strOriginal, strMutated);
-	g_Assert.throws(() => VerifyCallbackContracts(strMutatedSource), { name: "AssertionError" }, "Reject callback contract regression: " + vecMutation[0]);
+	g_Assert.throws(() => VerifyCallbackContracts(strMutatedSource), { name: "AssertionError" }, "Reject callback contract regression: " + strFunctionName);
 }
 
-console.log("effects native field contracts smoke passed (" + (g_vecContracts.length + g_vecCallbackContracts.length) + " source contracts, ordering/ownership checks, " + g_vecCallbackMutations.length + " callback mutations, " + g_vecAliasMutations.length + " alias mutations; native execution is a separate check).");
+console.log("effects native field contracts smoke passed (" + (g_vecContracts.length + g_vecCallbackContracts.length) + " source contracts, ordering/ownership checks, " + g_vecCallbackMutations.length + " callback mutations, " + g_vecAliasMutations.length + " alias mutations).");

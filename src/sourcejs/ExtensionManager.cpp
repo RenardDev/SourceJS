@@ -18,13 +18,19 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <memory>
-#include <sstream>
+#include <string_view>
 #include <type_traits>
 
+// Third-party
+#include <rapidjson/document.h>
+
 // Project
+#if !defined(SOURCEJS_EXTENSION_TEST_NO_MCP)
+#include "sourcejs/Application.h"
+#endif
+#include "sourcejs/LoadPath.h"
 #include "sourcejs/Log.h"
 #include "sourcejs/ManagerManifest.h"
 #include "sourcejs/ManagerState.h"
@@ -41,6 +47,14 @@ namespace SourceJS {
 		constexpr std::uint32_t kMaximumExtensionModuleCount = 128;
 		constexpr std::uint32_t kMaximumExtensionFunctionCount = 256;
 		constexpr std::size_t kExtensionNameCapacity = 256;
+		constexpr char kDisabledExtensionDirectoryName[] = "disabled";
+		constexpr std::string_view kDisabledExtensionPrefix = "disabled/";
+		constexpr char kDisabledStateKey[] = "Disabled";
+#if defined(_WIN32)
+		constexpr char kLibrarySuffix[] = ".dll";
+#else
+		constexpr char kLibrarySuffix[] = ".so";
+#endif
 
 		struct ExtensionLifecycleScope {
 			bool& m_bChanging;
@@ -55,8 +69,8 @@ namespace SourceJS {
 				return false;
 			}
 
-			for (std::size_t unCharacterIndex = 0; unCharacterIndex < strText.size(); ++unCharacterIndex) {
-				if (!std::isdigit(static_cast<unsigned char>(strText[unCharacterIndex]))) {
+			for (auto const& chCharacter : strText) {
+				if (!std::isdigit(static_cast<unsigned char>(chCharacter))) {
 					return false;
 				}
 			}
@@ -64,116 +78,64 @@ namespace SourceJS {
 			return true;
 		}
 
-		bool ReadTextFile(std::filesystem::path const& PathFile, std::string& strTextOut) {
-			constexpr std::size_t kReadBufferByteCount = 4096;
-
-			std::ifstream InputFile(PathFile, std::ios::binary);
-			if (!InputFile) {
+		bool ReadExtensionDisabledState(std::filesystem::path const& PathState, std::string const& strName, bool& bDisabledOut) {
+			rapidjson::Document Document = ReadManagerState(PathState);
+			if (!Document.IsObject()) {
 				return false;
 			}
 
-			std::string strText {};
-			char arrBuffer[kReadBufferByteCount] {};
-			while (InputFile) {
-				InputFile.read(arrBuffer, static_cast<std::streamsize>(kReadBufferByteCount));
-				const std::streamsize nByteCount = InputFile.gcount();
-				if (nByteCount > 0) {
-					strText.append(arrBuffer, static_cast<std::size_t>(nByteCount));
-				}
+			auto itEntry = Document.FindMember(strName.c_str());
+			if (itEntry == Document.MemberEnd()) {
+				bDisabledOut = false;
+				return true;
 			}
 
-			if (!InputFile.eof() || InputFile.bad()) {
+			if (!itEntry->value.IsObject()) {
 				return false;
 			}
 
-			strTextOut = std::move(strText);
+			auto itDisabled = itEntry->value.FindMember(kDisabledStateKey);
+			if (itDisabled == itEntry->value.MemberEnd()) {
+				bDisabledOut = false;
+				return true;
+			}
+
+			if (!itDisabled->value.IsBool()) {
+				return false;
+			}
+
+			bDisabledOut = itDisabled->value.GetBool();
 
 			return true;
 		}
 
-		std::string ReadManifestString(std::filesystem::path const& PathManifest, std::string const& strKey, std::string const& strFallback) {
-			std::string strManifest {};
-			if (!ReadTextFile(PathManifest, strManifest)) {
-				return strFallback;
-			}
-
-			std::string const strKeyNeedle = "\"" + strKey + "\"";
-			const std::size_t unKeyOffset = strManifest.find(strKeyNeedle);
-			if (unKeyOffset == std::string::npos) {
-				return strFallback;
-			}
-
-			const std::size_t unColonOffset = strManifest.find(':', unKeyOffset + strKeyNeedle.size());
-			if (unColonOffset == std::string::npos) {
-				return strFallback;
-			}
-
-			const std::size_t unValueStart = strManifest.find('"', unColonOffset + 1);
-			if (unValueStart == std::string::npos) {
-				return strFallback;
-			}
-
-			std::string strValue {};
-			if (!Detail::DecodeManifestString(strManifest, unValueStart, strValue)) {
-				return strFallback;
-			}
-
-			return strValue;
-		}
-
-		bool ReadManifestBoolean(std::filesystem::path const& PathManifest, std::string const& strKey, const bool bFallback) {
-			constexpr char kTrueText[] = "true";
-			constexpr char kFalseText[] = "false";
-
-			std::string strManifest {};
-			if (!ReadTextFile(PathManifest, strManifest)) {
-				return bFallback;
-			}
-
-			std::string const strKeyNeedle = "\"" + strKey + "\"";
-			const std::size_t unKeyOffset = strManifest.find(strKeyNeedle);
-			if (unKeyOffset == std::string::npos) {
-				return bFallback;
-			}
-
-			const std::size_t unColonOffset = strManifest.find(':', unKeyOffset + strKeyNeedle.size());
-			if (unColonOffset == std::string::npos) {
-				return bFallback;
-			}
-
-			std::size_t unValueOffset = unColonOffset + 1;
-			while ((unValueOffset < strManifest.size()) && std::isspace(static_cast<unsigned char>(strManifest[unValueOffset]))) {
-				++unValueOffset;
-			}
-
-			if (strManifest.compare(unValueOffset, sizeof(kTrueText) - 1, kTrueText) == 0) {
-				return true;
-			}
-
-			if (strManifest.compare(unValueOffset, sizeof(kFalseText) - 1, kFalseText) == 0) {
+		bool WriteExtensionDisabledState(std::filesystem::path const& PathState, std::string const& strName, const bool bDisabled) {
+			rapidjson::Document Document = ReadManagerState(PathState);
+			if (!Document.IsObject() || strName.empty()) {
 				return false;
 			}
 
-			return bFallback;
-		}
+			auto itEntry = Document.FindMember(strName.c_str());
+			if (itEntry == Document.MemberEnd()) {
+				rapidjson::Value Key(strName.c_str(), Document.GetAllocator());
+				rapidjson::Value Entry(rapidjson::kObjectType);
+				Entry.AddMember(kDisabledStateKey, bDisabled, Document.GetAllocator());
+				Document.AddMember(Key, Entry, Document.GetAllocator());
 
-		bool ContainsExtensionName(std::vector<std::string> const& vecExtensionNames, std::string const& strExtensionName) noexcept {
-			for (std::size_t unExtensionIndex = 0; unExtensionIndex < vecExtensionNames.size(); ++unExtensionIndex) {
-				if (vecExtensionNames[unExtensionIndex] == strExtensionName) {
-					return true;
+			} else {
+				if (!itEntry->value.IsObject()) {
+					return false;
+				}
+
+				auto itDisabled = itEntry->value.FindMember(kDisabledStateKey);
+				if (itDisabled == itEntry->value.MemberEnd()) {
+					itEntry->value.AddMember(kDisabledStateKey, bDisabled, Document.GetAllocator());
+				} else {
+					itDisabled->value.SetBool(bDisabled);
 				}
 			}
 
-			return false;
-		}
-
-		void RemoveExtensionName(std::vector<std::string>& vecExtensionNames, std::string const& strExtensionName) {
-			for (std::size_t unExtensionIndex = 0; unExtensionIndex < vecExtensionNames.size(); ++unExtensionIndex) {
-				if (vecExtensionNames[unExtensionIndex] == strExtensionName) {
-					vecExtensionNames.erase(vecExtensionNames.begin() + static_cast<std::ptrdiff_t>(unExtensionIndex));
-					return;
-				}
-			}
+			return WriteManagerState(PathState, Document);
 		}
 
 		void LogExtensionMessage(char const* const pszMessage) noexcept {
@@ -203,6 +165,10 @@ namespace SourceJS {
 			return true;
 		}
 
+		bool IsASCIIAlphanumeric(const unsigned char chCharacter) noexcept {
+			return ((chCharacter >= 'A') && (chCharacter <= 'Z')) || ((chCharacter >= 'a') && (chCharacter <= 'z')) || ((chCharacter >= '0') && (chCharacter <= '9'));
+		}
+
 		bool IsValidExtensionModuleName(std::string const& strModuleName) noexcept {
 			if (strModuleName.empty() || (strModuleName.size() >= kExtensionNameCapacity) || (strModuleName.front() == '/') || (strModuleName.back() == '/')) {
 				return false;
@@ -212,8 +178,7 @@ namespace SourceJS {
 			for (std::size_t unCharacterIndex = 0; unCharacterIndex <= strModuleName.size(); ++unCharacterIndex) {
 				if ((unCharacterIndex < strModuleName.size()) && (strModuleName[unCharacterIndex] != '/')) {
 					const unsigned char chCharacter = static_cast<unsigned char>(strModuleName[unCharacterIndex]);
-					const bool bIsASCIIAlphaNumeric = ((chCharacter >= 'A') && (chCharacter <= 'Z')) || ((chCharacter >= 'a') && (chCharacter <= 'z')) || ((chCharacter >= '0') && (chCharacter <= '9'));
-					if (!bIsASCIIAlphaNumeric && (chCharacter != '_') && (chCharacter != '-') && (chCharacter != '.')) {
+					if (!IsASCIIAlphanumeric(chCharacter) && (chCharacter != '_') && (chCharacter != '-') && (chCharacter != '.')) {
 						return false;
 					}
 
@@ -234,14 +199,12 @@ namespace SourceJS {
 		}
 
 		bool IsValidExtensionName(std::string const& strExtensionName) noexcept {
-			if (strExtensionName.empty() || (strExtensionName == ".") || (strExtensionName == "..")) {
+			if (strExtensionName.empty() || (strExtensionName == ".") || (strExtensionName == "..") || (strExtensionName == kDisabledExtensionDirectoryName)) {
 				return false;
 			}
 
-			for (std::size_t unCharacterIndex = 0; unCharacterIndex < strExtensionName.size(); ++unCharacterIndex) {
-				const unsigned char chCharacter = static_cast<unsigned char>(strExtensionName[unCharacterIndex]);
-				const bool bIsASCIIAlphaNumeric = ((chCharacter >= 'A') && (chCharacter <= 'Z')) || ((chCharacter >= 'a') && (chCharacter <= 'z')) || ((chCharacter >= '0') && (chCharacter <= '9'));
-				if (!bIsASCIIAlphaNumeric && (chCharacter != '_') && (chCharacter != '-') && (chCharacter != '.')) {
+			for (auto const& chCharacter : strExtensionName) {
+				if (!IsASCIIAlphanumeric(static_cast<unsigned char>(chCharacter)) && (chCharacter != '_') && (chCharacter != '-') && (chCharacter != '.')) {
 					return false;
 				}
 			}
@@ -249,13 +212,17 @@ namespace SourceJS {
 			return true;
 		}
 
+		std::string GetExtensionLoadSelector(ExtensionRecord const& Extension) {
+			return Extension.m_bDisabledDirectory ? (std::string(kDisabledExtensionPrefix) + Extension.m_strName) : Extension.m_strName;
+		}
+
 		bool IsValidExtensionFunctionName(std::string const& strName) noexcept {
 			if (strName.empty() || (strName.front() < 'A') || (strName.front() > 'Z')) {
 				return false;
 			}
 
-			for (const char chCharacter : strName) {
-				if (!((chCharacter >= 'A') && (chCharacter <= 'Z')) && !((chCharacter >= 'a') && (chCharacter <= 'z')) && !((chCharacter >= '0') && (chCharacter <= '9')) && (chCharacter != '_')) {
+			for (auto const& chCharacter : strName) {
+				if (!IsASCIIAlphanumeric(static_cast<unsigned char>(chCharacter)) && (chCharacter != '_')) {
 					return false;
 				}
 			}
@@ -293,7 +260,10 @@ namespace SourceJS {
 				}
 
 				ExtensionNativeModule ModuleRecord {};
-				if (!Module.m_pFunctions || (Module.m_unFunctionCount == 0) || (Module.m_unFunctionCount > kMaximumExtensionFunctionCount) || (Module.m_unFunctionCount > (std::numeric_limits<std::uint64_t>::max() - unBindingID)) || !CopyBoundedExtensionText(Module.m_pszName, kExtensionNameCapacity, ModuleRecord.m_strName) || !IsValidExtensionModuleName(ModuleRecord.m_strName)) {
+				if (!Module.m_pFunctions || (Module.m_unFunctionCount == 0) || (Module.m_unFunctionCount > kMaximumExtensionFunctionCount)
+					|| (Module.m_unFunctionCount > (std::numeric_limits<std::uint64_t>::max() - unBindingID))
+					|| !CopyBoundedExtensionText(Module.m_pszName, kExtensionNameCapacity, ModuleRecord.m_strName)
+					|| !IsValidExtensionModuleName(ModuleRecord.m_strName)) {
 					return false;
 				}
 
@@ -334,12 +304,6 @@ namespace SourceJS {
 		}
 
 		std::filesystem::path BuildDefaultBinaryPath(std::filesystem::path const& PathDirectory, std::string const& strExtensionName) {
-#if defined(_WIN32)
-			constexpr char const* kLibrarySuffix = ".dll";
-#else
-			constexpr char const* kLibrarySuffix = ".so";
-#endif
-
 			std::string const strPlatformDirectory = std::string(SOURCEJS_TARGET_PLATFORM) + "-" + SOURCEJS_TARGET_ARCH;
 			std::filesystem::path const PathPlatformBinary = PathDirectory / "bin" / strPlatformDirectory / (strExtensionName + kLibrarySuffix);
 			if (std::filesystem::exists(PathPlatformBinary)) {
@@ -374,7 +338,6 @@ namespace SourceJS {
 		m_pPlatform = pPlatform;
 		m_InvalidateModules = InvalidateModules;
 		m_pInvalidationData = pInvalidationData;
-		LoadState();
 
 		LoadAll();
 	}
@@ -385,14 +348,12 @@ namespace SourceJS {
 		}
 
 		UnloadAll();
-		SaveState();
 
 		if (!m_vecExtensions.empty()) {
 			LogError("ExtensionManager.Shutdown failed RemainingExtensions=%zu.", m_vecExtensions.size());
 			return;
 		}
 
-		m_vecDisabledExtensionNames.clear();
 		m_pRuntimePaths = nullptr;
 		m_pPlatform = nullptr;
 		m_InvalidateModules = nullptr;
@@ -413,22 +374,16 @@ namespace SourceJS {
 		}
 
 		std::vector<std::string> const vecExtensionNames = DiscoverNames();
-		for (std::size_t unExtensionIndex = 0; unExtensionIndex < vecExtensionNames.size(); ++unExtensionIndex) {
-			std::string const& strExtensionName = vecExtensionNames[unExtensionIndex];
-			if (IsDisabledInState(strExtensionName)) {
-				continue;
-			}
-
-			ExtensionRecord ExtensionCandidate {};
-			if (BuildRecord(strExtensionName, ExtensionCandidate) && !ExtensionCandidate.m_bAutoLoad) {
-				continue;
-			}
-
-			Load(strExtensionName);
+		for (auto const& strExtensionName : vecExtensionNames) {
+			LoadWithPolicy(strExtensionName, true);
 		}
 	}
 
 	bool ExtensionManager::Load(std::string const& strSelector) {
+		return LoadWithPolicy(strSelector, false);
+	}
+
+	bool ExtensionManager::LoadWithPolicy(std::string const& strSelector, const bool bAutoloadOnly) {
 		if (m_bChanging) {
 			LogWarning("ExtensionManager.Load rejected: extension lifecycle callback is active.");
 			return false;
@@ -444,39 +399,64 @@ namespace SourceJS {
 			return false;
 		}
 
-		auto* const pLoadedExtension = ResolveByName(strSelector);
+		const bool bDisabledDirectory = strSelector.starts_with(kDisabledExtensionPrefix);
+		std::string const strName = bDisabledDirectory ? strSelector.substr(kDisabledExtensionPrefix.size()) : strSelector;
+		if (!IsValidExtensionName(strName) || IsDecimalText(strName) || (bAutoloadOnly && bDisabledDirectory)) {
+			LogWarning("ExtensionManager.Load rejected Selector=\"%s\".", strSelector.c_str());
+			return false;
+		}
+
+		auto* const pLoadedExtension = ResolveByName(strName);
 		if (pLoadedExtension) {
+			if (pLoadedExtension->m_bDisabledDirectory != bDisabledDirectory) {
+				if (!bAutoloadOnly) {
+					LogWarning("ExtensionManager.Load rejected Selector=\"%s\": another copy is loaded.", strSelector.c_str());
+				}
+
+				return false;
+			}
+
 			if (!pLoadedExtension->m_bLoaded) {
 				LogWarning("ExtensionManager.Load rejected Extension=\"%s\": previous unload has not completed.", strSelector.c_str());
 				return false;
 			}
 
-			LogInfo("ExtensionManager.Load already loaded Extension=\"%s\".", pLoadedExtension->m_strName.c_str());
+			if (!bAutoloadOnly || pLoadedExtension->m_bAutoLoad) {
+				LogInfo("ExtensionManager.Load already loaded Extension=\"%s\".", pLoadedExtension->m_strName.c_str());
+			}
+
 			return true;
 		}
 
 		ExtensionRecord ExtensionCandidate {};
-		if (!BuildRecord(strSelector, ExtensionCandidate)) {
+		if (!BuildRecord(strName, bDisabledDirectory, ExtensionCandidate)) {
 			LogWarning("ExtensionManager.Load not found Selector=\"%s\".", strSelector.c_str());
 			return false;
 		}
 
-		if (!ExtensionCandidate.m_bEnabled) {
+		if (bAutoloadOnly && !ExtensionCandidate.m_bAutoLoad) {
+			return false;
+		}
+
+		if (bAutoloadOnly && !ExtensionCandidate.m_bEnabled) {
 			LogWarning("ExtensionManager.Load disabled Extension=\"%s\".", ExtensionCandidate.m_strName.c_str());
 			return false;
 		}
 
+		std::filesystem::path PathBinary = LoadPath::ResolveFileWithExtension(ExtensionCandidate.m_PathDirectory, ExtensionCandidate.m_PathBinary, kLibrarySuffix);
+		if (PathBinary.empty()) {
+			LogError("ExtensionManager.Load failed Path=\"%s\" Reason=\"Expected a %s file within the extension directory\"", ExtensionCandidate.m_PathBinary.string().c_str(), kLibrarySuffix);
+			return false;
+		}
+
+		static_assert(std::is_nothrow_move_constructible_v<ExtensionRecord>, "Extension rollback requires nonthrowing record moves.");
+
+		ExtensionCandidate.m_PathBinary = std::move(PathBinary);
 		m_bChanging = true;
 		ExtensionLifecycleScope LifecycleScope { m_bChanging };
 		m_vecExtensions.reserve(m_vecExtensions.size() + 1);
 
 		std::string const strExtensionName = ExtensionCandidate.m_strName;
-		void* const hLibraryHandle = OpenLibrary(ExtensionCandidate.m_PathBinary);
-		if (!hLibraryHandle) {
-			LogError("ExtensionManager.Load failed Path=\"%s\".", ExtensionCandidate.m_PathBinary.string().c_str());
-			return false;
-		}
-
 		SOURCEJS_EXTENSION_API ExtensionAPI {};
 		bool bLoadCompleted = false;
 		auto ReleaseLibrary = [this, &ExtensionCandidate, &ExtensionAPI, &bLoadCompleted, &strExtensionName](void* const hOwnedLibrary) noexcept {
@@ -499,8 +479,13 @@ namespace SourceJS {
 				m_vecExtensions.push_back(std::move(ExtensionCandidate));
 			}
 		};
-		std::unique_ptr<void, decltype(ReleaseLibrary)> pLibraryOwner(hLibraryHandle, ReleaseLibrary);
+		std::unique_ptr<void, decltype(ReleaseLibrary)> pLibraryOwner(OpenLibrary(ExtensionCandidate.m_PathBinary), ReleaseLibrary);
+		if (!pLibraryOwner) {
+			LogError("ExtensionManager.Load failed Path=\"%s\".", ExtensionCandidate.m_PathBinary.string().c_str());
+			return false;
+		}
 
+		void* const hLibraryHandle = pLibraryOwner.get();
 		for (auto const& Extension : m_vecExtensions) {
 			if (Extension.m_hLibraryHandle == hLibraryHandle) {
 				LogError("ExtensionManager.Load rejected Extension=\"%s\": native library is already registered as Extension=\"%s\".", strExtensionName.c_str(), Extension.m_strName.c_str());
@@ -529,7 +514,9 @@ namespace SourceJS {
 		}
 
 		std::string strV8ABI {};
-		if ((ExtensionAPI.m_unABIVersion != SOURCEJS_EXTENSION_ABI_VERSION) || (ExtensionAPI.m_unSize != sizeof(ExtensionAPI)) || !CopyBoundedExtensionText(ExtensionAPI.m_pszV8ABI, sizeof(SOURCEJS_EXTENSION_V8_ABI), strV8ABI) || (strV8ABI != SOURCEJS_EXTENSION_V8_ABI)) {
+		if ((ExtensionAPI.m_unABIVersion != SOURCEJS_EXTENSION_ABI_VERSION) || (ExtensionAPI.m_unSize != sizeof(ExtensionAPI))
+			|| !CopyBoundedExtensionText(ExtensionAPI.m_pszV8ABI, sizeof(SOURCEJS_EXTENSION_V8_ABI), strV8ABI)
+			|| (strV8ABI != SOURCEJS_EXTENSION_V8_ABI)) {
 			LogError("ExtensionManager.Load native V8 ABI mismatch Extension=\"%s\"; rebuild against this SourceJS build.", strExtensionName.c_str());
 			return false;
 		}
@@ -560,6 +547,9 @@ namespace SourceJS {
 		pLibraryOwner.release();
 
 		LogInfo("ExtensionManager.Load loaded Extension=\"%s\".", strExtensionName.c_str());
+#if !defined(SOURCEJS_EXTENSION_TEST_NO_MCP)
+		g_Application.GetMCPServer().NotifyResourceUpdated("sourcejs://extensions");
+#endif
 
 		return true;
 	}
@@ -587,6 +577,9 @@ namespace SourceJS {
 		if (m_InvalidateModules) {
 			m_InvalidateModules(m_pInvalidationData, strExtensionName);
 		}
+#if !defined(SOURCEJS_EXTENSION_TEST_NO_MCP)
+		g_Application.GetMCPServer().UnregisterDynamicTools("extension:" + strExtensionName);
+#endif
 
 		pExtension->m_bLoaded = false;
 
@@ -609,13 +602,15 @@ namespace SourceJS {
 		}
 
 		const bool bRecordRemoved = RemoveRecord(strExtensionName);
-
 		if (!bRecordRemoved) {
 			LogError("ExtensionManager.Unload failed to remove Extension=\"%s\".", strExtensionName.c_str());
 			return false;
 		}
 
 		LogInfo("ExtensionManager.Unload unloaded Extension=\"%s\".", strExtensionName.c_str());
+#if !defined(SOURCEJS_EXTENSION_TEST_NO_MCP)
+		g_Application.GetMCPServer().NotifyResourceUpdated("sourcejs://extensions");
+#endif
 
 		return true;
 	}
@@ -627,24 +622,24 @@ namespace SourceJS {
 			return false;
 		}
 
-		std::string const strExtensionName = pExtension->m_strName;
-		if (!Unload(strExtensionName)) {
+		std::string const strLoadSelector = GetExtensionLoadSelector(*pExtension);
+		if (!Unload(strLoadSelector)) {
 			return false;
 		}
 
-		return Load(strExtensionName);
+		return Load(strLoadSelector);
 	}
 
 	void ExtensionManager::UnloadAll() {
 		std::vector<std::string> vecExtensionNames {};
 		vecExtensionNames.reserve(m_vecExtensions.size());
-		for (std::size_t unExtensionIndex = 0; unExtensionIndex < m_vecExtensions.size(); ++unExtensionIndex) {
-			vecExtensionNames.push_back(m_vecExtensions[unExtensionIndex].m_strName);
+		for (auto const& Extension : m_vecExtensions) {
+			vecExtensionNames.push_back(GetExtensionLoadSelector(Extension));
 		}
 
 		// Each unload is independent; continue cleaning up after individual failures.
-		for (std::size_t unExtensionIndex = 0; unExtensionIndex < vecExtensionNames.size(); ++unExtensionIndex) {
-			Unload(vecExtensionNames[unExtensionIndex]);
+		for (auto const& strExtensionName : vecExtensionNames) {
+			Unload(strExtensionName);
 		}
 	}
 
@@ -660,34 +655,24 @@ namespace SourceJS {
 			return false;
 		}
 
-		std::string strExtensionName {};
 		auto* const pLoadedExtension = Resolve(strSelector);
-		if (pLoadedExtension) {
-			strExtensionName = pLoadedExtension->m_strName;
-
-		} else if (!IsDecimalText(strSelector)) {
-			ExtensionRecord ExtensionCandidate {};
-			if (BuildRecord(strSelector, ExtensionCandidate)) {
-				strExtensionName = ExtensionCandidate.m_strName;
-			}
-		}
-
-		if (strExtensionName.empty()) {
+		std::string const strLoadSelector = pLoadedExtension ? GetExtensionLoadSelector(*pLoadedExtension) : strSelector;
+		const bool bDisabledDirectory = strLoadSelector.starts_with(kDisabledExtensionPrefix);
+		std::string const strExtensionName = bDisabledDirectory ? strLoadSelector.substr(kDisabledExtensionPrefix.size()) : strLoadSelector;
+		if (!pLoadedExtension && (IsDecimalText(strExtensionName) || ResolveByName(strExtensionName) || ResolveDirectoryByName(strExtensionName, bDisabledDirectory).empty())) {
 			LogWarning("ExtensionManager.Disable not found Selector=\"%s\".", strSelector.c_str());
 			return false;
 		}
 
-		if (pLoadedExtension) {
-			if (!Unload(strExtensionName)) {
-				return false;
-			}
+		if (pLoadedExtension && !Unload(strLoadSelector)) {
+			return false;
 		}
 
-		if (!ContainsExtensionName(m_vecDisabledExtensionNames, strExtensionName)) {
-			m_vecDisabledExtensionNames.push_back(strExtensionName);
+		std::filesystem::path const PathState = m_pRuntimePaths->GetDataPath() / "ExtensionsState.json";
+		if (!WriteExtensionDisabledState(PathState, strExtensionName, true)) {
+			LogError("ExtensionManager.Disable failed to save state Path=\"%s\".", PathState.string().c_str());
+			return false;
 		}
-
-		SaveState();
 
 		LogInfo("ExtensionManager.Disable disabled Extension=\"%s\".", strExtensionName.c_str());
 
@@ -700,26 +685,28 @@ namespace SourceJS {
 			return false;
 		}
 
-		std::string strExtensionName {};
 		auto* const pLoadedExtension = Resolve(strSelector);
-		if (pLoadedExtension) {
-			strExtensionName = pLoadedExtension->m_strName;
-
-		} else if (!IsDecimalText(strSelector)) {
-			strExtensionName = strSelector;
-		}
-
-		if (strExtensionName.empty()) {
+		std::string const strLoadSelector = pLoadedExtension ? GetExtensionLoadSelector(*pLoadedExtension) : strSelector;
+		const bool bDisabledDirectory = strLoadSelector.starts_with(kDisabledExtensionPrefix);
+		std::string const strExtensionName = bDisabledDirectory ? strLoadSelector.substr(kDisabledExtensionPrefix.size()) : strLoadSelector;
+		if (!pLoadedExtension && (IsDecimalText(strExtensionName) || ResolveByName(strExtensionName) || ResolveDirectoryByName(strExtensionName, bDisabledDirectory).empty())) {
 			LogWarning("ExtensionManager.Enable not found Selector=\"%s\".", strSelector.c_str());
 			return false;
 		}
 
-		RemoveExtensionName(m_vecDisabledExtensionNames, strExtensionName);
-		SaveState();
+		std::filesystem::path const PathState = m_pRuntimePaths->GetDataPath() / "ExtensionsState.json";
+		if (!WriteExtensionDisabledState(PathState, strExtensionName, false)) {
+			LogError("ExtensionManager.Enable failed to save state Path=\"%s\".", PathState.string().c_str());
+			return false;
+		}
+
+		if (pLoadedExtension) {
+			pLoadedExtension->m_bEnabled = true;
+		}
 
 		LogInfo("ExtensionManager.Enable enabled Extension=\"%s\".", strExtensionName.c_str());
 
-		return Load(strExtensionName);
+		return Load(strLoadSelector);
 	}
 
 	std::vector<std::string> ExtensionManager::List() const {
@@ -728,12 +715,9 @@ namespace SourceJS {
 
 		for (std::size_t unExtensionIndex = 0; unExtensionIndex < m_vecExtensions.size(); ++unExtensionIndex) {
 			ExtensionRecord const& ExtensionInformation = m_vecExtensions[unExtensionIndex];
-
-			std::ostringstream OutputStream {};
-
-			OutputStream << (unExtensionIndex + 1) << ". " << ExtensionInformation.m_strName << (ExtensionInformation.m_bLoaded ? " [loaded, " : " [cleanup pending, ") << (ExtensionInformation.m_bEnabled ? "enabled" : "disabled") << "] " << ExtensionInformation.m_PathBinary.string();
-
-			vecOutputLines.push_back(OutputStream.str());
+			std::filesystem::path const PathDirectoryParent = ExtensionInformation.m_PathDirectory.parent_path();
+			std::filesystem::path const PathExtensionRoot = ExtensionInformation.m_bDisabledDirectory ? PathDirectoryParent.parent_path() : PathDirectoryParent;
+			vecOutputLines.push_back(FormatManagerListLine(unExtensionIndex + 1, ExtensionInformation.m_strName, ExtensionInformation.m_strVersion, ExtensionInformation.m_strAuthor, PathExtensionRoot, ExtensionInformation.m_PathBinary, !ExtensionInformation.m_bLoaded));
 		}
 
 		if (vecOutputLines.empty()) {
@@ -770,6 +754,7 @@ namespace SourceJS {
 			}
 
 			for (auto const& Module : ExtensionInformation.m_vecNativeModules) {
+				// The loader commits only nonempty function lists with contiguous binding IDs.
 				const std::uint64_t unFirstID = Module.m_vecFunctions.front().m_unID;
 				if ((unID < unFirstID) || (unID > Module.m_vecFunctions.back().m_unID)) {
 					continue;
@@ -798,9 +783,15 @@ namespace SourceJS {
 			}
 		}
 
-		for (std::size_t unExtensionIndex = 0; unExtensionIndex < m_vecExtensions.size(); ++unExtensionIndex) {
-			if (m_vecExtensions[unExtensionIndex].m_strName == strSelector) {
-				return &m_vecExtensions[unExtensionIndex];
+		std::string_view strvName = strSelector;
+		const bool bDisabledDirectory = strvName.starts_with(kDisabledExtensionPrefix);
+		if (bDisabledDirectory) {
+			strvName.remove_prefix(kDisabledExtensionPrefix.size());
+		}
+
+		for (auto& Extension : m_vecExtensions) {
+			if ((Extension.m_strName == strvName) && (Extension.m_bDisabledDirectory == bDisabledDirectory)) {
+				return &Extension;
 			}
 		}
 
@@ -808,86 +799,84 @@ namespace SourceJS {
 	}
 
 	ExtensionRecord* ExtensionManager::ResolveByName(std::string const& strExtensionName) noexcept {
-		for (std::size_t unExtensionIndex = 0; unExtensionIndex < m_vecExtensions.size(); ++unExtensionIndex) {
-			if (m_vecExtensions[unExtensionIndex].m_strName == strExtensionName) {
-				return &m_vecExtensions[unExtensionIndex];
+		for (auto& Extension : m_vecExtensions) {
+			if (Extension.m_strName == strExtensionName) {
+				return &Extension;
 			}
 		}
 
 		return nullptr;
 	}
 
-	bool ExtensionManager::IsDisabledInState(std::string const& strExtensionName) const noexcept {
-		return ContainsExtensionName(m_vecDisabledExtensionNames, strExtensionName);
+	std::filesystem::path ExtensionManager::ResolveDirectoryByName(std::string const& strExtensionName, const bool bDisabledDirectory) const {
+		if (!m_pRuntimePaths || !IsValidExtensionName(strExtensionName)) {
+			return {};
+		}
+
+		std::filesystem::path const PathExtensionRoot = m_pRuntimePaths->GetExtensionRootPath();
+		std::filesystem::path const PathManagedRoot = LoadPath::ResolveDirectory(PathExtensionRoot);
+		if (PathManagedRoot.empty()) {
+			return {};
+		}
+
+		if (!bDisabledDirectory) {
+			return LoadPath::ResolveDirectory(PathManagedRoot / strExtensionName);
+		}
+
+		std::filesystem::path const PathDisabledRoot = LoadPath::ResolveDirectory(PathManagedRoot / kDisabledExtensionDirectoryName);
+		if (PathDisabledRoot.empty()) {
+			return {};
+		}
+
+		return LoadPath::ResolveDirectory(PathDisabledRoot / strExtensionName);
 	}
 
-	bool ExtensionManager::BuildRecord(std::string const& strExtensionName, ExtensionRecord& ExtensionRecordOut) const {
+	bool ExtensionManager::BuildRecord(std::string const& strExtensionName, const bool bDisabledDirectory, ExtensionRecord& ExtensionRecordOut) const {
 		static_assert(std::is_nothrow_move_assignable_v<ExtensionRecord>, "Extension records must commit without throwing.");
 
-		if (!m_pRuntimePaths || !IsValidExtensionName(strExtensionName)) {
+		std::filesystem::path const PathExtensionDirectory = ResolveDirectoryByName(strExtensionName, bDisabledDirectory);
+		if (PathExtensionDirectory.empty()) {
 			return false;
 		}
 
-		std::filesystem::path const PathExtensionDirectory = m_pRuntimePaths->GetExtensionRootPath() / strExtensionName;
-		std::error_code ErrorCode {};
-		if (!std::filesystem::is_directory(PathExtensionDirectory, ErrorCode)) {
+		bool bDisabled = false;
+		std::filesystem::path const PathState = m_pRuntimePaths->GetDataPath() / "ExtensionsState.json";
+		if (!ReadExtensionDisabledState(PathState, strExtensionName, bDisabled)) {
+			LogWarning("ExtensionManager.BuildRecord rejected state Path=\"%s\".", PathState.string().c_str());
 			return false;
 		}
 
-		std::filesystem::path const PathManifest = PathExtensionDirectory / "extension.json";
-		std::string strManifest {};
-		if (ReadTextFile(PathManifest, strManifest)) {
-			auto HasLegacyControl = [&strManifest](char const* const pszKey) {
-				std::string const strKeyNeedle = "\"" + std::string(pszKey) + "\"";
-				std::size_t unKeyOffset = strManifest.find(strKeyNeedle);
-				while (unKeyOffset != std::string::npos) {
-					std::size_t unColonOffset = unKeyOffset + strKeyNeedle.size();
-					while ((unColonOffset < strManifest.size()) && std::isspace(static_cast<unsigned char>(strManifest[unColonOffset]))) {
-						++unColonOffset;
-					}
-
-					if ((unColonOffset < strManifest.size()) && (strManifest[unColonOffset] == ':')) {
-						return true;
-					}
-
-					unKeyOffset = strManifest.find(strKeyNeedle, unColonOffset);
-				}
-
-				return false;
-			};
-
-			// Ignoring an old autoload=false could unexpectedly load a native library.
-			if (HasLegacyControl("binary") || HasLegacyControl("autoload")) {
-				LogError("ExtensionManager.BuildRecord rejected legacy manifest controls Path=\"%s\" Expected=Binary/Autoload.", PathManifest.string().c_str());
-				return false;
-			}
-		}
-
-		std::filesystem::path PathBinary = BuildDefaultBinaryPath(PathExtensionDirectory, strExtensionName);
-		std::string const strManifestBinary = ReadManifestString(PathManifest, "Binary", "");
-		if (strManifestBinary.find('\0') != std::string::npos) {
+		std::filesystem::path PathManifest {};
+		if (!LoadPath::ResolveOptionalFile(PathExtensionDirectory, PathExtensionDirectory / "extension.json", PathManifest)) {
 			return false;
 		}
 
-		if (!strManifestBinary.empty()) {
-			PathBinary = PathExtensionDirectory / strManifestBinary;
+		ManagerManifest Manifest {};
+		std::string strManifestError {};
+		if (!ReadManagerManifest(PathManifest, ManagerManifestType::Extension, Manifest, strManifestError)) {
+			LogError("ExtensionManager.BuildRecord rejected manifest Path=\"%s\" Reason=\"%s\".", PathManifest.string().c_str(), strManifestError.c_str());
+			return false;
 		}
 
 		ExtensionRecord ExtensionCandidate {};
 		ExtensionCandidate.m_strName = strExtensionName;
+		ExtensionCandidate.m_strVersion = std::move(Manifest.m_strVersion);
+		ExtensionCandidate.m_strAuthor = std::move(Manifest.m_strAuthor);
 		ExtensionCandidate.m_PathDirectory = PathExtensionDirectory;
-		ExtensionCandidate.m_PathBinary = std::move(PathBinary);
-		ExtensionCandidate.m_bAutoLoad = ReadManifestBoolean(PathManifest, "Autoload", true);
-		ExtensionCandidate.m_bEnabled = !IsDisabledInState(strExtensionName);
+		ExtensionCandidate.m_PathBinary = Manifest.m_PathLoadFile.empty() ? BuildDefaultBinaryPath(PathExtensionDirectory, strExtensionName) : (PathExtensionDirectory / Manifest.m_PathLoadFile);
+		ExtensionCandidate.m_bDisabledDirectory = bDisabledDirectory;
+		ExtensionCandidate.m_bAutoLoad = !bDisabledDirectory && Manifest.m_bAutoLoad;
+		ExtensionCandidate.m_bEnabled = !bDisabled;
+
 		ExtensionRecordOut = std::move(ExtensionCandidate);
 
 		return true;
 	}
 
 	bool ExtensionManager::RemoveRecord(std::string const& strExtensionName) {
-		for (std::size_t unExtensionIndex = 0; unExtensionIndex < m_vecExtensions.size(); ++unExtensionIndex) {
-			if (m_vecExtensions[unExtensionIndex].m_strName == strExtensionName) {
-				m_vecExtensions.erase(m_vecExtensions.begin() + static_cast<std::ptrdiff_t>(unExtensionIndex));
+		for (auto itExtension = m_vecExtensions.begin(); itExtension != m_vecExtensions.end(); ++itExtension) {
+			if (itExtension->m_strName == strExtensionName) {
+				m_vecExtensions.erase(itExtension);
 				return true;
 			}
 		}
@@ -908,8 +897,13 @@ namespace SourceJS {
 		auto itDirectoryEnd = std::filesystem::directory_iterator {};
 
 		for (; !ErrorCode && (itDirectory != itDirectoryEnd); itDirectory.increment(ErrorCode)) {
-			if (itDirectory->is_directory(ErrorCode)) {
-				vecExtensionNames.push_back(itDirectory->path().filename().string());
+			if (!itDirectory->is_directory(ErrorCode)) {
+				continue;
+			}
+
+			std::string const strExtensionName = itDirectory->path().filename().string();
+			if (strExtensionName != kDisabledExtensionDirectoryName) {
+				vecExtensionNames.push_back(strExtensionName);
 			}
 		}
 
@@ -977,10 +971,10 @@ namespace SourceJS {
 			return false;
 		}
 #else
-		const int nResult = dlclose(hLibraryHandle);
-		if (nResult != 0) {
+		const int nCloseResult = dlclose(hLibraryHandle);
+		if (nCloseResult != 0) {
 			char const* const pszError = dlerror();
-			LogError("ExtensionManager.CloseLibrary failed Result=%d Detail=\"%s\".", nResult, pszError ? pszError : "");
+			LogError("ExtensionManager.CloseLibrary failed Result=%d Detail=\"%s\".", nCloseResult, pszError ? pszError : "");
 			return false;
 		}
 #endif
@@ -997,86 +991,11 @@ namespace SourceJS {
 			return false;
 		}
 
+		// RTLD_NOLOAD acquires a reference to the existing mapping. CloseLibrary reports release failures.
 		CloseLibrary(hProbe);
 
 		return true;
 #endif
 	}
 
-	void ExtensionManager::LoadState() {
-		m_vecDisabledExtensionNames.clear();
-
-		if (!m_pRuntimePaths) {
-			return;
-		}
-
-		std::string strStateJSON {};
-		std::filesystem::path const PathStateFile = m_pRuntimePaths->GetDataPath() / "ExtensionsState.json";
-		if (!ReadTextFile(PathStateFile, strStateJSON)) {
-			return;
-		}
-
-		std::vector<std::string> vecDisabledNames {};
-		if (!Detail::ParseDisabledManagerNames(strStateJSON, vecDisabledNames, IsValidExtensionName)) {
-			LogWarning("ExtensionManager.LoadState invalid state Path=\"%s\".", PathStateFile.string().c_str());
-			return;
-		}
-
-		for (auto const& strExtensionName : vecDisabledNames) {
-			if (!ContainsExtensionName(m_vecDisabledExtensionNames, strExtensionName)) {
-				m_vecDisabledExtensionNames.push_back(strExtensionName);
-			}
-		}
-	}
-
-	void ExtensionManager::SaveState() const {
-		if (!m_pRuntimePaths) {
-			return;
-		}
-
-		std::filesystem::path const PathDataDirectory = m_pRuntimePaths->GetDataPath();
-		std::error_code ErrorCode {};
-		std::filesystem::create_directories(PathDataDirectory, ErrorCode);
-		if (ErrorCode) {
-			LogError("ExtensionManager.SaveState failed to create directory Path=\"%s\" Result=%d Detail=\"%s\".", PathDataDirectory.string().c_str(), ErrorCode.value(), ErrorCode.message().c_str());
-			return;
-		}
-
-		std::filesystem::path const PathStateFile = PathDataDirectory / "ExtensionsState.json";
-
-		std::ofstream OutputFile(PathStateFile, std::ios::binary);
-		if (!OutputFile) {
-			LogError("ExtensionManager.SaveState failed to open file Path=\"%s\".", PathStateFile.string().c_str());
-			return;
-		}
-
-		OutputFile
-			<< "{\n"
-			<< "\t\"Disabled\": [";
-
-		for (std::size_t unDisabledExtensionIndex = 0; unDisabledExtensionIndex < m_vecDisabledExtensionNames.size(); ++unDisabledExtensionIndex) {
-			if (unDisabledExtensionIndex > 0) {
-				OutputFile << ",";
-			}
-
-			OutputFile
-				<< "\n"
-				<< "\t\t\"" << m_vecDisabledExtensionNames[unDisabledExtensionIndex] << "\"";
-		}
-
-		if (!m_vecDisabledExtensionNames.empty()) {
-			OutputFile
-				<< "\n"
-				<< "\t";
-		}
-
-		OutputFile
-			<< "]\n"
-			<< "}\n";
-
-		OutputFile.close();
-		if (!OutputFile) {
-			LogError("ExtensionManager.SaveState failed to write file Path=\"%s\".", PathStateFile.string().c_str());
-		}
-	}
 } // namespace SourceJS

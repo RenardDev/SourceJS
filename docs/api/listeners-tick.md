@@ -1,119 +1,122 @@
 # `require("listeners/tick")`
 
-> AI agents: use the contents and process one bounded chunk at a time. Verify timing, lifecycle, and public getters against the implementation before continuing. Read the timing model before using these controllers for engine state; a Promise-backed task is not a worker thread.
+> AI navigation: the contents link to the timing model, raw callbacks, schedulers, and cleanup contracts.
 
-`listeners/tick` provides simulated-frame callbacks and monotonic-time schedulers for one isolated plugin context. It lives in `packages/sourcejs/listeners/tick.js`; the native fixed event channel and steady clock are installed by `src/sourcejs/modules/ModuleBindings.cpp`.
+`listeners/tick` provides simulated-frame callbacks and schedulers in the current plugin context. The native bindings supply the fixed tick channel and monotonic clock. [Package entry point](../../packages/sourcejs/listeners/tick.js)
 
 ## Contents
 
 - [Timing model](#timing-model)
 - [Exports](#exports)
 - [Raw tick channel](#raw-tick-channel)
-- [`TickDelay`](#tickdelay)
+- [`Delay`](#delay)
+- [`DelayTicks`](#delayticks)
 - [`GameThreadTask`](#gamethreadtask)
-- [`RepeatingTickTask`](#repeatingticktask)
+- [`Repeat`](#repeat)
+- [`RepeatTicks`](#repeatticks)
 - [Level changes and cleanup](#level-changes-and-cleanup)
 - [Errors and common mistakes](#errors-and-common-mistakes)
 - [Related modules](#related-modules)
 
 ## Timing model
 
-SourceJS automatically emits the native `Tick` event from VSP `GameFrame` only while all of these conditions are true:
+SourceJS automatically emits the native `Tick` event from VSP `GameFrame` while loaded and unpaused, on frames the engine marks as simulating.
 
-- SourceJS is loaded;
-- the application is not paused;
-- the engine reports a simulating frame.
+`Delay` and `Repeat` measure queued deadlines and durations with the native `GetMonotonicTimeSeconds()` clock, backed by `std::chrono::steady_clock`. `DelayTicks` and `RepeatTicks` count managed `Tick` dispatches. All four schedulers run on a managed dispatch. The monotonic clock advances during pauses in engine simulation, so a five-second delay can become overdue in the main menu and run on the first simulating frame after a map starts. With the bridge installed, manual `EmitTickEvent()` dispatches the scheduler even on a nonsimulating frame.
 
-No automatic `Tick` is emitted when the application is paused or the engine reports a nonsimulating frame. `TickDelay` and `RepeatingTickTask` measure queued deadlines and durations with the native `GetMonotonicTimeSeconds()` clock, backed by `std::chrono::steady_clock`; their scheduler runs when the managed `Tick` listener is dispatched. This clock advances independently of calendar changes, engine simulation, and task pause state. A five-second delay can become overdue in the main menu and run on the first simulating frame after a map starts. A manual `EmitTickEvent()` also dispatches the scheduler when its bridge is installed; it is not gated by the engine's simulating flag.
+The public `StartTimeSeconds`, `ExecutionTimeSeconds`, and `OriginalStartTimeSeconds` getters expose calendar timestamps derived from `Date.now() / 1000` at construction or start. They retain those values after a clock adjustment. Dispatch, remaining time, and elapsed durations use the required native steady-clock binding, whose origin is opaque and independent of the calendar.
 
-The public `StartTimeSeconds`, `ExecutionTimeSeconds`, and `OriginalStartTimeSeconds` getters retain their calendar-seconds contract: they capture `Date.now() / 1000` at construction or start and are not rewritten after a clock adjustment. These labels are not used for dispatch, remaining time, or elapsed durations. The native monotonic clock has an opaque origin, not a Unix epoch; its numeric seconds must not be mixed with calendar timestamps. System-clock adjustments do not advance, postpone, or make the scheduler's elapsed estimates negative. The package requires the matching native steady-clock binding; it does not fall back to `Date.now()` for timeouts.
+A scheduler pass advances the tick counter once. If the time-based delay queue is nonempty, it reads the monotonic clock once for that queue. A `Delay` queued outside dispatch waits for a `Tick`. A zero-second operation queued inside a callback can execute during the current pass if its deadline is at or before that captured time. `DelayTicks(0, Callback)` waits for the next managed dispatch. Its general target is `CurrentTick + DelayTicks + 1`.
 
-Each scheduler pass captures the current time once. A delay queued outside dispatch waits for a `Tick`; a zero-delay operation queued inside a callback can execute during the same pass if its deadline does not exceed that captured time. Do not use zero-delay self-rescheduling as a guaranteed next-frame boundary.
+Raw and scheduled callbacks run synchronously in the plugin's V8 context on the game thread. Keep callbacks short. A scheduled delay is removed before invocation, and a synchronous throw is reported through `EXCEPTION_HOOKS.PrintException(ErrorValue, { Source: "delay" })`. Handle any returned Promise's rejection explicitly.
 
-Raw/scheduled callback invocations run synchronously in the plugin's V8 context on the game thread. A long callback stalls it. A synchronous throw from a scheduled delay is routed to `EXCEPTION_HOOKS.PrintException(ErrorValue, { Source: "delay" })`; the delay is already removed before invocation. The delay scheduler neither awaits nor attaches rejection handlers to a returned Promise: handle asynchronous failures explicitly.
+The first `Delay`, `DelayTicks`, started `Repeat`, or started `RepeatTicks` lazily registers internal root [`listeners`](listeners.md) callbacks for `Tick` and `LevelEnd`. The registration remains until `DisposeTickListeners()` is called.
 
-The first `TickDelay` or started `RepeatingTickTask` lazily registers internal root [`listeners`](listeners.md) callbacks for `Tick` and `LevelEnd`. The registration remains until `DisposeTickListeners()` is called.
-
-Native request completion delivery is separate from this tick scheduler: while the application is loaded and not paused, `GameFrame` processes completed requests before checking its simulating flag. `EmitTickEvent()` is an event dispatch, not a substitute for pumping native request completions.
+While loaded and unpaused, `GameFrame` delivers native request completions before checking its simulating flag. `EmitTickEvent()` dispatches the tick event only.
 
 ## Exports
 
 ```js
 const {
+	Delay,
+	DelayTicks,
+	GameThreadTask,
+	Repeat,
+	RepeatTicks,
+	RepeatStatus,
 	CancelScheduledTickTasksOnLevelEnd,
 	DisposeTickListeners,
 	EmitTickEvent,
-	GameThreadTask,
 	RegisterTickListener,
-	RepeatingTickTask,
-	RepeatingTickTaskStatus,
-	TickDelay,
 	UnregisterTickListener,
 } = require("listeners/tick");
 ```
 
 | Export | Signature | Result |
 | --- | --- | --- |
-| [`TickDelay`](#tickdelay) | `new TickDelay(flDelaySeconds, Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)` | Scheduled delay. |
+| [`Delay`](#delay) | `new Delay(flDelaySeconds, Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)` | Scheduled delay. |
+| [`DelayTicks`](#delayticks) | `new DelayTicks(unDelayTicks, Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)` | Scheduled delay measured in managed ticks. |
 | [`GameThreadTask`](#gamethreadtask) | `new GameThreadTask(Callback, GameThreadTaskOptions = {})` | Promise-backed task controller. |
-| [`RepeatingTickTask`](#repeatingticktask) | `new RepeatingTickTask(Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)` | Stopped repeating task. |
-| `RepeatingTickTaskStatus` | namespace | Frozen `STOPPED`, `RUNNING`, and `PAUSED` numeric values. |
-| `CancelScheduledTickTasksOnLevelEnd` | `CancelScheduledTickTasksOnLevelEnd()` | `undefined`; stops map-scoped tick delays and repeating tick tasks now. |
-| `DisposeTickListeners` | `DisposeTickListeners()` | `true` when internal listeners were removed, otherwise `false`. |
-| `EmitTickEvent` | `EmitTickEvent(ValuePayload?)` | `undefined`; synchronously emits the fixed native `Tick` channel. |
+| [`Repeat`](#repeat) | `new Repeat(Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)` | Stopped repeating task. |
+| [`RepeatTicks`](#repeatticks) | `new RepeatTicks(Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)` | Stopped repeating task measured in managed ticks. |
+| `RepeatStatus` | namespace | Frozen `STOPPED`, `RUNNING`, and `PAUSED` numeric values. |
+| `CancelScheduledTickTasksOnLevelEnd` | `CancelScheduledTickTasksOnLevelEnd()` | Cancels active delays and repeats marked `CancelOnLevelEnd`, including time- and tick-based tasks. Returns `undefined` on success. Attempts all eligible timers and throws the original failure or an `AggregateError` for multiple failures. |
+| `DisposeTickListeners` | `DisposeTickListeners()` | Returns `true` after removing the installed scheduler bridges or `false` when neither is registered. Throws if an installed bridge cannot be unregistered. |
+| `EmitTickEvent` | `EmitTickEvent(ValuePayload?)` | Synchronously emits the fixed native `Tick` channel and returns `undefined`. |
 | `RegisterTickListener` | `RegisterTickListener(Callback)` | Native boolean registration result. |
 | `UnregisterTickListener` | `UnregisterTickListener(Callback)` | Native boolean removal result. |
 
-`RepeatingTickTaskStatus` exposes these values:
+`RepeatStatus` exposes these values:
 
 | Member | Value | Meaning |
 | --- | ---: | --- |
-| `RepeatingTickTaskStatus.STOPPED` | `1` | No loop delay is active. |
-| `RepeatingTickTaskStatus.RUNNING` | `2` | A loop delay is queued. |
-| `RepeatingTickTaskStatus.PAUSED` | `3` | Remaining delay is stored for `ResumeRepeatingTickTask()`. |
+| `RepeatStatus.STOPPED` | `1` | The controller is stopped. |
+| `RepeatStatus.RUNNING` | `2` | The controller is running. |
+| `RepeatStatus.PAUSED` | `3` | Remaining delay is stored for `ResumeRepeat()` or `ResumeRepeatTicks()`. |
 
 ## Raw tick channel
 
-The package's raw functions are fixed to the `Tick` channel and do not accept an event name. They map to the native `AddListener`, `RemoveListener`, and `Emit` exports from `ModuleBindings.cpp`.
+The raw registration, removal, and emission functions operate on the fixed `Tick` channel through the native `AddListener`, `RemoveListener`, and `Emit` bindings.
 
 ```js
+const { LogInfo } = require("core/logger");
 const { EmitTickEvent, RegisterTickListener, UnregisterTickListener } = require("listeners/tick");
 
-const g_TickCallback = (strEventName, strPayload) => {
-	console.log(`${strEventName}: ${strPayload}`);
+const TickCallback = (strEventName, strPayload) => {
+	LogInfo(`${strEventName}: ${strPayload}`);
 };
 
-if (!RegisterTickListener(g_TickCallback)) {
+if (!RegisterTickListener(TickCallback)) {
 	throw new Error("Could not register the raw tick callback.");
 }
 
-const g_vecRawTickFailures = [];
+const vecRawTickFailures = [];
 try {
 	EmitTickEvent();
 } catch (Failure) {
-	g_vecRawTickFailures.push(Failure);
+	vecRawTickFailures.push(Failure);
 }
 
 try {
-	if (!UnregisterTickListener(g_TickCallback)) {
+	if (!UnregisterTickListener(TickCallback)) {
 		throw new Error("Could not remove the raw tick callback.");
 	}
 } catch (CleanupFailure) {
-	g_vecRawTickFailures.push(CleanupFailure);
+	vecRawTickFailures.push(CleanupFailure);
 }
 
-if (g_vecRawTickFailures.length === 1) {
-	throw g_vecRawTickFailures[0];
+if (vecRawTickFailures.length === 1) {
+	throw vecRawTickFailures[0];
 }
 
-if (g_vecRawTickFailures.length > 1) {
-	throw new AggregateError(g_vecRawTickFailures, "Raw tick dispatch or cleanup failed.");
+if (vecRawTickFailures.length > 1) {
+	throw new AggregateError(vecRawTickFailures, "Raw tick dispatch or cleanup failed.");
 }
 ```
 
-A raw callback receives `(strEventName, strPayload)`. `strEventName` is always `"Tick"`; `strPayload` is the native string payload. Automatic game-frame ticks currently carry the serialized listener envelope for an empty argument list. `EmitTickEvent(ValuePayload)` converts its first value to a native string before delivery and is mainly useful for diagnostics and low-level adapters.
+A raw callback receives `(strEventName, strPayload)`. The event name is always `"Tick"`. Automatic game-frame ticks carry the native serialized listener envelope for an empty argument list. Manual `EmitTickEvent(ValuePayload)` converts the supplied payload to a native string.
 
-Only an omitted raw payload becomes an empty string; explicit `undefined` and `null` become `"undefined"` and `"null"`. Native string conversion of a `Symbol` throws `TypeError`. If converting a supplied value throws, the original JavaScript exception propagates and no event is emitted. A nonthrowing conversion/encoding failure reports `The event payload could not be converted to a native string.` The conversion catch ends before native emission. C++ exceptions at the native callback boundary become callback-specific JavaScript errors, without exposing their original text; this does not recover from invalid native memory or fatal V8 out-of-memory termination.
+Omit the payload to send an empty string. Explicit `undefined` and `null` become `"undefined"` and `"null"`. A `Symbol` throws `TypeError`. If conversion throws, its original JavaScript exception propagates before emission. A conversion or encoding failure without a pending exception reports `The event payload could not be converted to a native string.` The callback boundary translates caught C++ exceptions into operation-specific JavaScript errors.
 
 Always remove the exact function object that was registered:
 
@@ -121,7 +124,7 @@ Always remove the exact function object that was registered:
 const { LogInfo } = require("core/logger");
 const { EmitTickEvent, RegisterTickListener, UnregisterTickListener } = require("listeners/tick");
 
-const g_RunRawTickDiagnostic = () => {
+const RunRawTickDiagnostic = () => {
 	function InspectTickEvent(strEventName, strPayload) {
 		LogInfo(`${strEventName}: ${strPayload}`);
 	}
@@ -154,25 +157,25 @@ const g_RunRawTickDiagnostic = () => {
 	}
 };
 
-g_RunRawTickDiagnostic();
+RunRawTickDiagnostic();
 ```
 
-Use the managed `RegisterTickListener` export from [`listeners`](listeners.md) for ordinary frame callbacks. The raw channel is lower level and exposes serialized payload text.
+Use the managed `RegisterTickListener` for ordinary frame callbacks and the raw channel when you need the native payload text. [Managed listeners](listeners.md)
 
-## `TickDelay`
+## `Delay`
 
 ### Construction
 
-`new TickDelay(flDelaySeconds, Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)`
+`new Delay(flDelaySeconds, Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)`
 
 - `flDelaySeconds` must be a non-negative finite number.
 - `Callback` must be a function.
 - `vecCallbackArguments` must be an array. The same live array is retained.
 - `bCancelOnLevelEnd` must be a boolean.
 
-Construction schedules the delay immediately, records an internal monotonic deadline, and captures separate calendar start/deadline labels for the public getters.
+Construction queues the delay immediately. Scheduling uses a monotonic deadline, while the public timestamp getters expose calendar start and deadline values.
 
-Scheduling throws if the native `Tick` or `LevelEnd` bridge cannot be registered. A failed second registration rolls back the first; a rollback failure is combined with the registration error in `AggregateError`. Any bridge left installed is tracked so a retry does not register it twice and `DisposeTickListeners()` can release it. Failed setup does not queue the new delay.
+The delay is queued after bridge registration succeeds. A failed `LevelEnd` registration attempts to roll back the `Tick` registration from that attempt. If rollback also fails, `AggregateError` contains both errors. The scheduler tracks any bridge still installed for reuse on retry or removal through `DisposeTickListeners()`.
 
 ### Read-only getters
 
@@ -180,32 +183,32 @@ Scheduling throws if the native `Tick` or `LevelEnd` bridge cannot be registered
 | --- | --- | --- |
 | `DelaySeconds` | `number` | Original requested delay. |
 | `CallbackArguments` | `Array` | Live positional arguments used on every execution. |
-| `CancelOnLevelEnd` | `boolean` | Whether level-end cancellation owns this delay. |
+| `CancelOnLevelEnd` | `boolean` | Whether the delay opts into level-end cancellation. |
 | `StartTimeSeconds` | `number` | Wall-clock start in seconds. |
 | `ExecutionTimeSeconds` | `number` | Wall-clock deadline in seconds. |
 | `Callback` | `Function` | Exact callback object. |
-| [`RepeatingTickTask`](#repeatingticktask) | `RepeatingTickTask \| null` | Owning repeating task for scheduler-created delays; `null` for ordinary delays. |
+| [`Repeat`](#repeat) | `Repeat \| null` | Owning repeating task for scheduler-created delays; `null` for ordinary delays. |
 | `Running` | `boolean` | Whether the delay is still in the scheduler queue. |
 | `TimeRemainingSeconds` | `number` | Non-negative monotonic seconds until the queued deadline, or `0` when not queued. |
 | `TimeElapsedSeconds` | `number` | Non-negative monotonic age, or `0` when not queued. |
 
-All listed properties are read-only getters. Primitive results are point-in-time values; `CallbackArguments` returns the same mutable array, and `RepeatingTickTask` returns the live owning controller. Do not assign these properties or modify implementation state to reschedule a delay; use its lifecycle methods.
+All listed properties are read-only getters. Primitive results are point-in-time values. `CallbackArguments` returns the same mutable array and `Repeat` returns the live controller. Use the lifecycle methods to change queue membership.
 
 ### Methods
 
 | Method | Result | Behavior |
 | --- | --- | --- |
-| [`InvokeTickDelayCallback()`](#invoketickdelaycallback-versus-executetickdelaycallback) | callback result | Cancels the queued delay, then invokes `Callback`. Throws if the delay is no longer running. |
-| `ExecuteTickDelayCallback()` | callback result | Invokes `Callback` directly, even after completion/cancellation, without changing queue membership. Direct throws propagate to the caller. |
-| `CancelTickDelay()` | `true` | Removes a running delay. Throws if it is not queued. |
-| `DisposeTickDelay()` | `boolean` | Cancels a running delay and returns `true`; returns `false` after completion/cancellation. |
+| [`InvokeDelayCallback()`](#invokedelaycallback-versus-executedelaycallback) | callback result | Cancels the queued delay, then invokes `Callback`. Throws if the delay is no longer running. |
+| `ExecuteDelayCallback()` | callback result | Invokes `Callback` directly, even after completion/cancellation, without changing queue membership. Direct throws propagate to the caller. |
+| `CancelDelay()` | `true` | Removes a running delay. Throws if it is not queued. |
+| `DisposeDelay()` | `boolean` | Cancels a queued delay and returns `true`. Returns `false` once the delay has completed or been cancelled. |
 
 ### Delayed player action
 
-Capture stable identifiers, not a live entity object that may be removed before the deadline:
+Capture the player's index and engine user ID. When the delay fires, resolve the current player at that index and check that the user ID and connection still match.
 
 ```js
-const { TickDelay } = require("listeners/tick");
+const { Delay } = require("listeners/tick");
 const { LogInfo } = require("core/logger");
 const { GetAllPlayers } = require("filters/players");
 const { Player } = require("players/entity");
@@ -221,7 +224,7 @@ function WelcomePlayer(unPlayerIndex, nUserID, strMessage) {
 	}
 }
 
-function CreateWelcomeTickDelay() {
+function CreateWelcomeDelay() {
 	const vecCurrentPlayers = GetAllPlayers();
 	if (vecCurrentPlayers.length === 0) {
 		throw new Error("Welcome-delay example requires a connected player.");
@@ -229,16 +232,16 @@ function CreateWelcomeTickDelay() {
 
 	const SelectedPlayer = vecCurrentPlayers[0];
 
-	return new TickDelay(2, WelcomePlayer, [SelectedPlayer.Index, SelectedPlayer.UserID, "Welcome to the server."], true);
+	return new Delay(2, WelcomePlayer, [SelectedPlayer.Index, SelectedPlayer.UserID, "Welcome to the server."], true);
 }
 
-const g_WelcomeTickDelay = CreateWelcomeTickDelay();
+const WelcomeDelay = CreateWelcomeDelay();
 try {
-	LogInfo(`Welcome scheduled for ${g_WelcomeTickDelay.ExecutionTimeSeconds}.`);
+	LogInfo(`Welcome scheduled for ${WelcomeDelay.ExecutionTimeSeconds}.`);
 } catch (Failure) {
 	const vecFailures = [Failure];
 	try {
-		if (g_WelcomeTickDelay.Running && !g_WelcomeTickDelay.DisposeTickDelay()) {
+		if (WelcomeDelay.Running && !WelcomeDelay.DisposeDelay()) {
 			throw new Error("Welcome tick delay cleanup failed.");
 		}
 	} catch (CleanupFailure) {
@@ -253,37 +256,40 @@ try {
 }
 
 function UnloadPlugin() {
-	if (g_WelcomeTickDelay.Running && !g_WelcomeTickDelay.DisposeTickDelay()) {
+	if (WelcomeDelay.Running && !WelcomeDelay.DisposeDelay()) {
 		throw new Error("Welcome tick delay cleanup failed.");
 	}
 }
 
-module.exports = { UnloadPlugin };
+module.exports = { Unload: UnloadPlugin };
 ```
 
-`bCancelOnLevelEnd: true` prevents this action from crossing into the next map.
+The level-end handler cancels the queued greeting because `bCancelOnLevelEnd` is `true`. The plugin's unload hook also disposes pending work.
 
 ### Inspect and cancel pending work
 
+Queue a round-restart diagnostic, read the remaining monotonic time, then dispose the delay if it is still running.
+
 ```js
 const { LogInfo } = require("core/logger");
-const { TickDelay } = require("listeners/tick");
+const { Delay } = require("listeners/tick");
 
-const g_RunPendingRestartInspection = () => {
+const RunPendingRestartInspection = () => {
 	function RestartRound() {
 		LogInfo("Restarting the round.");
 	}
 
-	const PendingRestartTickDelay = new TickDelay(15, RestartRound, [], true);
+	const PendingRestartDelay = new Delay(15, RestartRound, [], true);
 	const vecFailures = [];
+
 	try {
-		LogInfo(`Restart in ${PendingRestartTickDelay.TimeRemainingSeconds.toFixed(2)} seconds.`);
+		LogInfo(`Restart in ${PendingRestartDelay.TimeRemainingSeconds.toFixed(2)} seconds.`);
 	} catch (Failure) {
 		vecFailures.push(Failure);
 	}
 
 	try {
-		if (PendingRestartTickDelay.Running && !PendingRestartTickDelay.DisposeTickDelay()) {
+		if (PendingRestartDelay.Running && !PendingRestartDelay.DisposeDelay()) {
 			throw new Error("Pending restart cancellation failed.");
 		}
 	} catch (CleanupFailure) {
@@ -299,61 +305,61 @@ const g_RunPendingRestartInspection = () => {
 	}
 };
 
-g_RunPendingRestartInspection();
+RunPendingRestartInspection();
 ```
 
-### `InvokeTickDelayCallback()` versus `ExecuteTickDelayCallback()`
+### `InvokeDelayCallback()` versus `ExecuteDelayCallback()`
 
-`InvokeTickDelayCallback()` consumes the scheduled operation. `ExecuteTickDelayCallback()` invokes the callback directly and leaves the original deadline queued:
+`InvokeDelayCallback()` removes the queued operation before invoking its callback. `ExecuteDelayCallback()` invokes the callback immediately and preserves the current queue state. Both return the callback result.
 
 ```js
-const { TickDelay } = require("listeners/tick");
+const { Delay } = require("listeners/tick");
 const { LogInfo } = require("core/logger");
 
-const g_CompareTickDelayExecution = () => {
+const CompareDelayExecution = () => {
 	let unExecutionCount = 0;
 
-	function CountTickDelayExecution() {
+	function CountDelayExecution() {
 		unExecutionCount += 1;
 
 		return unExecutionCount;
 	}
 
-	function GetImmediateTickDelayResult() {
+	function GetImmediateDelayResult() {
 		return "executed-now";
 	}
 
-	const QueuedTickDelay = new TickDelay(10, CountTickDelayExecution);
+	const QueuedDelay = new Delay(10, CountDelayExecution);
 	const vecFailures = [];
-	let ImmediateTickDelay = null;
+	let ImmediateDelay = null;
 
 	try {
-		const unDirectTickDelayExecutionResult = QueuedTickDelay.ExecuteTickDelayCallback();
-		if ((unDirectTickDelayExecutionResult !== 1) || !QueuedTickDelay.Running) {
-			throw new Error("ExecuteTickDelayCallback() did not preserve the queued operation.");
+		const unDirectDelayExecutionResult = QueuedDelay.ExecuteDelayCallback();
+		if ((unDirectDelayExecutionResult !== 1) || !QueuedDelay.Running) {
+			throw new Error("ExecuteDelayCallback() did not preserve the queued operation.");
 		}
 
-		LogInfo(`Direct result ${unDirectTickDelayExecutionResult}; still queued: ${QueuedTickDelay.Running}.`);
+		LogInfo(`Direct result ${unDirectDelayExecutionResult}; still queued: ${QueuedDelay.Running}.`);
 
-		if (!QueuedTickDelay.CancelTickDelay()) {
+		if (!QueuedDelay.CancelDelay()) {
 			throw new Error("Queued delay cancellation failed.");
 		}
 
-		ImmediateTickDelay = new TickDelay(10, GetImmediateTickDelayResult);
-		const strImmediateTickDelayExecutionResult = ImmediateTickDelay.InvokeTickDelayCallback();
-		if ((strImmediateTickDelayExecutionResult !== "executed-now") || ImmediateTickDelay.Running) {
-			throw new Error("InvokeTickDelayCallback() did not consume the queued operation.");
+		ImmediateDelay = new Delay(10, GetImmediateDelayResult);
+		const strImmediateDelayExecutionResult = ImmediateDelay.InvokeDelayCallback();
+		if ((strImmediateDelayExecutionResult !== "executed-now") || ImmediateDelay.Running) {
+			throw new Error("InvokeDelayCallback() did not consume the queued operation.");
 		}
 
-		LogInfo(`${strImmediateTickDelayExecutionResult}; still queued: ${ImmediateTickDelay.Running}.`);
+		LogInfo(`${strImmediateDelayExecutionResult}; still queued: ${ImmediateDelay.Running}.`);
 	} catch (Failure) {
 		vecFailures.push(Failure);
 	}
 
-	for (const TickDelayInstance of [ImmediateTickDelay, QueuedTickDelay]) {
-		if (TickDelayInstance !== null) {
+	for (const DelayInstance of [ImmediateDelay, QueuedDelay]) {
+		if (DelayInstance !== null) {
 			try {
-				if (TickDelayInstance.Running && !TickDelayInstance.DisposeTickDelay()) {
+				if (DelayInstance.Running && !DelayInstance.DisposeDelay()) {
 					throw new Error("Tick delay comparison cleanup failed.");
 				}
 			} catch (CleanupFailure) {
@@ -371,10 +377,59 @@ const g_CompareTickDelayExecution = () => {
 	}
 };
 
-g_CompareTickDelayExecution();
+CompareDelayExecution();
 ```
 
-Do not call `ExecuteTickDelayCallback()` manually unless a second scheduled execution is intentional.
+Executing a callback directly while its delay is queued leaves a second execution due at the original deadline. Cancel the delay if that second execution is unwanted.
+
+## `DelayTicks`
+
+### Construction
+
+`new DelayTicks(unDelayTicks, Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)`
+
+- `unDelayTicks` must be a non-negative safe integer.
+- `Callback` must be a function.
+- `vecCallbackArguments` must be an array. The same live array is retained.
+- `bCancelOnLevelEnd` must be a boolean.
+
+Construction queues the delay immediately. `DelayTicks(0, Callback)` targets the next managed tick. A positive value waits that many additional managed ticks. Construction throws `RangeError` if the target tick would exceed safe integer precision.
+
+### Read-only getters
+
+| Member | Type | Behavior |
+| --- | --- | --- |
+| `DelayTicks` | `number` | Original requested tick delay. |
+| `CallbackArguments` | `Array` | Live positional arguments used on execution. |
+| `CancelOnLevelEnd` | `boolean` | Whether the delay opts into level-end cancellation. |
+| `Callback` | `Function` | Exact callback object. |
+| `TicksRemaining` | `number` | Non-negative ticks until execution, or `0` when not queued. |
+| `StartTick` | `number` | Scheduler tick at construction. |
+| `ExecutionTick` | `number` | Target scheduler tick. |
+| `RepeatTicks` | `RepeatTicks \| null` | Owning tick-based repeating task, or `null` for ordinary delays. |
+| `Running` | `boolean` | Whether the delay remains queued. |
+
+### Methods
+
+| Method | Result | Behavior |
+| --- | --- | --- |
+| `InvokeDelayTicksCallback()` | callback result | Cancels the queued delay, then invokes `Callback`. Throws if the delay is no longer queued. |
+| `ExecuteDelayTicksCallback()` | callback result | Invokes `Callback` directly without changing queue membership. |
+| `CancelDelayTicks()` | `true` | Removes a queued delay. Throws if it is no longer queued. |
+| `DisposeDelayTicks()` | `boolean` | Cancels a queued delay and returns `true`. Returns `false` once the delay has completed or been cancelled. |
+
+```js
+const { LogInfo } = require("core/logger");
+const { DelayTicks } = require("listeners/tick");
+
+const NextTickDelay = new DelayTicks(0, () => {
+	LogInfo("This runs on the next managed tick.");
+});
+
+if (!NextTickDelay.Running) {
+	throw new Error("The next-tick delay was not queued.");
+}
+```
 
 ## `GameThreadTask`
 
@@ -382,35 +437,35 @@ Do not call `ExecuteTickDelayCallback()` manually unless a second scheduled exec
 
 `new GameThreadTask(Callback, GameThreadTaskOptions = {})`
 
-`Callback` must be a function. `GameThreadTaskOptions` must be a non-null object other than an array. Only its own `Name` property is read: a value other than `undefined` must be a non-empty primitive string. Inherited `Name`, an own `Name: undefined`, and other option keys do not supply a name. Without an explicit name, SourceJS retains a truthy `Callback.name` or uses `"GameThreadTask"`; a customized callback name is not coerced, and accessor errors propagate.
+`Callback` must be a function. `GameThreadTaskOptions` accepts a non-null, non-array object. Supply an own `Name` with a non-empty primitive string for an explicit name. Otherwise, when `Name` is absent or `undefined`, SourceJS retains a truthy `Callback.name` as supplied or uses `"GameThreadTask"`. Property access errors propagate.
 
-`GameThreadTask` is not an operating-system thread. `StartGameThreadTask()` queues its JavaScript callback through `Promise.resolve().then(...)` in the same V8 isolate and game thread. It adopts the callback's returned value/Promise; it does not move JavaScript, filesystem access, or engine calls to a worker.
+`StartGameThreadTask()` queues the callback through `Promise.resolve().then(...)` in the same V8 isolate on the game thread. The task Promise adopts the callback's value or Promise. Synchronous JavaScript, filesystem access, and engine calls still run on the game thread.
 
-The request APIs of [CPR](cpr.md), [Redis](redis.md), [SOCI](soci.md), and [socket](socket.md) already use a separate native thread per request. Their required `Options` plus `Callback` contract remains unchanged inside a `GameThreadTask`: requests are asynchronous by default; `{ Blocking: true }` waits for that request on the game thread and still invokes its callback there. Wrapping a blocking request in this class does not make it nonblocking.
+Native request APIs use a separate native thread per request and still require `Options` and `Callback` inside a task. They are asynchronous by default. With `{ Blocking: true }`, the game thread waits for that request and runs its callback there. [CPR](cpr.md) | [Redis](redis.md) | [SOCI](soci.md) | [Socket](socket.md)
 
-Returning a request's ordinary scheduling result does not make `JoinGameThreadTask()` wait for its native completion. To coordinate completion, return a Promise settled by that request's callback. `JoinGameThreadTask()` does not block the game thread; it exposes the JavaScript task Promise.
+To join on native request completion, return a Promise settled by the request's callback. `JoinGameThreadTask()` returns the task Promise immediately.
 
 ### Read-only getters
 
 | Member | Type | Behavior |
 | --- | --- | --- |
-| `Name` | Normally `string` | Explicit string or the retained callback-name value; diagnostic name, not an OS thread name. |
-| `Identifier` | `number` | Per-instance start sequence; increments before every start. It is not an OS thread ID. |
+| `Name` | Normally `string` | Explicit name or the retained callback-name value used in diagnostics. |
+| `Identifier` | `number` | Per-instance start sequence, incremented on each accepted start. |
 | `Running` | `boolean` | `true` from `StartGameThreadTask()` until the current promise settles. |
-
-There is no public `Callback` or `Promise` property on this controller. Use `JoinGameThreadTask()` to obtain the current Promise.
 
 ### Methods
 
 | Method | Result | Behavior |
 | --- | --- | --- |
 | `StartGameThreadTask(...vecCallbackArguments)` | this `GameThreadTask` | Starts one task. Throws while another run is active. |
-| `JoinGameThreadTask()` | `Promise` | Exact current task Promise, or an already-resolved Promise yielding `undefined` before the first start. It does not start a task. |
+| `JoinGameThreadTask()` | `Promise` | Exact current task Promise, or an already-resolved Promise yielding `undefined` before the first start. |
 | `IsGameThreadTaskAlive()` | `boolean` | Returns the current `Running` value. |
 
-Callback failures are reported through `EXCEPTION_HOOKS.PrintException()` with `Source: "game-thread"` and the task's `Name` in `ThreadName`; they also reject `JoinGameThreadTask()`.
+`JoinGameThreadTask()` rejects with the callback failure. The scheduler reports it through `EXCEPTION_HOOKS.PrintException()` with `Source: "game-thread"` and the task's `Name` in `ThreadName`. If reporting also fails, the rejection is an `AggregateError` containing the callback failure followed by the reporting failure.
 
 ### Promise-backed task lifecycle
+
+Capture the index and user ID before starting the task. This lookup suspends once, then resolves the current player at that index and checks the user ID before reading the name.
 
 ```js
 const { GameThreadTask } = require("listeners/tick");
@@ -418,7 +473,7 @@ const { GetAllPlayers } = require("filters/players");
 const { LogInfo, LogWarning } = require("core/logger");
 const { Player } = require("players/entity");
 
-const g_RunPlayerLookupTask = () => {
+const RunPlayerLookupTask = () => {
 	async function LookupPlayer(unPlayerIndex, nUserID) {
 		await Promise.resolve();
 
@@ -457,18 +512,18 @@ const g_RunPlayerLookupTask = () => {
 	return PlayerLookupGameThreadTask.JoinGameThreadTask().then(HandlePlayerLookupResolved).catch(HandlePlayerLookupRejected);
 };
 
-module.exports = { RunPlayerLookupTask: g_RunPlayerLookupTask };
+module.exports = { RunPlayerLookupTask };
 ```
 
-Await the exported `RunPlayerLookupTask()` helper from an async caller. Its returned chain handles a failed lookup with `LogWarning`; if reporting also fails, the caller receives both failures in `AggregateError`. Do not discard this Promise. Use this class to coordinate Promise-returning JavaScript work. Native request workers perform network/database operations, not arbitrary JavaScript; a native extension or external worker process is needed for other true parallelism. A Promise obtained for one run remains that run's Promise after a later start.
+Await the exported `RunPlayerLookupTask()` helper from an async caller. Its chain reports lookup or success-logging failures through `LogWarning`. If warning also throws, the caller receives both failures in `AggregateError`. A Promise obtained for one run continues to represent that run after a later start.
 
-## `RepeatingTickTask`
+## `Repeat`
 
 ### Construction
 
-`new RepeatingTickTask(Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)`
+`new Repeat(Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)`
 
-Construction creates a stopped repeating tick task. `vecCallbackArguments` is retained by reference. Call `StartRepeatingTickTask()` to schedule loops.
+Construction creates a stopped time-based repeating task. Pass a function, an argument array retained by reference, and a boolean level-end policy. Call `StartRepeat()` to schedule loops on managed ticks.
 
 ### Stored-state getters
 
@@ -480,14 +535,14 @@ Construction creates a stopped repeating tick task. `vecCallbackArguments` is re
 | `StoredIntervalSeconds` | `number` | Stored interval used by `IntervalSeconds`. |
 | `StoredOriginalLoopCount` | `number` | Original finite loop limit or `Infinity`. |
 | `InitialLoopCount` | `number` | Snapshot of the latest initial finite loop limit or `Infinity`; it currently mirrors `StoredOriginalLoopCount`. |
-| `ElapsedLoopCount` | `number` | Completed scheduled loop count. |
-| `StoredLoopCountAdjustment` | `number` | Net result of `ExtendRepeatingTickTask()` and `ReduceRepeatingTickTask()`. |
-| `StoredRepeatingTickTaskStatus` | `RepeatingTickTaskStatus` value | Backing status used by `RepeatingTickTaskStatus`. |
-| `CurrentTickDelay` | `TickDelay \| null` | Current scheduler delay while running. |
-| `PausedDelaySeconds` | `number` | Remaining delay captured by `PauseRepeatingTickTask()`. |
+| `ElapsedLoopCount` | `number` | Number of counted loop advances. Each advance increments the count before calling the loop callback. |
+| `StoredLoopCountAdjustment` | `number` | Net result of `ExtendRepeat()` and `ReduceRepeat()`. |
+| `StoredRepeatStatus` | `RepeatStatus` value | Backing status used by `RepeatStatus`. |
+| `CurrentDelay` | `Delay \| null` | Current scheduler delay while running. |
+| `PausedDelaySeconds` | `number` | Remaining delay captured by `PauseRepeat()`. |
 | `OriginalStartTimeSeconds` | `number` | Most recent wall-clock start in seconds, or `0` before start. |
 
-These are read-only getters over scheduler-owned state, not writable fields. `CallbackArguments` is a live array and `CurrentTickDelay` is a live controller; all numeric/boolean/status outputs are snapshots. Prefer the repeating task's lifecycle methods for control rather than editing its current delay or internal backing state.
+These read-only getters expose scheduler state. `CallbackArguments` returns the live array, `CurrentDelay` returns the live controller, and primitive results are snapshots. Use the repeat lifecycle methods to control scheduling.
 
 ### Getters
 
@@ -496,65 +551,65 @@ These are read-only getters over scheduler-owned state, not writable fields. `Ca
 | `IntervalSeconds` | Current interval in seconds. |
 | `AdjustedLoopCount` | Net loop adjustment. |
 | `LoopsRemaining` | `TotalLoopCount - LoopsElapsed`, or `Infinity`. |
-| `LoopsElapsed` | Completed scheduled loops. A `bExecuteCallbackOnStart` callback is not counted. |
+| `LoopsElapsed` | Counted loop advances. The optional start callback leaves this count at zero. |
 | `TotalLoopCount` | Original plus adjusted loops, or `Infinity`. |
-| `OriginalLoopCount` | Loop limit passed to the most recent `StartRepeatingTickTask()`. |
-| `TotalTimeRemainingSeconds` | Estimated queued loop time: `(LoopsRemaining - 1) * IntervalSeconds + CurrentDelayTimeRemainingSeconds`, clamped to zero, or `Infinity`. A paused task does not add `PausedDelaySeconds` to this estimate. |
-| `TotalTimeElapsedSeconds` | Non-negative monotonic seconds since the most recent `StartRepeatingTickTask()`, or `0` before start. This continues while paused or stopped, including when the captured calendar start is zero. |
+| `OriginalLoopCount` | Loop limit passed to the most recent `StartRepeat()`. |
+| `TotalTimeRemainingSeconds` | Estimate computed as `(LoopsRemaining - 1) * IntervalSeconds + CurrentDelayTimeRemainingSeconds`, clamped to zero, or `Infinity`. During a pause the current-delay component is zero. |
+| `TotalTimeElapsedSeconds` | Non-negative monotonic seconds since the most recent `StartRepeat()`, or `0` before start. This continues while paused or stopped, including when the captured calendar start is zero. |
 | `TotalTimeSeconds` | `TotalLoopCount * IntervalSeconds`, or `Infinity`. |
-| `CurrentDelayTimeRemainingSeconds` | Remaining time on `CurrentTickDelay`, or `0` when paused/stopped. |
-| `CurrentDelayTimeElapsedSeconds` | Elapsed time on `CurrentTickDelay`, or `0` when paused/stopped. |
-| `RepeatingTickTaskStatus` | Current `RepeatingTickTaskStatus` value. |
+| `CurrentDelayTimeRemainingSeconds` | Remaining time on `CurrentDelay`, or `0` when paused/stopped. |
+| `CurrentDelayTimeElapsedSeconds` | Elapsed time on `CurrentDelay`, or `0` when paused/stopped. |
+| `RepeatStatus` | Current `RepeatStatus` value. |
 
 ### Lifecycle methods
 
 | Method | Result | Behavior |
 | --- | --- | --- |
-| `StartRepeatingTickTask(flIntervalSeconds, unLoopCountLimit = Infinity, bExecuteCallbackOnStart = false)` | `boolean` | Resets state and schedules a repeating tick task; returns `false` only when already running. A zero limit schedules no loop, enters `STOPPED`, and removes a previously paused task from the active-task registry. |
-| `StopRepeatingTickTask()` | `boolean` | Stops running or paused work; returns `false` if already stopped. |
-| `RestartRepeatingTickTask()` | `boolean` | Stops and starts with the current interval and current total loop count. |
-| `PauseRepeatingTickTask()` | `boolean` | Captures remaining delay and enters `PAUSED`; returns `false` unless running. |
-| `ResumeRepeatingTickTask()` | `boolean` | Queues the captured remaining delay; returns `false` unless paused. |
-| `ExtendRepeatingTickTask(unLoopCountAdjustment)` | `boolean` | Requires a positive safe-integer adjustment (`TypeError` otherwise). After validation, returns `false` for an infinite task; otherwise adds loops. Throws `RangeError` without mutation if the accumulated adjustment or resulting total would lose integer precision. |
-| `ReduceRepeatingTickTask(unLoopCountAdjustment)` | `boolean` | Requires a positive safe-integer adjustment (`TypeError` otherwise). After validation, returns `false` for an infinite task; otherwise subtracts loops and stops when none remain. An accumulated adjustment or resulting total outside safe-integer precision throws `RangeError` without mutation. An overshoot may leave a negative total/remaining count; it is not clamped to zero. |
-| `DisposeRepeatingTickTask()` | `boolean` | Delegates to `StopRepeatingTickTask()`. |
+| `StartRepeat(flIntervalSeconds, unLoopCountLimit = Infinity, bExecuteCallbackOnStart = false)` | `boolean` | Resets the controller and schedules a time-based repeat. Returns `false` if already running. A zero limit enters `STOPPED` and removes the controller from the active-task registry. |
+| `StopRepeat()` | `boolean` | Stops running or paused work. Returns `false` if already stopped. |
+| `RestartRepeat()` | `boolean` | Stops and starts with the current interval and total loop count. Throws after stopping if an earlier reduction left a negative total. |
+| `PauseRepeat()` | `boolean` | Captures the remaining delay and enters `PAUSED`. Returns `false` unless running. |
+| `ResumeRepeat()` | `boolean` | Queues the captured remaining delay. Returns `false` unless paused. |
+| `ExtendRepeat(unLoopCountAdjustment)` | `boolean` | Requires a positive safe-integer adjustment (`TypeError` otherwise). After validation, returns `false` for an infinite task; otherwise adds loops. Throws `RangeError` without mutation if the accumulated adjustment or resulting total would lose integer precision. |
+| `ReduceRepeat(unLoopCountAdjustment)` | `boolean` | Requires a positive safe-integer adjustment (`TypeError` otherwise). After validation, returns `false` for an infinite task. A finite task subtracts loops and stops when none remain. An accumulated adjustment or resulting total outside safe-integer precision throws `RangeError` before updating the state. An overshoot can leave a negative total or remaining count. |
+| `DisposeRepeat()` | `boolean` | Delegates to `StopRepeat()`. |
 
-When not already running, `StartRepeatingTickTask()` requires a finite non-negative interval, a non-negative safe-integer loop limit or `Infinity`, and a strict boolean start flag. It returns `false` before validating new arguments when already running. A rejected scheduler bridge leaves prior stopped/paused state unchanged, so a valid retry or resume remains possible.
+When not already running, `StartRepeat()` requires a finite non-negative interval, a non-negative safe-integer loop limit or `Infinity`, and a strict boolean start flag. It returns `false` before validating new arguments when already running. A rejected scheduler bridge leaves prior stopped/paused state unchanged, so a valid retry or resume remains possible.
 
-Setting `bExecuteCallbackOnStart` to `true` invokes the callback immediately in addition to the requested scheduled loops, even with a zero limit. It does not increment `LoopsElapsed` or reduce the requested loop limit. An immediate callback throw propagates after scheduling; it does not roll back the active task.
+Setting `bExecuteCallbackOnStart` to `true` invokes the callback immediately in addition to the requested scheduled loops, even with a zero limit. It leaves `LoopsElapsed` at zero and the loop budget intact. An immediate callback throw propagates after scheduling has taken effect.
 
 ### Advanced methods
 
 | Method | Result | Behavior |
 | --- | --- | --- |
-| `CreateRepeatingTickTaskDelay(flDelaySeconds)` | `TickDelay` | Creates and queues a delay whose callback invokes `ExecuteRepeatingTickTask()`. It does not install that delay as `CurrentTickDelay`. |
-| `InvokeRepeatingTickTaskCallback()` | callback result | Invokes the callback without changing counters or scheduling. |
-| `ExecuteRepeatingTickTask()` | callback result | Increments the loop count, schedules the next delay or stops, then invokes the callback. If next-delay scheduling fails, stops/cancels tracked work and propagates the error without invoking that loop's callback; the consumed loop count remains incremented. |
+| `CreateRepeatDelay(flDelaySeconds)` | `Delay` | Creates and queues a separate delay whose callback invokes `ExecuteRepeat()`. The caller owns cleanup of that extra delay. |
+| `InvokeRepeatCallback()` | callback result | Invokes the callback directly, preserving counters and scheduling. |
+| `ExecuteRepeat()` | callback result | Increments the loop count, schedules the next delay or stops, then invokes the callback. If scheduling fails, stops tracked work and throws before callback invocation. The consumed loop remains counted. |
 
-These methods are advanced operations that bypass ordinary lifecycle guards. `CurrentTickDelay` is read-only: a manually created delay cannot be assigned to it. Retain and explicitly dispose each additional delay unless it has already executed. Stopping the parent or level-end cancellation tracks only its current delay, not extra manually created repeating-owned delays; do not retain those extras across a level transition.
+These operations bypass ordinary lifecycle guards. The read-only `CurrentDelay` is the delay managed by the controller. Stopping the parent or cancelling on level end only disposes that tracked delay. Retain the handles of extra manually created delays and dispose pending ones before a level transition.
 
 ### Finite countdown
 
 ```js
-const { RepeatingTickTask, RepeatingTickTaskStatus } = require("listeners/tick");
+const { Repeat, RepeatStatus } = require("listeners/tick");
 const { LogInfo } = require("core/logger");
 
-const g_CountdownState = { Value: 3 };
+const CountdownState = { Value: 3 };
 
 function UpdateCountdown(State) {
 	LogInfo(`Round starts in ${State.Value}.`);
 	State.Value -= 1;
 }
 
-const g_CountdownRepeatingTickTask = new RepeatingTickTask(UpdateCountdown, [g_CountdownState], true);
+const CountdownRepeat = new Repeat(UpdateCountdown, [CountdownState], true);
 try {
-	if (!g_CountdownRepeatingTickTask.StartRepeatingTickTask(1, 3, true)) {
+	if (!CountdownRepeat.StartRepeat(1, 3, true)) {
 		throw new Error("Countdown start failed.");
 	}
 } catch (Failure) {
 	const vecFailures = [Failure];
 	try {
-		if ((g_CountdownRepeatingTickTask.RepeatingTickTaskStatus !== RepeatingTickTaskStatus.STOPPED) && !g_CountdownRepeatingTickTask.DisposeRepeatingTickTask()) {
+		if ((CountdownRepeat.RepeatStatus !== RepeatStatus.STOPPED) && !CountdownRepeat.DisposeRepeat()) {
 			throw new Error("Countdown cleanup failed.");
 		}
 	} catch (CleanupFailure) {
@@ -569,263 +624,332 @@ try {
 }
 
 function UnloadPlugin() {
-	if ((g_CountdownRepeatingTickTask.RepeatingTickTaskStatus !== RepeatingTickTaskStatus.STOPPED) && !g_CountdownRepeatingTickTask.DisposeRepeatingTickTask()) {
+	if ((CountdownRepeat.RepeatStatus !== RepeatStatus.STOPPED) && !CountdownRepeat.DisposeRepeat()) {
 		throw new Error("Countdown cleanup failed.");
 	}
 }
 
-module.exports = { UnloadPlugin };
+module.exports = { Unload: UnloadPlugin };
 ```
 
-This emits one immediate message and three scheduled messages. Inspect `g_CountdownRepeatingTickTask.LoopsElapsed` to count only scheduled loops.
+The start callback logs `3` immediately. The three scheduled callbacks log `2`, `1`, and `0` and advance `CountdownRepeat.LoopsElapsed` to `3`. Level-end cancellation and the unload hook stop pending work.
 
 ### Pause, resume, and restart
 
 ```js
-const { RepeatingTickTask, RepeatingTickTaskStatus } = require("listeners/tick");
+const { Repeat, RepeatStatus } = require("listeners/tick");
 const { LogInfo } = require("core/logger");
 
 function LogHeartbeat() {
 	LogInfo("Heartbeat");
 }
 
-const g_HeartbeatRepeatingTickTask = new RepeatingTickTask(LogHeartbeat, [], true);
-const g_vecHeartbeatFailures = [];
+const HeartbeatRepeat = new Repeat(LogHeartbeat, [], true);
+const vecHeartbeatFailures = [];
+
 try {
-	if (!g_HeartbeatRepeatingTickTask.StartRepeatingTickTask(5, 4)) {
+	if (!HeartbeatRepeat.StartRepeat(5, 4)) {
 		throw new Error("Heartbeat start failed.");
 	}
 
-	if (!g_HeartbeatRepeatingTickTask.PauseRepeatingTickTask() || (g_HeartbeatRepeatingTickTask.RepeatingTickTaskStatus !== RepeatingTickTaskStatus.PAUSED)) {
+	if (!HeartbeatRepeat.PauseRepeat() || (HeartbeatRepeat.RepeatStatus !== RepeatStatus.PAUSED)) {
 		throw new Error("Heartbeat pause failed.");
 	}
 
-	LogInfo(`Paused with ${g_HeartbeatRepeatingTickTask.PausedDelaySeconds} seconds remaining.`);
+	LogInfo(`Paused with ${HeartbeatRepeat.PausedDelaySeconds} seconds remaining.`);
 
-	if (!g_HeartbeatRepeatingTickTask.ResumeRepeatingTickTask() || (g_HeartbeatRepeatingTickTask.RepeatingTickTaskStatus !== RepeatingTickTaskStatus.RUNNING)) {
+	if (!HeartbeatRepeat.ResumeRepeat() || (HeartbeatRepeat.RepeatStatus !== RepeatStatus.RUNNING)) {
 		throw new Error("Heartbeat resume failed.");
 	}
 
-	if (!g_HeartbeatRepeatingTickTask.StopRepeatingTickTask() || !g_HeartbeatRepeatingTickTask.RestartRepeatingTickTask()) {
+	if (!HeartbeatRepeat.StopRepeat() || !HeartbeatRepeat.RestartRepeat()) {
 		throw new Error("Heartbeat restart lifecycle failed.");
 	}
 } catch (Failure) {
-	g_vecHeartbeatFailures.push(Failure);
+	vecHeartbeatFailures.push(Failure);
 }
 
 try {
-	if ((g_HeartbeatRepeatingTickTask.RepeatingTickTaskStatus !== RepeatingTickTaskStatus.STOPPED) && !g_HeartbeatRepeatingTickTask.DisposeRepeatingTickTask()) {
+	if ((HeartbeatRepeat.RepeatStatus !== RepeatStatus.STOPPED) && !HeartbeatRepeat.DisposeRepeat()) {
 		throw new Error("Heartbeat cleanup failed.");
 	}
 } catch (CleanupFailure) {
-	g_vecHeartbeatFailures.push(CleanupFailure);
+	vecHeartbeatFailures.push(CleanupFailure);
 }
 
-if (g_vecHeartbeatFailures.length === 1) {
-	throw g_vecHeartbeatFailures[0];
+if (vecHeartbeatFailures.length === 1) {
+	throw vecHeartbeatFailures[0];
 }
 
-if (g_vecHeartbeatFailures.length > 1) {
-	throw new AggregateError(g_vecHeartbeatFailures, "Heartbeat lifecycle or cleanup failed.");
+if (vecHeartbeatFailures.length > 1) {
+	throw new AggregateError(vecHeartbeatFailures, "Heartbeat lifecycle or cleanup failed.");
 }
 ```
 
-`RestartRepeatingTickTask()` uses the current `TotalLoopCount`, so previous `ExtendRepeatingTickTask()` and `ReduceRepeatingTickTask()` adjustments become the new original limit. If an overshooting reduction left that total negative, restart stops the prior task and throws during limit validation; supply a valid limit with `StartRepeatingTickTask()` instead.
+`RestartRepeat()` uses the current `TotalLoopCount` as the new original limit, including previous extensions and reductions. If a reduction left a negative total, restart throws during limit validation after stopping the prior task. To schedule more work in that case, call `StartRepeat()` with a valid limit.
 
 ### Adjust a running loop budget
 
+Start with two scheduled loops, add two, then remove one. Before the first callback runs, the resulting budget is three remaining loops. Read the monotonic time estimate before stopping the task.
+
 ```js
 const { LogInfo } = require("core/logger");
-const { RepeatingTickTask, RepeatingTickTaskStatus } = require("listeners/tick");
+const { Repeat, RepeatStatus } = require("listeners/tick");
 
 function PollActiveVote() {
 	LogInfo("Polling the active vote.");
 }
 
-const g_VotePollRepeatingTickTask = new RepeatingTickTask(PollActiveVote, [], true);
-const g_vecVotePollFailures = [];
+const VotePollRepeat = new Repeat(PollActiveVote, [], true);
+const vecVotePollFailures = [];
+
 try {
-	if (!g_VotePollRepeatingTickTask.StartRepeatingTickTask(2, 2) || !g_VotePollRepeatingTickTask.ExtendRepeatingTickTask(2) || !g_VotePollRepeatingTickTask.ReduceRepeatingTickTask(1)) {
+	if (!VotePollRepeat.StartRepeat(2, 2) || !VotePollRepeat.ExtendRepeat(2) || !VotePollRepeat.ReduceRepeat(1)) {
 		throw new Error("Vote-poll loop adjustment failed.");
 	}
 
-	LogInfo(`${g_VotePollRepeatingTickTask.LoopsRemaining}/${g_VotePollRepeatingTickTask.TotalLoopCount} polls remain.`);
-	LogInfo(`${g_VotePollRepeatingTickTask.TotalTimeRemainingSeconds.toFixed(2)} seconds remain.`);
+	LogInfo(`${VotePollRepeat.LoopsRemaining}/${VotePollRepeat.TotalLoopCount} polls remain.`);
+	LogInfo(`${VotePollRepeat.TotalTimeRemainingSeconds.toFixed(2)} seconds remain.`);
 } catch (Failure) {
-	g_vecVotePollFailures.push(Failure);
+	vecVotePollFailures.push(Failure);
 }
 
 try {
-	if ((g_VotePollRepeatingTickTask.RepeatingTickTaskStatus !== RepeatingTickTaskStatus.STOPPED) && !g_VotePollRepeatingTickTask.StopRepeatingTickTask()) {
+	if ((VotePollRepeat.RepeatStatus !== RepeatStatus.STOPPED) && !VotePollRepeat.StopRepeat()) {
 		throw new Error("Vote-poll stop failed.");
 	}
 } catch (CleanupFailure) {
-	g_vecVotePollFailures.push(CleanupFailure);
+	vecVotePollFailures.push(CleanupFailure);
 }
 
-if (g_vecVotePollFailures.length === 1) {
-	throw g_vecVotePollFailures[0];
+if (vecVotePollFailures.length === 1) {
+	throw vecVotePollFailures[0];
 }
 
-if (g_vecVotePollFailures.length > 1) {
-	throw new AggregateError(g_vecVotePollFailures, "Vote-poll adjustment or cleanup failed.");
+if (vecVotePollFailures.length > 1) {
+	throw new AggregateError(vecVotePollFailures, "Vote-poll adjustment or cleanup failed.");
 }
 ```
 
 ### Controlled advanced execution
 
+Use an isolated test context for this example. The manually emitted tick can dispatch other listeners and scheduled work.
+
 ```js
-const { EmitTickEvent, RepeatingTickTask, RepeatingTickTaskStatus } = require("listeners/tick");
+const { EmitTickEvent, Repeat, RepeatStatus } = require("listeners/tick");
 const { LogInfo } = require("core/logger");
 
-let g_unCallbackCount = 0;
+let unCallbackCount = 0;
 
-function CountControlledRepeatingTickTaskExecution() {
-	g_unCallbackCount += 1;
+function CountControlledRepeatExecution() {
+	unCallbackCount += 1;
 
-	return g_unCallbackCount;
+	return unCallbackCount;
 }
 
-const g_ControlledRepeatingTickTask = new RepeatingTickTask(CountControlledRepeatingTickTaskExecution);
-const g_vecControlledFailures = [];
-let g_ManualTickDelay = null;
+const ControlledRepeat = new Repeat(CountControlledRepeatExecution);
+const vecControlledFailures = [];
+let ManualDelay = null;
 
 try {
-	if (!g_ControlledRepeatingTickTask.StartRepeatingTickTask(10, 2)) {
+	if (!ControlledRepeat.StartRepeat(10, 2)) {
 		throw new Error("Controlled repeating tick task start failed.");
 	}
 
-	const unDirectRepeatingTickTaskCallbackResult = g_ControlledRepeatingTickTask.InvokeRepeatingTickTaskCallback();
-	if ((unDirectRepeatingTickTaskCallbackResult !== 1) || (g_unCallbackCount !== 1) || (g_ControlledRepeatingTickTask.LoopsElapsed !== 0)) {
+	const unDirectRepeatCallbackResult = ControlledRepeat.InvokeRepeatCallback();
+	if ((unDirectRepeatCallbackResult !== 1) || (unCallbackCount !== 1) || (ControlledRepeat.LoopsElapsed !== 0)) {
 		throw new Error("Direct repeating tick task callback changed scheduler counters.");
 	}
 
-	if (g_ControlledRepeatingTickTask.CurrentTickDelay === null) {
+	if (ControlledRepeat.CurrentDelay === null) {
 		throw new Error("Controlled repeating tick task did not create its initial delay.");
 	}
 
-	if (!g_ControlledRepeatingTickTask.CurrentTickDelay.CancelTickDelay()) {
+	if (!ControlledRepeat.CurrentDelay.CancelDelay()) {
 		throw new Error("Controlled repeating tick task delay cancellation failed.");
 	}
 
-	g_ManualTickDelay = g_ControlledRepeatingTickTask.CreateRepeatingTickTaskDelay(0);
+	ManualDelay = ControlledRepeat.CreateRepeatDelay(0);
 	EmitTickEvent("manual-scheduler-tick");
 
-	if ((g_unCallbackCount !== 2) || (g_ControlledRepeatingTickTask.LoopsElapsed !== 1)) {
+	if ((unCallbackCount !== 2) || (ControlledRepeat.LoopsElapsed !== 1)) {
 		throw new Error("Manual scheduler tick did not execute one loop.");
 	}
 
-	LogInfo(`Callbacks: ${g_unCallbackCount}; loops: ${g_ControlledRepeatingTickTask.LoopsElapsed}.`);
+	LogInfo(`Callbacks: ${unCallbackCount}; loops: ${ControlledRepeat.LoopsElapsed}.`);
 } catch (Failure) {
-	g_vecControlledFailures.push(Failure);
+	vecControlledFailures.push(Failure);
 }
 
 try {
-	if ((g_ManualTickDelay !== null) && g_ManualTickDelay.Running && !g_ManualTickDelay.DisposeTickDelay()) {
+	if ((ManualDelay !== null) && ManualDelay.Running && !ManualDelay.DisposeDelay()) {
 		throw new Error("Manual tick delay cleanup failed.");
 	}
 } catch (CleanupFailure) {
-	g_vecControlledFailures.push(CleanupFailure);
+	vecControlledFailures.push(CleanupFailure);
 }
 
 try {
-	if ((g_ControlledRepeatingTickTask.RepeatingTickTaskStatus !== RepeatingTickTaskStatus.STOPPED) && !g_ControlledRepeatingTickTask.DisposeRepeatingTickTask()) {
+	if ((ControlledRepeat.RepeatStatus !== RepeatStatus.STOPPED) && !ControlledRepeat.DisposeRepeat()) {
 		throw new Error("Controlled repeating tick task cleanup failed.");
 	}
 } catch (CleanupFailure) {
-	g_vecControlledFailures.push(CleanupFailure);
+	vecControlledFailures.push(CleanupFailure);
 }
 
-if (g_vecControlledFailures.length === 1) {
-	throw g_vecControlledFailures[0];
+if (vecControlledFailures.length === 1) {
+	throw vecControlledFailures[0];
 }
 
-if (g_vecControlledFailures.length > 1) {
-	throw new AggregateError(g_vecControlledFailures, "Controlled tick execution or cleanup failed.");
+if (vecControlledFailures.length > 1) {
+	throw new AggregateError(vecControlledFailures, "Controlled tick execution or cleanup failed.");
 }
 ```
 
-`InvokeRepeatingTickTaskCallback()` contributes one callback but no loop. The zero-second repeating-tick-task-owned delay invokes `ExecuteRepeatingTickTask()` on the emitted tick and contributes one scheduled loop.
+`InvokeRepeatCallback()` increments the sample's callback counter and leaves the scheduler's loop count at zero. The extra zero-second delay invokes `ExecuteRepeat()` on the manually emitted tick, advancing the loop count to one.
+
+## `RepeatTicks`
+
+### Construction
+
+`new RepeatTicks(Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false)`
+
+Construction creates a stopped tick-based repeating task. Pass a function, an argument array retained by reference, and a boolean level-end policy. Call `StartRepeatTicks()` to schedule loops.
+
+### Getters and lifecycle
+
+`RepeatTicks` uses the same loop counters and status values as `Repeat`, with timing in managed dispatches. [Repeat](#repeat)
+
+| Member | Type | Behavior |
+| --- | --- | --- |
+| `IntervalTicks` | `number` | Current non-negative tick interval. |
+| `StoredIntervalTicks` | `number` | Stored interval used by `IntervalTicks`. |
+| `PausedDelayTicks` | `number` | Remaining delay captured by `PauseRepeatTicks()`. |
+| `CurrentDelayTicks` | `DelayTicks \| null` | Current queued tick delay. |
+| `CurrentDelayTicksRemaining` | `number` | Remaining ticks on `CurrentDelayTicks`, or `0`. |
+| `OriginalStartTick` | `number` | Scheduler tick at the most recent start. Defaults to `0`. |
+| `TotalTicksRemaining` | `number` | Estimate computed as `(LoopsRemaining - 1) * IntervalTicks + CurrentDelayTicksRemaining`, clamped to zero, or `Infinity`. |
+| `TotalTicksElapsed` | `number` | Current scheduler tick minus `OriginalStartTick`, clamped to zero. |
+| `TotalTicks` | `number` | `TotalLoopCount * IntervalTicks`, or `Infinity`. |
+| `RepeatStatus` | `RepeatStatus` value | Current stopped/running/paused state. |
+
+The class also exposes `Callback`, `CallbackArguments`, `CancelOnLevelEnd`, `StoredOriginalLoopCount`, `InitialLoopCount`, `ElapsedLoopCount`, `StoredLoopCountAdjustment`, `StoredRepeatStatus`, `AdjustedLoopCount`, `LoopsRemaining`, `LoopsElapsed`, `TotalLoopCount`, and `OriginalLoopCount` with the same meanings as `Repeat`.
+
+| Method | Result | Behavior |
+| --- | --- | --- |
+| `StartRepeatTicks(unIntervalTicks, unLoopCountLimit = Infinity, bExecuteCallbackOnStart = false)` | `boolean` | Requires a non-negative safe-integer interval and schedules tick-based loops. Returns `false` if already running. A zero limit leaves the controller stopped after resetting its state. |
+| `StopRepeatTicks()` | `boolean` | Stops running or paused work. Returns `false` if already stopped. |
+| `RestartRepeatTicks()` | `boolean` | Restarts with the current interval and total loop count. A negative total throws after stopping. |
+| `PauseRepeatTicks()` | `boolean` | Stores remaining ticks and enters `PAUSED`. Returns `false` unless running. |
+| `ResumeRepeatTicks()` | `boolean` | Uses the stored remaining ticks to construct a new `DelayTicks`, which applies the usual additional dispatch. Returns `false` unless paused. |
+| `ExtendRepeatTicks(unLoopCountAdjustment)` | `boolean` | Adds a positive safe-integer loop adjustment. Returns `false` for an infinite task after argument validation. |
+| `ReduceRepeatTicks(unLoopCountAdjustment)` | `boolean` | Subtracts a positive safe-integer loop adjustment. Returns `false` for an infinite task after argument validation and stops a finite task when no loops remain. |
+| `DisposeRepeatTicks()` | `boolean` | Delegates to `StopRepeatTicks()`. |
+| `CreateRepeatTicksDelay(unDelayTicks)` | `DelayTicks` | Creates an extra tick delay. The caller owns cleanup of that extra delay. |
+| `InvokeRepeatTicksCallback()` | callback result | Invokes the callback without changing counters or scheduling. |
+| `ExecuteRepeatTicks()` | callback result | Advances the loop, schedules the next tick delay or stops, then invokes the callback. A scheduling failure leaves the loop counted and stops tracked work before throwing. |
+
+Loop-limit validation, adjustment overflow, and optional start callbacks follow the same contract as the time-based controller. [Repeat lifecycle methods](#lifecycle-methods)
+
+```js
+const { RepeatTicks, RepeatStatus } = require("listeners/tick");
+
+let unPulseCount = 0;
+const Pulse = new RepeatTicks(() => {
+	++unPulseCount;
+});
+
+if (!Pulse.StartRepeatTicks(1, 3)) {
+	throw new Error("Could not start the tick repeat.");
+}
+
+if (Pulse.RepeatStatus !== RepeatStatus.RUNNING) {
+	throw new Error("The tick repeat did not enter the running state.");
+}
+```
+
+`StartRepeatTicks(0)` schedules one loop per managed tick, starting on the next dispatch. An optional immediate callback runs during the start call. All callbacks run synchronously on the game thread.
 
 ## Level changes and cleanup
 
-`CancelScheduledTickTasksOnLevelEnd()` immediately applies the same map-transition policy used by the internal `LevelEnd` listener. It cancels ordinary delays with `CancelOnLevelEnd` set to `true` and stops both running and paused map-scoped repeating tick tasks.
+`CancelScheduledTickTasksOnLevelEnd()` applies the internal `LevelEnd` policy immediately. It cancels ordinary time- and tick-based delays with `CancelOnLevelEnd` enabled, and stops opted-in repeats whether running or paused.
 
 ```js
-const { CancelScheduledTickTasksOnLevelEnd, RepeatingTickTask, RepeatingTickTaskStatus, TickDelay } = require("listeners/tick");
+const { CancelScheduledTickTasksOnLevelEnd, Repeat, RepeatStatus, Delay } = require("listeners/tick");
 const { LogInfo } = require("core/logger");
 
-function LogPersistentTickDelay() {
+function LogPersistentDelay() {
 	LogInfo("Persistent tick delay fired.");
 }
 
-function LogMapTickDelay() {
+function LogMapDelay() {
 	LogInfo("Map tick delay fired.");
 }
 
-function LogMapRepeatingTickTask() {
+function LogMapRepeat() {
 	LogInfo("Map repeating tick task fired.");
 }
 
-const g_PersistentTickDelay = new TickDelay(30, LogPersistentTickDelay);
-const g_vecLevelCleanupFailures = [];
-let g_MapTickDelay = null;
-let g_PausedMapRepeatingTickTask = null;
+const PersistentDelay = new Delay(30, LogPersistentDelay);
+const vecLevelCleanupFailures = [];
+let MapDelay = null;
+let PausedMapRepeat = null;
+
 try {
-	g_MapTickDelay = new TickDelay(30, LogMapTickDelay, [], true);
-	g_PausedMapRepeatingTickTask = new RepeatingTickTask(LogMapRepeatingTickTask, [], true);
-	if (!g_PausedMapRepeatingTickTask.StartRepeatingTickTask(10) || !g_PausedMapRepeatingTickTask.PauseRepeatingTickTask()) {
+	MapDelay = new Delay(30, LogMapDelay, [], true);
+	PausedMapRepeat = new Repeat(LogMapRepeat, [], true);
+	if (!PausedMapRepeat.StartRepeat(10) || !PausedMapRepeat.PauseRepeat()) {
 		throw new Error("Map repeating tick task setup failed.");
 	}
 
 	CancelScheduledTickTasksOnLevelEnd();
 
-	if (!g_PersistentTickDelay.Running || g_MapTickDelay.Running || (g_PausedMapRepeatingTickTask.RepeatingTickTaskStatus !== RepeatingTickTaskStatus.STOPPED)) {
+	if (!PersistentDelay.Running || MapDelay.Running || (PausedMapRepeat.RepeatStatus !== RepeatStatus.STOPPED)) {
 		throw new Error("Map-scoped scheduler cleanup failed.");
 	}
 } catch (Failure) {
-	g_vecLevelCleanupFailures.push(Failure);
+	vecLevelCleanupFailures.push(Failure);
 }
 
 try {
-	if ((g_PausedMapRepeatingTickTask !== null) && (g_PausedMapRepeatingTickTask.RepeatingTickTaskStatus !== RepeatingTickTaskStatus.STOPPED) && !g_PausedMapRepeatingTickTask.DisposeRepeatingTickTask()) {
+	if ((PausedMapRepeat !== null) && (PausedMapRepeat.RepeatStatus !== RepeatStatus.STOPPED) && !PausedMapRepeat.DisposeRepeat()) {
 		throw new Error("Map repeating tick task cleanup failed.");
 	}
 } catch (CleanupFailure) {
-	g_vecLevelCleanupFailures.push(CleanupFailure);
+	vecLevelCleanupFailures.push(CleanupFailure);
 }
 
-for (const TickDelayInstance of [g_MapTickDelay, g_PersistentTickDelay]) {
+for (const DelayInstance of [MapDelay, PersistentDelay]) {
 	try {
-		if ((TickDelayInstance !== null) && TickDelayInstance.Running && !TickDelayInstance.DisposeTickDelay()) {
+		if ((DelayInstance !== null) && DelayInstance.Running && !DelayInstance.DisposeDelay()) {
 			throw new Error("Level example tick delay cleanup failed.");
 		}
 	} catch (CleanupFailure) {
-		g_vecLevelCleanupFailures.push(CleanupFailure);
+		vecLevelCleanupFailures.push(CleanupFailure);
 	}
 }
 
-if (g_vecLevelCleanupFailures.length === 1) {
-	throw g_vecLevelCleanupFailures[0];
+if (vecLevelCleanupFailures.length === 1) {
+	throw vecLevelCleanupFailures[0];
 }
 
-if (g_vecLevelCleanupFailures.length > 1) {
-	throw new AggregateError(g_vecLevelCleanupFailures, "Level cancellation or cleanup failed.");
+if (vecLevelCleanupFailures.length > 1) {
+	throw new AggregateError(vecLevelCleanupFailures, "Level cancellation or cleanup failed.");
 }
 ```
 
-Call `DisposeTickDelay()` or `StopRepeatingTickTask()` for work owned by a plugin feature. Use `DisposeTickListeners()` only for scheduler teardown after all owned work has been stopped:
+Call `DisposeDelay()` or `StopRepeat()` for a plugin feature's own work. Use `DisposeTickListeners()` for scheduler teardown after all work in that scheduler has been stopped.
 
 ```js
-const { DisposeTickListeners, TickDelay } = require("listeners/tick");
+const { DisposeTickListeners, Delay } = require("listeners/tick");
 const { LogInfo } = require("core/logger");
 
 function LogOwnedWork() {
 	LogInfo("Owned work fired.");
 }
 
-const g_OwnedTickDelay = new TickDelay(60, LogOwnedWork, [], true);
-if (!g_OwnedTickDelay.DisposeTickDelay()) {
+const OwnedDelay = new Delay(60, LogOwnedWork, [], true);
+if (!OwnedDelay.DisposeDelay()) {
 	throw new Error("Owned tick delay cleanup failed; scheduler remains attached.");
 }
 
@@ -834,23 +958,21 @@ if (!DisposeTickListeners()) {
 }
 ```
 
-`DisposeTickListeners()` does not cancel queued delays. Detaching with live work leaves that work dormant until a later `TickDelay` or `RepeatingTickTask` causes lazy listener registration again. Ordinary plugin code should therefore dispose its resources and usually leave the shared scheduler listeners attached.
+`DisposeTickListeners()` detaches the bridges and leaves the queue intact. Queued work becomes dormant until new scheduling registers the bridges again. During ordinary feature cleanup, dispose the feature's resources and leave the context's shared scheduler attached.
 
-Each internal bridge is tracked separately. Removal failures throw, but successfully removed bridges are not removed again on a retry. An already-absent registration also throws and is marked detached, allowing a retry to release the remaining bridge.
+Each bridge has its own registration state. Successful removal clears that state. If unregistration returns `false`, the scheduler marks that bridge detached and throws. A later call can then release the remaining bridge.
 
 ## Errors and common mistakes
 
-- Do not treat a wall-clock deadline as an execution guarantee: automatic processing requires a simulating frame; a manual `EmitTickEvent()` can dispatch the installed scheduler without one.
-- Do not use `GameThreadTask` to offload JavaScript or `{ Blocking: true }` requests; it runs on the game thread. Returning an admission result is not awaiting a request callback.
-- Do not pass entity objects through delayed identifiers. Store an index plus `UserID` or `NetworkID` identity and re-resolve at execution time.
-- Do not call `TickDelay.CancelTickDelay()` twice; it throws when the delay is no longer queued. Use `DisposeTickDelay()` when cleanup should return `false` after completion or cancellation.
-- Do not call `RepeatingTickTask.ExecuteRepeatingTickTask()` while its ordinary delay remains queued unless an extra loop is intentional.
-- Do not pass a scalar as `CallbackArguments`; the API requires an array.
-- Do not remove a raw callback with a new function expression; `UnregisterTickListener()` uses exact function identity.
-- Do not detach scheduler listeners while queued work remains, assign read-only controller properties, or lose manually created delays.
-- Do not rely on zero-delay rescheduling as a next-frame guarantee or subtract calendar labels to measure elapsed durations; use the monotonic elapsed/remaining getters.
+- Automatic dispatch requires a simulating frame. Use monotonic remaining and elapsed getters to measure durations and `DelayTicks(0, Callback)` to target the next managed dispatch.
+- `GameThreadTask` runs on the game thread. Return a Promise that the request callback settles when joining on native request completion.
+- For delayed player work, capture the index and `UserID`. Re-resolve the player and verify identity at execution time.
+- Use `DisposeDelay()` for cleanup that may run after completion or cancellation. `CancelDelay()` throws once the delay has left the queue.
+- Before manually calling `ExecuteRepeat()` to advance a loop, account for the ordinary delay already queued. Retain the handles of manually created delays so you can dispose them.
+- Supply callback arguments as an array. Pass the original registered function to `UnregisterTickListener()`.
+- Control scheduling through lifecycle methods and dispose queued work before detaching the scheduler bridges.
 
 ## Related modules
 
-- [`listeners`](listeners.md) provides managed VSP lifecycle and event listeners, including `RegisterTickListener` and `RegisterLevelEndListener`.
-- [`memory/hooks/exceptions`](memory-hooks-exceptions.md) receives scheduler and task exceptions.
+- Managed VSP lifecycle listeners include `RegisterTickListener` and `RegisterLevelEndListener`. [Listeners API](listeners.md)
+- Scheduler and task exceptions go to the exception hooks. [Exception hooks](memory-hooks-exceptions.md)

@@ -62,7 +62,7 @@ The module creates `AUTH_MANAGER` when it is imported. Each `AuthManager` extend
 | `Synchronize` | `Synchronize(Options, Callback)`; delegates to the active backend or rebuilds stores from native `auth` state and calls back with the error or resulting state. |
 | `IsBackendLoaded` | `IsBackendLoaded(strBackendName)`; compares the active backend's normalized name, not its `Loaded` flag; returns `false` if no backend is active. |
 | `GetPlayerPermissions` | `GetPlayerPermissions(unClientIndex)`; resolves the native network ID and gets or creates its permission node. |
-| `GetPlayerPermissionsFromSteamID` | `GetPlayerPermissionsFromSteamID(Value)`; gets or creates a normalized player's permission node. Accepts a SteamID string or an unsigned 64-bit `BigInt` (`0n` through `0xFFFFFFFFFFFFFFFFn`); a trimmed, case-insensitive `"BOT"` string returns `null`. Numeric `Number` inputs and out-of-range `BigInt` values are rejected before creating a node. |
+| `GetPlayerPermissionsFromSteamID` | `GetPlayerPermissionsFromSteamID(Value)`; gets or creates a normalized player's permission node. Accepts a SteamID string or an unsigned 64-bit `bigint` (`0n` through `0xFFFFFFFFFFFFFFFFn`); a trimmed, case-insensitive `"BOT"` string returns `null`. Numeric `number` inputs and out-of-range `bigint` values are rejected before creating a node. |
 | `IsPlayerAuthorized` | `IsPlayerAuthorized(unClientIndex, strPermission)`; returns `false` for a missing player node, otherwise checks its permissions. Errors from native player-index resolution or permission validation propagate; this is not a catch-all boolean validity check. |
 | `GetParentPermissions` | `GetParentPermissions(strParentName)`; gets or creates the parent node. |
 | `IsParentAuthorized` | `IsParentAuthorized(strParentName, strPermission)`; gets or creates the parent node and checks its permissions. |
@@ -108,10 +108,10 @@ const { AuthManager } = require("auth/manager");
 const { SQLBackend } = require("auth/backends/sql");
 const { AUTH_SQL_FILE } = require("paths");
 
-const g_mapManager = new AuthManager();
-const g_strManagerDatabasePath = `${AUTH_SQL_FILE}.manager.sqlite3`;
-const g_Backend = new SQLBackend({ Manager: g_mapManager, DatabasePath: g_strManagerDatabasePath });
-g_mapManager.AddBackend(g_Backend);
+const Manager = new AuthManager();
+const strManagerDatabasePath = `${AUTH_SQL_FILE}.manager.sqlite3`;
+const Backend = new SQLBackend({ Manager, DatabasePath: strManagerDatabasePath });
+Manager.AddBackend(Backend);
 
 function RunAuthOperation(CallbackAction) {
 	return new Promise((Resolve, Reject) => {
@@ -128,16 +128,16 @@ function RunAuthOperation(CallbackAction) {
 
 async function RunAuthExample() {
 	try {
-		await RunAuthOperation((Callback) => g_mapManager.SetActiveBackend("sql", { Blocking: true }, Callback));
+		await RunAuthOperation((Callback) => Manager.SetActiveBackend("sql", { Blocking: true }, Callback));
 
-		const mapModerator = g_mapManager.GetParentPermissions("moderator");
-		await RunAuthOperation((Callback) => mapModerator.Add("sourcejs.kick", {}, Callback));
-		console.log(g_mapManager.IsParentAuthorized("moderator", "sourcejs.kick"));
+		const Moderator = Manager.GetParentPermissions("moderator");
+		await RunAuthOperation((Callback) => Moderator.Add("sourcejs.kick", {}, Callback));
+		console.log(Manager.IsParentAuthorized("moderator", "sourcejs.kick"));
 	} finally {
-		if (g_mapManager.ActiveBackend === g_Backend) {
-			await RunAuthOperation((Callback) => g_mapManager.Unload({}, Callback));
+		if (Manager.ActiveBackend === Backend) {
+			await RunAuthOperation((Callback) => Manager.Unload({}, Callback));
 		} else {
-			await RunAuthOperation((Callback) => g_Backend.Unload({}, Callback));
+			await RunAuthOperation((Callback) => Backend.Unload({}, Callback));
 		}
 	}
 }
@@ -162,9 +162,9 @@ RunAuthExample().catch(console.error);
 - `Load(null, Options, Callback)` calls native `auth.Reload()` and then
   `RefreshFromRuntime()`. It does not change `ActiveBackend`, so unload a
   selected backend first when the native-only path must replace it.
-  `Synchronize(Options, Callback)` with no active backend refreshes stores
-  through native `Parents()` and `Players()`; those queries load flat-file
-  state, so this is not an in-memory-only refresh.
+  `Synchronize(Options, Callback)` with no active backend rebuilds the stores
+  from the native snapshot through `Parents()` and `Players()`. To reread
+  externally edited files, use `Load(null, Options, Callback)`.
 - `SetActiveBackend` marks the selected backend active only after its `Load`
   callback succeeds. Backends must synchronize through their configured
   `Manager`. The instances created by `FindAndAddAvailableBackends()` do so;
@@ -178,8 +178,8 @@ RunAuthExample().catch(console.error);
   `null` or an integer and treats `null`, `-1`, and the current `ServerID` as
   matching this manager.
 - `GetPlayerPermissionsFromSteamID` accepts a parseable non-empty SteamID string
-  or an unsigned 64-bit `BigInt` (`0n` through `0xFFFFFFFFFFFFFFFFn`). Numeric
-  `Number` inputs and out-of-range `BigInt` values are rejected without creating
+  or an unsigned 64-bit `bigint` (`0n` through `0xFFFFFFFFFFFFFFFFn`). Numeric
+  `number` inputs and out-of-range `bigint` values are rejected without creating
   a permission node. The special value `BOT` resolves to `null` instead.
 - Permission and parent mutations require `Options` and `Callback`, and call the
   active backend by default. Without an active backend, the callback reports an

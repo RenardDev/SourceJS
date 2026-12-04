@@ -43,6 +43,7 @@ const g_WrappedAddressConstruction = Symbol("wrappedAddressConstruction");
 const g_MemoryManagerRuntime = GetRawModule("memory/manager");
 const g_MemoryHooksRuntime = GetRawModule("memory/hooks");
 const g_FilesystemRuntime = GetRawModule("filesystem");
+
 // Capture native operations before publishing the JavaScript facade on the same runtime module.
 const g_NativeGetBinary = g_MemoryManagerRuntime.GetBinary;
 const g_NativeGetAllBinaries = g_MemoryManagerRuntime.GetAllBinaries;
@@ -63,6 +64,7 @@ function SelectRuntimeValue(RuntimeValue) {
 	}
 
 	const strPlatformArchitecture = `${g_strPlatform}${(g_strArchitecture === "x64") ? "64" : ""}`;
+
 	for (const strRuntimeKey of [g_strBranch, strPlatformArchitecture, g_strPlatform, g_strArchitecture]) {
 		if (Object.hasOwn(RuntimeValue, strRuntimeKey)) {
 			return SelectRuntimeValue(RuntimeValue[strRuntimeKey]);
@@ -85,7 +87,8 @@ function ReadGameDataText(strFilePath) {
 	const bHasRootedPath = strFilePath.startsWith("/") || ((g_strPlatform === "windows") && /^(?:[A-Za-z]:|\\)/.test(strFilePath));
 	if (!bHasRootedPath && g_strSourceModGameDataRoot && strFilePath.toLowerCase().endsWith(".txt")) {
 		const strRelativePath = (g_strPlatform === "windows") ? strFilePath.replace(/\\/g, "/") : strFilePath;
-		const HasUnsafeComponent = (strComponent) => (strComponent.length === 0) || (strComponent === ".") || (strComponent === "..") || /[:\\\0]/.test(strComponent);
+		const HasUnsafeComponent = (strComponent) => (strComponent.length === 0)
+			|| (strComponent === ".") || (strComponent === "..") || /[:\\\0]/.test(strComponent);
 		if (!strRelativePath.split("/").some(HasUnsafeComponent)) {
 			const strSnapshotFilePath = `${g_strSourceModGameDataRoot}/${strRelativePath}`;
 			if (g_FilesystemRuntime.DoesFileExist(strSnapshotFilePath)) {
@@ -100,7 +103,9 @@ function ReadGameDataText(strFilePath) {
 }
 
 function StripSourceModComments(strFileText) {
-	const strText = (strFileText.charCodeAt(0) === 0xFEFF) ? strFileText.slice(1) : strFileText;
+	const unByteOrderMarkCodeUnit = 0xFEFF;
+
+	const strText = (strFileText.charCodeAt(0) === unByteOrderMarkCodeUnit) ? strFileText.slice(1) : strFileText;
 	const vecCharacters = [];
 	let bInQuotedString = false;
 	let bInLineComment = false;
@@ -184,22 +189,25 @@ function StripSourceModComments(strFileText) {
 	return vecCharacters.join("");
 }
 
-function FoldSourceModKeyName(strName) {
-	return strName.replace(/[A-Z]/g, (strCharacter) => strCharacter.toLowerCase());
+function FoldSourceModKeyName(strKeyName) {
+	return strKeyName.replace(/[A-Z]/g, (strCharacter) => strCharacter.toLowerCase());
 }
 
 function ReadSourceModKeyNames(strText) {
 	// Keep the native parser authoritative for extensions such as includes and conditionals.
 	const vecTokens = strText.match(/"[^"]*"|[{}]|[^ \t\r\n\v\f{}"]+/g) ?? [];
-	const GetText = (strToken) => strToken.startsWith("\"") ? strToken.slice(1, -1) : strToken;
-	const IsText = (strToken) => (typeof strToken === "string") && (strToken !== "{") && (strToken !== "}") && !/^(?:#include$|#base$|\[)/i.test(strToken);
-	if (!IsText(vecTokens[0]) || (vecTokens[1] !== "{")) {
+	const GetTokenText = (strToken) => strToken.startsWith("\"") ? strToken.slice(1, -1) : strToken;
+	const IsTextToken = (strToken) => (typeof strToken === "string")
+		&& (strToken !== "{") && (strToken !== "}") && !/^(?:#include$|#base$|\[)/i.test(strToken);
+
+	if (!IsTextToken(vecTokens[0]) || (vecTokens[1] !== "{")) {
 		return null;
 	}
 
-	const Root = { Name: GetText(vecTokens[0]), Children: [] };
+	const Root = { Name: GetTokenText(vecTokens[0]), Children: [] };
 	const vecParents = [Root];
 	let unTokenIndex = 2;
+
 	while ((unTokenIndex < vecTokens.length) && (vecParents.length > 0)) {
 		const strToken = vecTokens[unTokenIndex++];
 		if (strToken === "}") {
@@ -207,15 +215,15 @@ function ReadSourceModKeyNames(strText) {
 			continue;
 		}
 
-		if (!IsText(strToken)) {
+		if (!IsTextToken(strToken)) {
 			return null;
 		}
 
 		const strValueToken = vecTokens[unTokenIndex++];
-		const Entry = { Name: GetText(strToken), Children: null };
+		const Entry = { Name: GetTokenText(strToken), Children: null };
 		if (strValueToken === "{") {
 			Entry.Children = [];
-		} else if (!IsText(strValueToken)) {
+		} else if (!IsTextToken(strValueToken)) {
 			return null;
 		}
 
@@ -246,12 +254,14 @@ function RestoreSourceModKeyNames(NativeValue, vecSourceKeys) {
 
 	const mapSourceKeys = new Map();
 	for (const SourceKey of vecSourceKeys) {
-		const vecCandidates = Object.hasOwn(NativeValue, SourceKey.Name) ? [SourceKey.Name] : (mapNativeNames.get(FoldSourceModKeyName(SourceKey.Name)) ?? []);
-		if (vecCandidates.length !== 1) {
+		const vecCandidateNames = Object.hasOwn(NativeValue, SourceKey.Name)
+			? [SourceKey.Name]
+			: (mapNativeNames.get(FoldSourceModKeyName(SourceKey.Name)) ?? []);
+		if (vecCandidateNames.length !== 1) {
 			continue;
 		}
 
-		const strNativeName = vecCandidates[0];
+		const strNativeName = vecCandidateNames[0];
 		if (!mapSourceKeys.has(strNativeName)) {
 			mapSourceKeys.set(strNativeName, []);
 		}
@@ -261,7 +271,8 @@ function RestoreSourceModKeyNames(NativeValue, vecSourceKeys) {
 
 	const Restored = {};
 	const setDuplicateNames = new Set();
-	let bChanged = false;
+	let bKeyNamesChanged = false;
+
 	const AddEntry = (strName, Value) => {
 		if (Object.hasOwn(Restored, strName)) {
 			if (setDuplicateNames.has(strName)) {
@@ -291,16 +302,18 @@ function RestoreSourceModKeyNames(NativeValue, vecSourceKeys) {
 		for (let unEntryIndex = 0; unEntryIndex < vecNativeEntries.length; ++unEntryIndex) {
 			const OriginalKey = vecOriginalKeys[unEntryIndex];
 			const NativeEntry = vecNativeEntries[unEntryIndex];
-			const Value = (OriginalKey.Children === null) ? NativeEntry : RestoreSourceModKeyNames(NativeEntry, OriginalKey.Children);
+			const Value = (OriginalKey.Children === null)
+				? NativeEntry
+				: RestoreSourceModKeyNames(NativeEntry, OriginalKey.Children);
 			if ((OriginalKey.Name !== strNativeName) || (Value !== NativeEntry)) {
-				bChanged = true;
+				bKeyNamesChanged = true;
 			}
 
 			AddEntry(OriginalKey.Name, Value);
 		}
 	}
 
-	return bChanged ? Restored : NativeValue;
+	return bKeyNamesChanged ? Restored : NativeValue;
 }
 
 function LoadGameDataFile(strFilePath) {
@@ -314,6 +327,7 @@ function LoadGameDataFile(strFilePath) {
 		const strSource = StripSourceModComments(strFileText);
 		const SourceNames = ReadSourceModKeyNames(strSource);
 		const KeyValuesInstance = KeyValues.CreateKeyValuesFromBuffer(strSource, false);
+
 		let bConversionFailed = false;
 		let ConversionError = undefined;
 
@@ -353,6 +367,7 @@ function GetGameDataValue(strFilePath, strPropertyPath = null) {
 	}
 
 	let Value = LoadGameDataFile(strFilePath);
+
 	if (strPropertyPath !== null) {
 		for (const strPropertyName of strPropertyPath.split(".")) {
 			if ((Value === null) || (typeof Value !== "object") || !Object.hasOwn(Value, strPropertyName)) {
@@ -386,18 +401,27 @@ function GetAllGameDataFiles() {
 	return g_NativeGetAllGameDataFiles().map((FileRecord) => ({ Name: FileRecord.Name, Path: FileRecord.Path }));
 }
 
+function DescribeBinaryRecord(BinaryRecord) {
+	return {
+		Name: BinaryRecord.Name,
+		Path: BinaryRecord.Path,
+		Address: BinaryRecord.Address,
+		ByteCount: BinaryRecord.Size,
+	};
+}
+
 function GetAllBinaries() {
 	if (typeof g_NativeGetAllBinaries !== "function") {
 		return [];
 	}
 
-	return g_NativeGetAllBinaries().map((BinaryRecord) => ({ Name: BinaryRecord.Name, Path: BinaryRecord.Path, Address: BinaryRecord.Address, ByteCount: BinaryRecord.Size }));
+	return g_NativeGetAllBinaries().map(DescribeBinaryRecord);
 }
 
 function GetBinary(strBinaryName = "") {
 	const BinaryRecord = g_NativeGetBinary(strBinaryName);
 
-	return (BinaryRecord === null) ? null : { Name: BinaryRecord.Name, Path: BinaryRecord.Path, Address: BinaryRecord.Address, ByteCount: BinaryRecord.Size };
+	return (BinaryRecord === null) ? null : DescribeBinaryRecord(BinaryRecord);
 }
 
 function GetBinarySymbol(strBinaryName, strSymbolName) {
@@ -454,6 +478,133 @@ function GetGameDataAddress(strFilePath, strAddressName) {
 	return ResolveBinaryIdentifier(Signature.Module ?? "server", Signature);
 }
 
+const g_unMaximumJSONMemoryStringByteCount = 4096;
+
+function ConvertMemoryValueToJSON(Value) {
+	if (typeof Value === "bigint") {
+		return Value.toString();
+	}
+
+	if (Array.isArray(Value)) {
+		return Value.map(ConvertMemoryValueToJSON);
+	}
+
+	if ((Value !== null) && (typeof Value === "object")) {
+		const ConvertedValue = {};
+		for (const strPropertyName of Object.keys(Value)) {
+			ConvertedValue[strPropertyName] = ConvertMemoryValueToJSON(Value[strPropertyName]);
+		}
+
+		return ConvertedValue;
+	}
+
+	return Value;
+}
+
+function GetGameDataAddressText(strFilePath, strAddressName) {
+	const unAddress = GetGameDataAddress(strFilePath, strAddressName);
+
+	return (unAddress === null) ? null : String(unAddress);
+}
+
+function ReadMemoryJSON(strAddress, strDataType, strAddressOffset = "0", unLength = 0) {
+	const unResolvedAddress = BigInt(strAddress);
+	const nResolvedOffset = BigInt(strAddressOffset);
+	if (strDataType !== "string") {
+		return ConvertMemoryValueToJSON(Read(unResolvedAddress, strDataType, nResolvedOffset));
+	}
+
+	if (!Number.isSafeInteger(unLength) || (unLength < 1) || (unLength > g_unMaximumJSONMemoryStringByteCount)) {
+		throw new RangeError("Memory string reads require a length between 1 and 4096.");
+	}
+
+	let strValue = "";
+	for (let unByteIndex = 0; unByteIndex < unLength; ++unByteIndex) {
+		const unCharacterByte = Read(unResolvedAddress, "uchar", nResolvedOffset + BigInt(unByteIndex));
+		if (unCharacterByte === 0) {
+			break;
+		}
+
+		strValue += String.fromCharCode(unCharacterByte);
+	}
+
+	return strValue;
+}
+
+function WriteMemoryJSON(strAddress, strDataType, DataValue, strAddressOffset = "0") {
+	const unMaximumStringCodeUnitCount = g_unMaximumJSONMemoryStringByteCount - 1;
+
+	const unResolvedAddress = BigInt(strAddress);
+	const nResolvedOffset = BigInt(strAddressOffset);
+	if (strDataType !== "string") {
+		const ResolvedDataValue = ((strDataType === "address") || (strDataType === "stringaddress")) ? BigInt(DataValue) : DataValue;
+		Write(unResolvedAddress, strDataType, ResolvedDataValue, nResolvedOffset);
+		return true;
+	}
+
+	if ((typeof DataValue !== "string") || (DataValue.length > unMaximumStringCodeUnitCount)) {
+		throw new RangeError("Memory string writes require a string with at most 4095 characters.");
+	}
+
+	for (let unCodeUnitIndex = 0; unCodeUnitIndex < DataValue.length; ++unCodeUnitIndex) {
+		Write(unResolvedAddress, "uchar", DataValue.charCodeAt(unCodeUnitIndex), nResolvedOffset + BigInt(unCodeUnitIndex));
+	}
+
+	Write(unResolvedAddress, "uchar", 0, nResolvedOffset + BigInt(DataValue.length));
+
+	return true;
+}
+
+function NormalizeMemoryCallArgument(ArgumentValue, strArgumentType) {
+	if ((strArgumentType === "address") || (strArgumentType === "stringaddress")) {
+		return BigInt(ArgumentValue);
+	}
+
+	return ArgumentValue;
+}
+
+function CallMemoryJSON(strAddress, strCallingConvention, vecArgumentValues, vecArgumentTypes, strReturnType) {
+	if (!Array.isArray(vecArgumentValues) || !Array.isArray(vecArgumentTypes) || (vecArgumentValues.length !== vecArgumentTypes.length)) {
+		throw new TypeError("Memory call argument values and types must be arrays with equal length.");
+	}
+
+	const { Function } = require("memory");
+	const vecNormalizedArgumentValues = vecArgumentValues.map((ArgumentValue, unArgumentIndex) =>
+		NormalizeMemoryCallArgument(ArgumentValue, vecArgumentTypes[unArgumentIndex]));
+	const Callable = new Function(BigInt(strAddress), strCallingConvention, vecArgumentTypes, strReturnType);
+	const CallResult = Callable.Call(...vecNormalizedArgumentValues);
+
+	return (CallResult === undefined) ? null : ConvertMemoryValueToJSON(CallResult);
+}
+
+function CreateMemoryHookJSON(strAddress, strHookType, strCallingConvention, vecArgumentTypes, strReturnType) {
+	const unMaximumHookArgumentCount = 16;
+
+	if ((strHookType !== "pre") && (strHookType !== "post")) {
+		throw new RangeError("Memory hook type must be pre or post.");
+	}
+
+	if (!Array.isArray(vecArgumentTypes) || (vecArgumentTypes.length > unMaximumHookArgumentCount)) {
+		throw new RangeError("Memory hook argument types must contain at most 16 entries.");
+	}
+
+	const MemoryModule = require("memory");
+	const FunctionValue = new MemoryModule.Function(BigInt(strAddress), strCallingConvention, vecArgumentTypes, strReturnType);
+	const NoOpCallback = () => undefined;
+	const bRegistered = (strHookType === "post") ? FunctionValue.AddPostHook(NoOpCallback) : FunctionValue.AddPreHook(NoOpCallback);
+	if (!bRegistered || !FunctionValue.Hook) {
+		throw new Error("The native memory hook could not be created.");
+	}
+
+	return {
+		id: FunctionValue.Hook.ID,
+		address: String(FunctionValue.Hook.Address),
+		trampoline_address: String(FunctionValue.Hook.TrampolineAddress),
+		hook_type: strHookType,
+		callback_mode: "mcp_noop",
+	};
+}
+
 function CreateGameDataCallableOptions(strFilePath, strCallableName) {
 	const Functions = GetGameDataValue(strFilePath, "Functions");
 	if ((Functions === null) || !Object.hasOwn(Functions, strCallableName)) {
@@ -465,7 +616,12 @@ function CreateGameDataCallableOptions(strFilePath, strCallableName) {
 		return null;
 	}
 
-	return { Arguments: FunctionValue.Arguments ?? [], Convention: FunctionValue.Convention ?? "thiscall", Address: ResolveBinaryIdentifier(FunctionValue.Module ?? "server", FunctionValue.Address ?? FunctionValue.Identifier), ReturnType: FunctionValue.ReturnType ?? "void" };
+	return {
+		Arguments: FunctionValue.Arguments ?? [],
+		Convention: FunctionValue.Convention ?? "thiscall",
+		Address: ResolveBinaryIdentifier(FunctionValue.Module ?? "server", FunctionValue.Address ?? FunctionValue.Identifier),
+		ReturnType: FunctionValue.ReturnType ?? "void",
+	};
 }
 
 function LoadGameData(strGameDataKind, strGameDataFileName, strSDKBranch = g_strBranch) {
@@ -488,52 +644,52 @@ function GetOwnDescriptorValue(Descriptor, strPropertyName, DefaultValue = undef
 	return DefaultValue;
 }
 
-function CreateCallableOptions(MemberFunction) {
+function CreateCallableOptions(MemberFunctionInstance) {
 	const CallableOptions = {};
 	Object.defineProperties(CallableOptions, {
 		Arguments: {
 			enumerable: true,
 			get() {
-				return MemberFunction.ArgumentTypes;
+				return MemberFunctionInstance.ArgumentTypes;
 			},
 			set(vecArgumentTypes) {
-				MemberFunction.ArgumentTypes = vecArgumentTypes;
+				MemberFunctionInstance.ArgumentTypes = vecArgumentTypes;
 			},
 		},
 		Convention: {
 			enumerable: true,
 			get() {
-				return MemberFunction.Convention;
+				return MemberFunctionInstance.Convention;
 			},
 			set(strConvention) {
-				MemberFunction.Convention = strConvention;
+				MemberFunctionInstance.Convention = strConvention;
 			},
 		},
 		Address: {
 			enumerable: true,
 			get() {
-				return MemberFunction.FunctionAddress;
+				return MemberFunctionInstance.FunctionAddress;
 			},
 			set(unFunctionAddress) {
-				MemberFunction.FunctionAddress = unFunctionAddress;
+				MemberFunctionInstance.FunctionAddress = unFunctionAddress;
 			},
 		},
 		ReturnType: {
 			enumerable: true,
 			get() {
-				return MemberFunction.ReturnType;
+				return MemberFunctionInstance.ReturnType;
 			},
 			set(strReturnType) {
-				MemberFunction.ReturnType = strReturnType;
+				MemberFunctionInstance.ReturnType = strReturnType;
 			},
 		},
 		ThisObject: {
 			enumerable: true,
 			get() {
-				return MemberFunction.ThisObject;
+				return MemberFunctionInstance.ThisObject;
 			},
 			set(ThisObject) {
-				MemberFunction.ThisObject = ThisObject;
+				MemberFunctionInstance.ThisObject = ThisObject;
 			},
 		},
 	});
@@ -541,9 +697,10 @@ function CreateCallableOptions(MemberFunction) {
 	return CallableOptions;
 }
 
-function CreateManagedCallable(mapManager, strReturnType, unFunctionAddress, ThisObject, vecArgumentTypes, strConvention) {
-	const MemberFunctionInstance = new MemberFunction(mapManager, strReturnType, unFunctionAddress, ThisObject, vecArgumentTypes, strConvention);
+function CreateManagedCallable(mapTypeManager, strReturnType, unFunctionAddress, ThisObject, vecArgumentTypes, strConvention) {
+	const MemberFunctionInstance = new MemberFunction(mapTypeManager, strReturnType, unFunctionAddress, ThisObject, vecArgumentTypes, strConvention);
 	const CallableOptions = CreateCallableOptions(MemberFunctionInstance);
+
 	let bManagedServerAddressCheck = true;
 	let strManagedDocumentation = null;
 
@@ -682,6 +839,7 @@ class CustomType extends BaseAddress {
 	constructor(...vecConstructorArguments) {
 		const bWrapsAddress = vecConstructorArguments[vecConstructorArguments.length - 1] === g_WrappedAddressConstruction;
 		const TypeConstructor = new.target;
+
 		if (bWrapsAddress) {
 			vecConstructorArguments.pop();
 		}
@@ -693,7 +851,12 @@ class CustomType extends BaseAddress {
 		if (bWrapsAddress) {
 			super(vecConstructorArguments[0]);
 			this.#m_bDestructorInvoked = false;
-			g_mapCustomTypeStates.set(this, { m_bOwnsAddress: false, m_bServerAddressCheck: TypeConstructor.ServerCheck, m_setAllocatedAddresses: new Set(), m_mapAddressValues: new Map() });
+			g_mapCustomTypeStates.set(this, {
+				m_bOwnsAddress: false,
+				m_bServerAddressCheck: TypeConstructor.ServerCheck,
+				m_setAllocatedAddresses: new Set(),
+				m_mapAddressValues: new Map(),
+			});
 			return;
 		}
 
@@ -718,7 +881,12 @@ class CustomType extends BaseAddress {
 		try {
 			super(unAllocatedAddress);
 			this.#m_bDestructorInvoked = false;
-			g_mapCustomTypeStates.set(this, { m_bOwnsAddress: true, m_bServerAddressCheck: TypeConstructor.ServerCheck, m_setAllocatedAddresses: new Set(), m_mapAddressValues: new Map() });
+			g_mapCustomTypeStates.set(this, {
+				m_bOwnsAddress: true,
+				m_bServerAddressCheck: TypeConstructor.ServerCheck,
+				m_setAllocatedAddresses: new Set(),
+				m_mapAddressValues: new Map(),
+			});
 			bOwnershipInitialized = true;
 
 			if (ConstructorCallback !== null) {
@@ -876,6 +1044,7 @@ function IsCustomTypeConstructor(TypeConstructor) {
 class TypeManager extends Map {
 	constructor() {
 		super();
+
 		this.#m_mapGlobalAddresses = new Map();
 		this.#m_mapConverters = new Map();
 		this.#m_mapFunctionTypedefs = new Map();
@@ -995,6 +1164,7 @@ class TypeManager extends Map {
 			["ConstructorCallback", ConstructorCallback],
 			["DestructorCallback", DestructorCallback],
 		]);
+
 		const mapPreviousMetadataDescriptors = new Map();
 		const mapPreviousPropertyDescriptors = new Map();
 		const vecAppliedMetadataNames = [];
@@ -1003,7 +1173,12 @@ class TypeManager extends Map {
 		try {
 			for (const strMetadataName of g_vecTypeMetadataPropertyNames) {
 				mapPreviousMetadataDescriptors.set(strMetadataName, Object.getOwnPropertyDescriptor(TypeConstructor, strMetadataName));
-				Object.defineProperty(TypeConstructor, strMetadataName, { configurable: true, enumerable: true, value: mapTypeMetadata.get(strMetadataName), writable: true });
+				Object.defineProperty(TypeConstructor, strMetadataName, {
+					configurable: true,
+					enumerable: true,
+					value: mapTypeMetadata.get(strMetadataName),
+					writable: true,
+				});
 				vecAppliedMetadataNames.push(strMetadataName);
 			}
 
@@ -1035,12 +1210,7 @@ class TypeManager extends Map {
 			}
 
 			if (vecRollbackErrors.length > 0) {
-				const vecDefinitionErrors = [DefinitionError];
-				for (const RollbackError of vecRollbackErrors) {
-					vecDefinitionErrors.push(RollbackError);
-				}
-
-				throw new AggregateError(vecDefinitionErrors, "DefineType definition and rollback both failed.");
+				throw new AggregateError([DefinitionError, ...vecRollbackErrors], "DefineType definition and rollback both failed.");
 			}
 
 			throw DefinitionError;
@@ -1161,6 +1331,7 @@ class TypeManager extends Map {
 			["ServerCheck", DataKey.AsBoolean, true],
 			["Documentation", DataKey.AsString, null],
 		]);
+
 		for (const [strFunctionName, vecFunctionValues] of itFunctionDefinitions) {
 			const [
 				strBinaryName,
@@ -1171,6 +1342,7 @@ class TypeManager extends Map {
 				bServerCheck,
 				strDocumentationText,
 			] = vecFunctionValues;
+
 			const vecArgumentTypes = (vecParsedArgumentTypes === vecDefaultArgumentTypes) ? [] : vecParsedArgumentTypes;
 			PipeDescriptor[strFunctionName] = this.PipeFunction(strBinaryName, FunctionIdentifier, vecArgumentTypes, strReturnType, strConvention, bServerCheck, strDocumentationText);
 		}
@@ -1234,6 +1406,7 @@ class TypeManager extends Map {
 
 		const mapTypeDefinitionValues = new Map();
 		const TypeDefaultValues = Object.create(null);
+
 		for (const strDefinitionName in TypeDefinition) {
 			if (!Object.hasOwn(TypeDefinition, strDefinitionName)) {
 				continue;
@@ -1263,6 +1436,7 @@ class TypeManager extends Map {
 			["StaticAddressArray", "StaticAddressArray", true],
 			["DynamicAddressArray", "DynamicAddressArray", true],
 		];
+
 		for (const [strSectionName, strFactoryName, bIsArrayAttribute] of vecAttributeSections) {
 			const AttributeFactory = this[strFactoryName];
 			const AttributeDefinitions = mapTypeDefinitionValues.has(strSectionName) ? mapTypeDefinitionValues.get(strSectionName) : Object.create(null);
@@ -1276,6 +1450,7 @@ class TypeManager extends Map {
 				["Length", DataKey.AsInteger, null],
 				["Documentation", DataKey.AsString, null],
 			]);
+
 			for (const [strPropertyName, vecAttributeValues] of itAttributeDefinitions) {
 				const [strAttributeTypeName, nAddressOffset, unArrayLength, strDocumentationText] = vecAttributeValues;
 				if (bIsArrayAttribute) {
@@ -1296,6 +1471,7 @@ class TypeManager extends Map {
 			["Convention", DataKey.AsConvention, "thiscall"],
 			["Documentation", DataKey.AsString, null],
 		]);
+
 		for (const [strFunctionName, vecVirtualFunctionValues] of itVirtualFunctionDefinitions) {
 			const [unVTableIndex, vecParsedArgumentTypes, strReturnType, strConvention, strDocumentationText] = vecVirtualFunctionValues;
 			const vecArgumentTypes = (vecParsedArgumentTypes === vecDefaultVirtualArgumentTypes) ? [] : vecParsedArgumentTypes;
@@ -1305,7 +1481,13 @@ class TypeManager extends Map {
 			}
 
 			Properties[strFunctionName] = this.VirtualFunction(unVTableIndex, vecArgumentTypes, strReturnType, strConvention, strDocumentationText);
-			ClassInformation[strFunctionName] = [{ ArgumentTypes: vecABIArgumentTypes, CallingConvention: strConvention, IsVirtual: true, VTableIndex: unVTableIndex, ReturnType: strReturnType }];
+			ClassInformation[strFunctionName] = [{
+				ArgumentTypes: vecABIArgumentTypes,
+				CallingConvention: strConvention,
+				IsVirtual: true,
+				VTableIndex: unVTableIndex,
+				ReturnType: strReturnType,
+			}];
 		}
 
 		const vecDefaultFunctionArgumentTypes = [];
@@ -1326,10 +1508,21 @@ class TypeManager extends Map {
 			}
 
 			Properties[strFunctionName] = this.Function(FunctionIdentifier, vecArgumentTypes, strReturnType, strConvention, strDocumentationText);
-			ClassInformation[strFunctionName] = [{ ArgumentTypes: vecABIArgumentTypes, CallingConvention: strConvention, IsVirtual: false, ReturnType: strReturnType }];
+			ClassInformation[strFunctionName] = [{
+				ArgumentTypes: vecABIArgumentTypes,
+				CallingConvention: strConvention,
+				IsVirtual: false,
+				ReturnType: strReturnType,
+			}];
 		}
 
-		return this.CreateType(strTypeName, { Binary: strBinary, ClassInfo: ClassInformation, Properties, ServerCheck: bServerCheck, Size: unTypeSize }, BaseType);
+		return this.CreateType(strTypeName, {
+			Binary: strBinary,
+			ClassInfo: ClassInformation,
+			Properties,
+			ServerCheck: bServerCheck,
+			Size: unTypeSize,
+		}, BaseType);
 	}
 
 	CreateTypeFromFile(strTypeName, strFilePath, BaseType = CustomType) {
@@ -1416,6 +1609,7 @@ class TypeManager extends Map {
 			get() {
 				const unInstanceAddress = GetObjectAddress(this);
 				const unTargetAddress = ReadAddress(unInstanceAddress, nAddressOffset);
+
 				if (bIsNativeType) {
 					return Read(unTargetAddress, strNormalizedTypeName);
 				}
@@ -1424,6 +1618,7 @@ class TypeManager extends Map {
 			},
 			set(AttributeValue) {
 				const unInstanceAddress = GetObjectAddress(this);
+
 				if (bIsNativeType) {
 					let unTargetAddress = ReadAddress(unInstanceAddress, nAddressOffset);
 					if (IsNull(unTargetAddress)) {
@@ -1487,8 +1682,7 @@ class TypeManager extends Map {
 							}
 
 							if (vecAllocationCleanupErrors.length > 0) {
-								vecAllocationCleanupErrors.unshift(AllocationError);
-								throw new AggregateError(vecAllocationCleanupErrors, "Could not roll back address-attribute allocation.");
+								throw new AggregateError([AllocationError, ...vecAllocationCleanupErrors], "Could not roll back address-attribute allocation.");
 							}
 
 							throw AllocationError;
@@ -1512,6 +1706,7 @@ class TypeManager extends Map {
 				const unPreviousAttributeAddress = ReadAddress(unInstanceAddress, nAddressOffset);
 				const bPreviousAttributeValueExists = Map.prototype.has.call(mapAddressValues, nAddressOffset);
 				const PreviousAttributeValue = bPreviousAttributeValueExists ? Map.prototype.get.call(mapAddressValues, nAddressOffset) : undefined;
+
 				let bAddressValueRetentionChanged = false;
 				let bAddressWriteAttempted = false;
 
@@ -1551,8 +1746,7 @@ class TypeManager extends Map {
 					}
 
 					if (vecAddressRestorationErrors.length > 0) {
-						vecAddressRestorationErrors.unshift(AddressWriteError);
-						throw new AggregateError(vecAddressRestorationErrors, "Could not restore the custom address attribute.");
+						throw new AggregateError([AddressWriteError, ...vecAddressRestorationErrors], "Could not restore the custom address attribute.");
 					}
 
 					throw AddressWriteError;
@@ -1582,18 +1776,19 @@ class TypeManager extends Map {
 		// Accessor keys are the ECMAScript descriptor contract; ArrayView.Set remains the project method.
 		return {
 			get() {
-				const mapManager = this.constructor.Manager;
+				const mapTypeManager = this.constructor.Manager;
 				const unArrayAddress = Add(GetObjectAddress(this), nAddressOffset);
 
-				return new ArrayView(mapManager, false, strTypeName, unArrayAddress, unArrayLength);
+				return new ArrayView(mapTypeManager, false, strTypeName, unArrayAddress, unArrayLength);
 			},
-			set(vecArrayValues) {
-				const mapManager = this.constructor.Manager;
+			set(ArrayValues) {
+				const mapTypeManager = this.constructor.Manager;
 				const unArrayAddress = Add(GetObjectAddress(this), nAddressOffset);
-				const ArrayViewInstance = new ArrayView(mapManager, false, strTypeName, unArrayAddress, unArrayLength);
+				const ArrayViewInstance = new ArrayView(mapTypeManager, false, strTypeName, unArrayAddress, unArrayLength);
+
 				let unArrayIndex = 0;
 				// ArrayView.Set is fluent; failures propagate as exceptions rather than return statuses.
-				for (const ElementValue of vecArrayValues) {
+				for (const ElementValue of ArrayValues) {
 					ArrayViewInstance.Set(unArrayIndex, ElementValue);
 					unArrayIndex += 1;
 				}
@@ -1621,17 +1816,18 @@ class TypeManager extends Map {
 
 		return {
 			get() {
-				const mapManager = this.constructor.Manager;
+				const mapTypeManager = this.constructor.Manager;
 				const unArrayAddress = ReadAddress(GetObjectAddress(this), nAddressOffset);
 
-				return new ArrayView(mapManager, false, strTypeName, unArrayAddress, unArrayLength);
+				return new ArrayView(mapTypeManager, false, strTypeName, unArrayAddress, unArrayLength);
 			},
-			set(vecArrayValues) {
-				const mapManager = this.constructor.Manager;
+			set(ArrayValues) {
+				const mapTypeManager = this.constructor.Manager;
 				const unArrayAddress = ReadAddress(GetObjectAddress(this), nAddressOffset);
-				const ArrayViewInstance = new ArrayView(mapManager, false, strTypeName, unArrayAddress, unArrayLength);
+				const ArrayViewInstance = new ArrayView(mapTypeManager, false, strTypeName, unArrayAddress, unArrayLength);
+
 				let unArrayIndex = 0;
-				for (const ElementValue of vecArrayValues) {
+				for (const ElementValue of ArrayValues) {
 					ArrayViewInstance.Set(unArrayIndex, ElementValue);
 					unArrayIndex += 1;
 				}
@@ -1659,21 +1855,22 @@ class TypeManager extends Map {
 
 		return {
 			get() {
-				const mapManager = this.constructor.Manager;
+				const mapTypeManager = this.constructor.Manager;
 				const unArrayAddress = Add(GetObjectAddress(this), nAddressOffset);
 				const setAllocatedAddresses = GetCustomTypeState(this).m_setAllocatedAddresses;
 				const mapAddressValues = GetCustomTypeState(this).m_mapAddressValues;
 
-				return new ArrayView(mapManager, true, strTypeName, unArrayAddress, unArrayLength, setAllocatedAddresses, mapAddressValues);
+				return new ArrayView(mapTypeManager, true, strTypeName, unArrayAddress, unArrayLength, setAllocatedAddresses, mapAddressValues);
 			},
-			set(vecArrayValues) {
-				const mapManager = this.constructor.Manager;
+			set(ArrayValues) {
+				const mapTypeManager = this.constructor.Manager;
 				const unArrayAddress = Add(GetObjectAddress(this), nAddressOffset);
 				const setAllocatedAddresses = GetCustomTypeState(this).m_setAllocatedAddresses;
 				const mapAddressValues = GetCustomTypeState(this).m_mapAddressValues;
-				const ArrayViewInstance = new ArrayView(mapManager, true, strTypeName, unArrayAddress, unArrayLength, setAllocatedAddresses, mapAddressValues);
+				const ArrayViewInstance = new ArrayView(mapTypeManager, true, strTypeName, unArrayAddress, unArrayLength, setAllocatedAddresses, mapAddressValues);
+
 				let unArrayIndex = 0;
-				for (const ElementValue of vecArrayValues) {
+				for (const ElementValue of ArrayValues) {
 					ArrayViewInstance.Set(unArrayIndex, ElementValue);
 					unArrayIndex += 1;
 				}
@@ -1701,21 +1898,22 @@ class TypeManager extends Map {
 
 		return {
 			get() {
-				const mapManager = this.constructor.Manager;
+				const mapTypeManager = this.constructor.Manager;
 				const unArrayAddress = ReadAddress(GetObjectAddress(this), nAddressOffset);
 				const setAllocatedAddresses = GetCustomTypeState(this).m_setAllocatedAddresses;
 				const mapAddressValues = GetCustomTypeState(this).m_mapAddressValues;
 
-				return new ArrayView(mapManager, true, strTypeName, unArrayAddress, unArrayLength, setAllocatedAddresses, mapAddressValues);
+				return new ArrayView(mapTypeManager, true, strTypeName, unArrayAddress, unArrayLength, setAllocatedAddresses, mapAddressValues);
 			},
-			set(vecArrayValues) {
-				const mapManager = this.constructor.Manager;
+			set(ArrayValues) {
+				const mapTypeManager = this.constructor.Manager;
 				const unArrayAddress = ReadAddress(GetObjectAddress(this), nAddressOffset);
 				const setAllocatedAddresses = GetCustomTypeState(this).m_setAllocatedAddresses;
 				const mapAddressValues = GetCustomTypeState(this).m_mapAddressValues;
-				const ArrayViewInstance = new ArrayView(mapManager, true, strTypeName, unArrayAddress, unArrayLength, setAllocatedAddresses, mapAddressValues);
+				const ArrayViewInstance = new ArrayView(mapTypeManager, true, strTypeName, unArrayAddress, unArrayLength, setAllocatedAddresses, mapAddressValues);
+
 				let unArrayIndex = 0;
-				for (const ElementValue of vecArrayValues) {
+				for (const ElementValue of ArrayValues) {
 					ArrayViewInstance.Set(unArrayIndex, ElementValue);
 					unArrayIndex += 1;
 				}
@@ -1741,7 +1939,7 @@ class TypeManager extends Map {
 			throw new TypeError("VirtualFunction strDocumentationText must be a string or null.");
 		}
 
-		const mapManager = this;
+		const mapTypeManager = this;
 		const strCallReturnType = Type.IsNativeDataType(strReturnType) ? Type.NormalizeDataType(strReturnType) : strReturnType;
 		const strCallingConvention = NormalizeConvention(strConvention);
 
@@ -1753,7 +1951,7 @@ class TypeManager extends Map {
 					throw new ReferenceError(`Unable to resolve virtual function at vtable index ${unVTableIndex}.`);
 				}
 
-				return new MemberFunction(mapManager, strCallReturnType, unFunctionAddress, this, vecArgumentTypes, strCallingConvention);
+				return new MemberFunction(mapTypeManager, strCallReturnType, unFunctionAddress, this, vecArgumentTypes, strCallingConvention);
 			},
 			Documentation: strDocumentationText,
 		};
@@ -1772,7 +1970,7 @@ class TypeManager extends Map {
 			throw new TypeError("Function strDocumentationText must be a string or null.");
 		}
 
-		const mapManager = this;
+		const mapTypeManager = this;
 		const strCallReturnType = Type.IsNativeDataType(strReturnType) ? Type.NormalizeDataType(strReturnType) : strReturnType;
 		const strCallingConvention = NormalizeConvention(strConvention);
 
@@ -1789,7 +1987,7 @@ class TypeManager extends Map {
 					throw new ReferenceError(`Unable to resolve function "${FunctionIdentifier}" in "${strBinaryName}".`);
 				}
 
-				const Callable = CreateManagedCallable(mapManager, strCallReturnType, unFunctionAddress, this, vecArgumentTypes, strCallingConvention);
+				const Callable = CreateManagedCallable(mapTypeManager, strCallReturnType, unFunctionAddress, this, vecArgumentTypes, strCallingConvention);
 				Callable.Documentation = strDocumentationText;
 
 				return Callable;
@@ -1815,7 +2013,7 @@ class TypeManager extends Map {
 			throw new TypeError("FunctionTypedef strDocumentationText must be a string or null.");
 		}
 
-		const mapManager = this;
+		const mapTypeManager = this;
 		const mapFunctionTypedefs = this.#m_mapFunctionTypedefs;
 		if (!(mapFunctionTypedefs instanceof Map)) {
 			throw new TypeError("TypeManager FunctionTypedefs must be a Map.");
@@ -1823,8 +2021,9 @@ class TypeManager extends Map {
 
 		const strCallReturnType = Type.IsNativeDataType(strReturnType) ? Type.NormalizeDataType(strReturnType) : strReturnType;
 		const strCallingConvention = NormalizeConvention(strConvention);
+
 		const CreateTypedFunction = (unFunctionAddress) => {
-			const Callable = CreateManagedCallable(mapManager, strCallReturnType, unFunctionAddress, null, vecArgumentTypes, strCallingConvention);
+			const Callable = CreateManagedCallable(mapTypeManager, strCallReturnType, unFunctionAddress, null, vecArgumentTypes, strCallingConvention);
 			Callable.Documentation = strDocumentationText;
 
 			return Callable;
@@ -1843,6 +2042,7 @@ class TypeManager extends Map {
 			["Convention", DataKey.AsConvention, "cdecl"],
 			["Documentation", DataKey.AsString, null],
 		]);
+
 		for (const [strTypeName, vecTypeValues] of itTypeDefinitions) {
 			const [vecParsedArgumentTypes, strReturnType, strConvention, strDocumentationText] = vecTypeValues;
 			const vecArgumentTypes = (vecParsedArgumentTypes === vecDefaultArgumentTypes) ? [] : vecParsedArgumentTypes;
@@ -1916,10 +2116,16 @@ class TypeManager extends Map {
 		}
 
 		let unGlobalAddressValue = ApplyAddressTransform(unResolvedAddress, nAddressOffset, bIsAccessor ? 0 : unDereferenceCount);
+
 		if (bIsAccessor) {
 			const unAccessorDisplacement = ReadAddress(unResolvedAddress, nAccessorAddressOffset);
 			const unAccessorFunctionAddress = Add(unGlobalAddressValue, unAccessorDisplacement);
-			const unAccessorResultAddress = g_MemoryHooksRuntime.CallFunction({ Address: unAccessorFunctionAddress, Arguments: [], Convention: "cdecl", ReturnType: "address" });
+			const unAccessorResultAddress = g_MemoryHooksRuntime.CallFunction({
+				Address: unAccessorFunctionAddress,
+				Arguments: [],
+				Convention: "cdecl",
+				ReturnType: "address",
+			});
 			if ((unAccessorResultAddress === null) || IsNull(unAccessorResultAddress)) {
 				throw new ReferenceError("The global-address accessor returned a null address.");
 			}
@@ -1948,6 +2154,7 @@ class TypeManager extends Map {
 			["Accessor", DataKey.AsBoolean, false],
 			["AccessorOffset", DataKey.AsInt64, 0n],
 		]);
+
 		for (const [strTypeName, vecGlobalAddressValues] of itGlobalAddressEntries) {
 			const [
 				strBinaryName,
@@ -1958,6 +2165,7 @@ class TypeManager extends Map {
 				bIsAccessor,
 				nAccessorAddressOffset,
 			] = vecGlobalAddressValues;
+
 			this.GlobalAddress(strTypeName, strBinaryName, AddressIdentifier, nAddressOffset, unDereferenceCount, bServerCheck, bIsAccessor, nAccessorAddressOffset);
 		}
 	}
@@ -2055,6 +2263,7 @@ g_MemoryManagerRuntime.GetBinary = GetBinary;
 g_MemoryManagerRuntime.GetBinarySymbol = GetBinarySymbol;
 g_MemoryManagerRuntime.GetGameDataOffset = GetGameDataOffset;
 g_MemoryManagerRuntime.GetGameDataAddress = GetGameDataAddress;
+g_MemoryManagerRuntime.GetGameDataAddressText = GetGameDataAddressText;
 g_MemoryManagerRuntime.GetGameDataSignature = GetGameDataSignature;
 g_MemoryManagerRuntime.GetGameDataValue = GetGameDataValue;
 g_MemoryManagerRuntime.GetPackagedGameDataRootPath = function GetPackagedGameDataRootPath() {
@@ -2074,6 +2283,10 @@ g_MemoryManagerRuntime.PLATFORM = g_strPlatform;
 g_MemoryManagerRuntime.ROOT = g_strRoot;
 g_MemoryManagerRuntime.CustomType = CustomType;
 g_MemoryManagerRuntime.GetGameDataPaths = GetGameDataPaths;
+g_MemoryManagerRuntime.ReadMemoryJSON = ReadMemoryJSON;
+g_MemoryManagerRuntime.WriteMemoryJSON = WriteMemoryJSON;
+g_MemoryManagerRuntime.CallMemoryJSON = CallMemoryJSON;
+g_MemoryManagerRuntime.CreateMemoryHookJSON = CreateMemoryHookJSON;
 g_MemoryManagerRuntime.LoadGameData = LoadGameData;
 g_MemoryManagerRuntime.Manager = g_mapManager;
 g_MemoryManagerRuntime.TypeManager = TypeManager;

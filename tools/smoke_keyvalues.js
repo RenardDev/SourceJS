@@ -1164,7 +1164,7 @@ function RunKeyValuesDocumentationCleanupScenario(strExampleSource, Scenario, Pr
 function VerifyKeyValuesDocumentationFileGuards(vecExamples) {
 	const unExpectedScenarioCount = 6;
 
-	const vecMatches = vecExamples.filter((strSource) => strSource.includes("const g_ValidateKeyValuesFileRoundTrip ="));
+	const vecMatches = vecExamples.filter((strSource) => strSource.includes("const ValidateKeyValuesFileRoundTrip ="));
 	g_Assert.equal(vecMatches.length, 1);
 
 	const vecFilePathMatch = vecMatches[0].match(/const strKeyValuesFilePath = "([^"]+)";/);
@@ -1244,48 +1244,48 @@ function VerifyKeyValuesDocumentationCleanup(vecExamples, GlobalVariablesModule)
 
 	const vecScenarios = [
 		{
-			Name: "g_ValidatePluginConfiguration",
+			Name: "ValidatePluginConfiguration",
 			RootName: "SourceJSPlugin",
 			PrimaryOperation: "GetString",
 			PrimaryKey: "Mode",
 			CleanupNames: ["SourceJSPlugin"],
 		},
 		{
-			Name: "g_ValidateTypedKeyValues",
+			Name: "ValidateTypedKeyValues",
 			RootName: "RuntimeState",
 			PrimaryOperation: "DataType",
 			PrimaryKey: "Accent",
 			CleanupNames: ["RuntimeState"],
 		},
 		{
-			Name: "g_ValidateLiveKeyWrappers",
+			Name: "ValidateLiveKeyWrappers",
 			RootName: "Metadata",
 			PrimaryOperation: "FindKey",
 			PrimaryKey: "Missing",
 			CleanupNames: ["Author", "Author", "Metadata"],
 		},
 		{
-			Name: "g_ValidateKeyValuesTraversal",
+			Name: "ValidateKeyValuesTraversal",
 			RootName: "Tree",
 			PrimaryOperation: "Keys",
 			PrimaryKey: undefined,
 			CleanupNames: ["Mode", "Visible", "Server", "Visible", "Tree"],
 		},
 		{
-			Name: "g_ValidateOwnedSubtreeTransfer",
+			Name: "ValidateOwnedSubtreeTransfer",
 			RootName: "Cache",
 			PrimaryOperation: "GetInt",
 			PrimaryKey: "Generation",
 			CleanupNames: ["Cache", "Root"],
 		},
 		{
-			Name: "g_ValidateOwnedSubtreeTransfer",
+			Name: "ValidateOwnedSubtreeTransfer",
 			EarlyCacheRelease: true,
 			PrimaryOnly: true,
 			CleanupNames: ["Root"],
 		},
 		{
-			Name: "g_ValidateOwnedSubtreeTransfer",
+			Name: "ValidateOwnedSubtreeTransfer",
 			RootName: "Root",
 			PrimaryOperation: "AddSubKey",
 			AnyPrimaryKey: true,
@@ -1294,7 +1294,7 @@ function VerifyKeyValuesDocumentationCleanup(vecExamples, GlobalVariablesModule)
 			CleanupNames: ["Cache", "Root"],
 		},
 		{
-			Name: "g_ValidateOwnedSubtreeTransfer",
+			Name: "ValidateOwnedSubtreeTransfer",
 			RootName: "Root",
 			PrimaryOperation: "AddSubKey",
 			AnyPrimaryKey: true,
@@ -1302,14 +1302,14 @@ function VerifyKeyValuesDocumentationCleanup(vecExamples, GlobalVariablesModule)
 			CleanupNames: ["Cache", "Root"],
 		},
 		{
-			Name: "g_ValidatePeerReplacement",
+			Name: "ValidatePeerReplacement",
 			RootName: "Peers",
 			PrimaryOperation: "Keys",
 			PrimaryKey: undefined,
 			CleanupNames: ["Replacement", "Second", "First", "Peers"],
 		},
 		{
-			Name: "g_ValidateIndependentKeyValuesCopies",
+			Name: "ValidateIndependentKeyValuesCopies",
 			RootName: "Target",
 			PrimaryOperation: "FindKey",
 			PrimaryKey: "Stale",
@@ -1318,21 +1318,21 @@ function VerifyKeyValuesDocumentationCleanup(vecExamples, GlobalVariablesModule)
 			CleanupNames: ["Mode", "1", "Target", "Copy", "Source"],
 		},
 		{
-			Name: "g_ValidateTransientKeyValuesCleanup",
+			Name: "ValidateTransientKeyValuesCleanup",
 			RootName: "Transient",
 			PrimaryOperation: "Keys",
 			PrimaryKey: undefined,
 			CleanupNames: ["Transient"],
 		},
 		{
-			Name: "g_ValidatePointInTimeCollections",
+			Name: "ValidatePointInTimeCollections",
 			RootName: "Rotation",
 			PrimaryOperation: "GetString",
 			PrimaryKey: "First",
 			CleanupNames: ["Rotation"],
 		},
 		{
-			Name: "g_ValidateKeyValuesTextRoundTrip",
+			Name: "ValidateKeyValuesTextRoundTrip",
 			RootName: "Reusable",
 			PrimaryOperation: "LoadFromBuffer",
 			AnyPrimaryKey: true,
@@ -1340,7 +1340,7 @@ function VerifyKeyValuesDocumentationCleanup(vecExamples, GlobalVariablesModule)
 			CleanupNames: ["Reusable", "Parsed", "Vote"],
 		},
 		{
-			Name: "g_ValidateKeyValuesFileRoundTrip",
+			Name: "ValidateKeyValuesFileRoundTrip",
 			RootName: "RuntimeSettings",
 			PrimaryOperation: "GetString",
 			PrimaryKey: "Language",
@@ -1348,7 +1348,7 @@ function VerifyKeyValuesDocumentationCleanup(vecExamples, GlobalVariablesModule)
 			CleanupNames: ["LoadedSettings", "RuntimeSettings", "TemporaryFile"],
 		},
 		{
-			Name: "g_ValidateKeyValuesFileRoundTrip",
+			Name: "ValidateKeyValuesFileRoundTrip",
 			RootName: "RuntimeSettings",
 			PrimaryOperation: "SaveToFile",
 			AnyPrimaryKey: true,
@@ -1356,14 +1356,14 @@ function VerifyKeyValuesDocumentationCleanup(vecExamples, GlobalVariablesModule)
 			CleanupNames: ["RuntimeSettings", "TemporaryFile"],
 		},
 		{
-			Name: "g_ValidateTypedPayloadValues",
+			Name: "ValidateTypedPayloadValues",
 			RootName: "Payload",
 			PrimaryOperation: "GetUInt64",
 			PrimaryKey: "WorkshopID",
 			CleanupNames: ["Payload"],
 		},
 		{
-			Name: "g_ValidateSDKBooleanCapability",
+			Name: "ValidateSDKBooleanCapability",
 			RootName: "Flags",
 			PrimaryOperation: "GetBool",
 			PrimaryKey: "Enabled",
@@ -1371,12 +1371,12 @@ function VerifyKeyValuesDocumentationCleanup(vecExamples, GlobalVariablesModule)
 			CleanupNames: ["Flags"],
 		},
 		{
-			Name: "g_ValidateEarlyIteratorReturn",
+			Name: "ValidateEarlyIteratorReturn",
 			IteratorNext: true,
 			CleanupNames: ["Slots", "Session"],
 		},
 		{
-			Name: "g_ValidateEarlyIteratorReturn",
+			Name: "ValidateEarlyIteratorReturn",
 			RootName: "Session",
 			PrimaryOperation: "FirstSubKey",
 			PrimaryKey: undefined,
@@ -1385,7 +1385,7 @@ function VerifyKeyValuesDocumentationCleanup(vecExamples, GlobalVariablesModule)
 			CleanupNames: ["Session"],
 		},
 		{
-			Name: "g_ValidateEarlyIteratorReturn",
+			Name: "ValidateEarlyIteratorReturn",
 			RootName: "Session",
 			PrimaryOperation: "FirstSubKey",
 			PrimaryKey: undefined,
@@ -2192,10 +2192,10 @@ g_Assert.equal(g_Parsed.GetKeyValuesString("LiteralBigIntText"), "123n", "ordina
 g_Assert.equal(g_Parsed.GetKeyValuesAddress("RawAddress"), 0x1234n);
 g_Assert.equal(g_Parsed.GetKeyValuesUInt64("Big"), 4294967296n);
 g_Assert.equal(g_NativeKeyValues.Debug.Calls.some((vecEntry) => (vecEntry[0] === "LoadFromBuffer") && (vecEntry[2] === true)), true);
-g_Assert.equal(g_Parsed.SaveKeyValuesToFile("cfg/sourcejs/keyvalues-smoke.kv"), true);
+g_Assert.equal(g_Parsed.SaveKeyValuesToFile("addons/sourcejs/configs/keyvalues-smoke.kv"), true);
 
 const g_StaleFileChild = g_Parsed.FindKeyValuesKey("Nested");
-g_Assert.equal(g_Parsed.LoadKeyValuesFromFileInPlace("cfg/sourcejs/keyvalues-smoke.kv", { UseEscapeSequences: false }), true);
+g_Assert.equal(g_Parsed.LoadKeyValuesFromFileInPlace("addons/sourcejs/configs/keyvalues-smoke.kv", { UseEscapeSequences: false }), true);
 g_Assert.throws(() => g_StaleFileChild.Name, /Unknown KeyValues native handle/);
 g_StaleFileChild.DestroyKeyValues();
 
@@ -2207,7 +2207,7 @@ const g_vecFailedLoadScenarios = [
 	},
 	{
 		Name: "File",
-		LoadFailure: RootKeyValues => RootKeyValues.LoadKeyValuesFromFileInPlace("cfg/sourcejs/missing-keyvalues-smoke.kv"),
+		LoadFailure: RootKeyValues => RootKeyValues.LoadKeyValuesFromFileInPlace("addons/sourcejs/configs/missing-keyvalues-smoke.kv"),
 		LoadValidationFailure: RootKeyValues => RootKeyValues.LoadKeyValuesFromFileInPlace("file.vdf", { Unknown: true }),
 	},
 ];
@@ -2231,7 +2231,7 @@ for (const LoadScenario of g_vecFailedLoadScenarios) {
 	}
 }
 
-const g_Loaded = KeyValues.CreateKeyValuesFromFile("cfg/sourcejs/keyvalues-smoke.kv", { UseEscapeSequences: true });
+const g_Loaded = KeyValues.CreateKeyValuesFromFile("addons/sourcejs/configs/keyvalues-smoke.kv", { UseEscapeSequences: true });
 g_Assert.equal(g_Loaded.GetKeyValuesString("Plugin"), "smoke");
 g_Assert.equal(g_Loaded.SetKeyValuesEscapeSequencesEnabled(), true);
 g_Assert.equal(g_Loaded.SetKeyValuesEscapeSequencesEnabled(false), false);

@@ -244,9 +244,11 @@ class Tokenizer extends Array {
 		let bInsideQuotedToken = false;
 		let bEscapingCharacter = false;
 		let strRetainedSourceText = "";
+
 		for (let unCharacterIndex = 0; unCharacterIndex < strText.length; ++unCharacterIndex) {
 			const strCharacter = strText[unCharacterIndex];
-			if (!bInsideQuotedToken && !bCurrentTokenStarted && (strCommentPrefix !== null) && strText.startsWith(strCommentPrefix, unCharacterIndex)) {
+			if (!bInsideQuotedToken && !bCurrentTokenStarted
+				&& (strCommentPrefix !== null) && strText.startsWith(strCommentPrefix, unCharacterIndex)) {
 				this.SourceText = strRetainedSourceText.trimEnd();
 				break;
 			}
@@ -306,7 +308,7 @@ class Tokenizer extends Array {
 	}
 }
 
-function ResolveConfigPath(strRequestedFilePath) {
+function ResolveConfigurationFilePath(strRequestedFilePath) {
 	if ((typeof strRequestedFilePath !== "string") || (strRequestedFilePath.length === 0)) {
 		throw new TypeError("Config file path must be a non-empty string.");
 	}
@@ -367,7 +369,7 @@ class ConfigurationFile extends Array {
 			throw new TypeError("ConfigurationFile AsStrings must be a boolean.");
 		}
 
-		const strResolvedFilePath = ResolveConfigPath(strFilePath);
+		const strResolvedFilePath = ResolveConfigurationFilePath(strFilePath);
 		const strConfigurationText = ReadTextFile(strResolvedFilePath);
 		if (typeof strConfigurationText !== "string") {
 			throw new Error(`Unable to read config file: ${strResolvedFilePath}`);
@@ -475,6 +477,7 @@ function DecodeServerOutputPayload(ServerOutputPayload) {
 	}
 
 	let DecodedPayload = ServerOutputPayload;
+
 	if (typeof ServerOutputPayload === "string") {
 		const strTrimmedPayloadText = ServerOutputPayload.trim();
 		if (!strTrimmedPayloadText.startsWith("{") && !strTrimmedPayloadText.startsWith("[")) {
@@ -529,7 +532,7 @@ function CaptureServerOutput(unOutputAction = g_OutputReturn.CONTINUE, CaptureCa
 		return unNormalizedOutputAction;
 	};
 
-	if (!g_ListenersRuntime.On("ServerOutput", OutputListener)) {
+	if (!g_ListenersRuntime.AddListener("ServerOutput", OutputListener)) {
 		throw new Error("Unable to register the server output listener.");
 	}
 
@@ -545,7 +548,7 @@ function CaptureServerOutput(unOutputAction = g_OutputReturn.CONTINUE, CaptureCa
 		}
 
 		try {
-			if (!g_ListenersRuntime.Off("ServerOutput", OutputListener)) {
+			if (!g_ListenersRuntime.RemoveListener("ServerOutput", OutputListener)) {
 				throw new Error("Unable to unregister the server output listener.");
 			}
 		} catch (CleanupError) {
@@ -572,7 +575,7 @@ function CaptureServerOutput(unOutputAction = g_OutputReturn.CONTINUE, CaptureCa
 				return false;
 			}
 
-			if (!g_ListenersRuntime.Off("ServerOutput", OutputListener)) {
+			if (!g_ListenersRuntime.RemoveListener("ServerOutput", OutputListener)) {
 				return false;
 			}
 
@@ -591,6 +594,7 @@ function CheckInformationOutput(strInformationOutput) {
 	const vecInformationLines = strInformationOutput.trim().split(/\r?\n/);
 	let strExpectedChecksum = null;
 	let unContentStartIndex = vecInformationLines.length;
+
 	for (let unLineIndex = 0; unLineIndex < vecInformationLines.length; ++unLineIndex) {
 		const strInformationLine = vecInformationLines[unLineIndex];
 		if (!strInformationLine.startsWith("Checksum")) {
@@ -656,24 +660,24 @@ function GetSourceEngineInterface(strInterfaceName) {
 }
 
 const g_CoreAPI = {
-	AutomaticUnload: AutomaticUnload,
-	CaptureServerOutput: CaptureServerOutput,
-	CheckInformationOutput: CheckInformationOutput,
-	ConfigurationFile: ConfigurationFile,
-	CreateChecksum: CreateChecksum,
-	GetCoreModules: GetCoreModules,
-	GetGlobalInfo: GetGlobalInfo,
-	GetPublicIPAddress: GetPublicIPAddress,
-	GetPublicPackages: GetPublicPackages,
-	GetSourceEngineInterface: GetSourceEngineInterface,
-	GetSourceJSVersion: GetSourceJSVersion,
+	AutomaticUnload,
+	CaptureServerOutput,
+	CheckInformationOutput,
+	ConfigurationFile,
+	CreateChecksum,
+	GetCoreModules,
+	GetGlobalInfo,
+	GetPublicIPAddress,
+	GetPublicPackages,
+	GetSourceEngineInterface,
+	GetSourceJSVersion,
 	MessageSeverity: g_MessageSeverity,
 	OutputReturn: g_OutputReturn,
-	RunIgnoringUnicodeErrors: RunIgnoringUnicodeErrors,
-	ReplaceEscapedSequences: ReplaceEscapedSequences,
-	SendConsoleMessage: SendConsoleMessage,
-	Tokenizer: Tokenizer,
-	WeakAutomaticUnload: WeakAutomaticUnload,
+	RunIgnoringUnicodeErrors,
+	ReplaceEscapedSequences,
+	SendConsoleMessage,
+	Tokenizer,
+	WeakAutomaticUnload,
 };
 
 Object.defineProperties(g_CoreAPI, {

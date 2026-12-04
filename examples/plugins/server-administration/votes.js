@@ -4,14 +4,14 @@ const { LogWarning } = require("core/logger");
 const { CreateConVar, FindConVar } = require("cvars");
 const { GetServerTime } = require("engines/server");
 const { GetAllPlayers } = require("filters/players");
-const { TickDelay } = require("listeners/tick");
+const { Delay } = require("listeners/tick");
 const { GetUserMessageIndex, HintText } = require("messages");
 const { PagedESCMenu, PagedESCOption, SimpleESCMenu, SimpleESCOption } = require("menus/esc");
 const { GetPlayerMenuQueue } = require("menus/queue");
 const { SimpleRadioMenu, SimpleRadioOption } = require("menus/radio");
 const { GetUserIDFromIndex } = require("players/helpers");
 const { CommandFailure, CommandUsage, FormatBanDuration, LabelValue, Phrase, RenderPhrase, Translate } = require("./translations");
-const { DefineCommand, HasPermission, Reply, RequireCurrentPlayer, RequireTargets, RequireUnsignedInteger } = require("./administration");
+const { DefineCommand, GetTargetUserID, HasPermission, Reply, RequireCurrentPlayer, RequireTargets, RequireUnsignedInteger } = require("./administration");
 const { Broadcast, SendLocalizedMessage } = require("./communication");
 const { MAXIMUM_VOTE_CHOICES } = require("./map-menu");
 const { PlayMenuSound } = require("./menu-sounds");
@@ -30,6 +30,7 @@ const g_strVoteBurnDurationSeconds = "19.8";
 const g_unVoteHintIntervalSeconds = 1;
 const g_unMaximumHintLeaderCount = 3;
 const g_unMaximumHintLabelCharacters = 14;
+
 const g_mapVoteThresholds = new Map();
 const g_setDisconnectingClients = new Set();
 let g_ActiveVote = null;
@@ -60,14 +61,38 @@ function CloseVoteMenus(Vote) {
 	}
 }
 
+function ReleaseVoteResources(Vote) {
+	const vecFailures = [];
+	try {
+		Vote.Delay?.DisposeDelay();
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
+
+	try {
+		CloseVoteMenus(Vote);
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
+
+	if (vecFailures.length === 1) {
+		throw vecFailures[0];
+	}
+
+	if (vecFailures.length > 1) {
+		throw new AggregateError(vecFailures, "Vote timer and menu cleanup failed.");
+	}
+}
+
 function ClearVote() {
 	const ActiveVote = g_ActiveVote;
 	g_ActiveVote = null;
 
-	if (ActiveVote) {
-		ActiveVote.Delay?.DisposeTickDelay();
-		CloseVoteMenus(ActiveVote);
+	if (!ActiveVote) {
+		return;
 	}
+
+	ReleaseVoteResources(ActiveVote);
 }
 
 function ResetVotes() {
@@ -88,9 +113,9 @@ function RequireVoteDelayElapsed(unClientIndex) {
 	}
 
 	const flDelay = Number(g_VoteDelay.Value);
-	const flRemaining = g_flLastCommandVoteEnd + flDelay - GetServerTime();
-	if ((flDelay >= 1) && (flRemaining > 0)) {
-		throw CommandFailure("VoteDelay", "Wait {Seconds} second(s) before starting another vote.", { Seconds: Math.ceil(flRemaining) });
+	const flRemainingSeconds = g_flLastCommandVoteEnd + flDelay - GetServerTime();
+	if ((flDelay >= 1) && (flRemainingSeconds > 0)) {
+		throw CommandFailure("VoteDelay", "Wait {Seconds} second(s) before starting another vote.", { Seconds: Math.ceil(flRemainingSeconds) });
 	}
 }
 
@@ -98,16 +123,19 @@ function GetVoteAudience() {
 	return GetAllPlayers().filter((Player) => Player.Connected && !Player.FakeClient && !g_setDisconnectingClients.has(Player.Index));
 }
 
-function TrySendVoteFeedback(Send) {
+function TrySendVoteFeedback(SendFeedback) {
 	try {
-		Send();
+		SendFeedback();
 	} catch {
 		// Optional progress messages and menu sounds must not interrupt voting.
 	}
 }
 
 function CanVote(Vote, unClientIndex) {
-	return (g_ActiveVote === Vote) && (unClientIndex !== 0) && Vote.Voters.has(unClientIndex) && (Vote.Voters.get(unClientIndex) === GetUserIDFromIndex(unClientIndex));
+	return (g_ActiveVote === Vote)
+		&& (unClientIndex !== 0)
+		&& Vote.Voters.has(unClientIndex)
+		&& (Vote.Voters.get(unClientIndex) === GetUserIDFromIndex(unClientIndex));
 }
 
 function GetVoteChoiceText(Vote, unOptionIndex, unClientIndex) {
@@ -129,8 +157,8 @@ function ShowVoteHint(Vote) {
 			return;
 		}
 
-		const vecRecipients = GetVoteAudience().map((Player) => Player.Index);
-		if (vecRecipients.length === 0) {
+		const vecRecipientIndices = GetVoteAudience().map((Player) => Player.Index);
+		if (vecRecipientIndices.length === 0) {
 			return;
 		}
 
@@ -139,13 +167,22 @@ function ShowVoteHint(Vote) {
 			++vecCounts[unChoice];
 		}
 
-		const vecLeaders = vecCounts.map((unCount, unChoice) => ({ Count: unCount, Choice: unChoice })).filter((Entry) => Entry.Count > 0).sort((Left, Right) => Right.Count - Left.Count).slice(0, g_unMaximumHintLeaderCount);
+		const vecLeaders = vecCounts
+			.map((unCount, unChoice) => ({ Count: unCount, Choice: unChoice }))
+			.filter((Entry) => Entry.Count > 0)
+			.sort((Left, Right) => Right.Count - Left.Count)
+			.slice(0, g_unMaximumHintLeaderCount);
 		const unRemainingSeconds = Math.max(0, Math.ceil(Vote.Delay.TimeRemainingSeconds));
 
-		SendLocalizedMessage(vecRecipients, (unIndex) => {
-			const vecLines = [Translate(unIndex, "VoteProgress", "Votes: {Count}/{Total} ({Seconds}s left)", { Count: Vote.Ballots.size, Total: Vote.VoterCount, Seconds: unRemainingSeconds })];
+		SendLocalizedMessage(vecRecipientIndices, (unRecipientIndex) => {
+			const strProgress = Translate(unRecipientIndex, "VoteProgress", "Votes: {Count}/{Total} ({Seconds}s left)", {
+				Count: Vote.Ballots.size,
+				Total: Vote.VoterCount,
+				Seconds: unRemainingSeconds,
+			});
+			const vecLines = [strProgress];
 			for (const { Count: unCount, Choice: unChoice } of vecLeaders) {
-				const strLabel = Array.from(GetVoteChoiceText(Vote, unChoice, unIndex)).slice(0, g_unMaximumHintLabelCharacters).join("");
+				const strLabel = Array.from(GetVoteChoiceText(Vote, unChoice, unRecipientIndex)).slice(0, g_unMaximumHintLabelCharacters).join("");
 				vecLines.push(`${vecLines.length}. ${strLabel}: ${unCount}`);
 			}
 
@@ -154,7 +191,7 @@ function ShowVoteHint(Vote) {
 	});
 }
 
-function AnnounceBallot(Vote, unClientIndex, unChoice) {
+function AnnounceBallot(Vote, unClientIndex, unOptionIndex) {
 	const bChat = Number(g_VoteProgress.Chat.Value) !== 0;
 	const bServerConsole = Number(g_VoteProgress.ServerConsole.Value) !== 0;
 	const bClientConsole = Number(g_VoteProgress.ClientConsole.Value) !== 0;
@@ -170,7 +207,10 @@ function AnnounceBallot(Vote, unClientIndex, unChoice) {
 			const strName = Voter.Name.replace(/[\x00-\x1F\x7F]/g, " ");
 			const bChangedVote = Vote.Revoting.delete(unClientIndex);
 			const strFallback = bChangedVote ? "{Player} changed their vote to {Choice}." : "{Player} voted for {Choice}.";
-			const Message = (unIndex) => Translate(unIndex, bChangedVote ? "BallotChanged" : "BallotCast", strFallback, { Player: strName, Choice: GetVoteChoiceText(Vote, unChoice, unIndex) });
+			const Message = (unRecipientIndex) => Translate(unRecipientIndex, bChangedVote ? "BallotChanged" : "BallotCast", strFallback, {
+				Player: strName,
+				Choice: GetVoteChoiceText(Vote, unOptionIndex, unRecipientIndex),
+			});
 
 			if (bServerConsole) {
 				TrySendVoteFeedback(() => Reply(0, Message));
@@ -195,8 +235,11 @@ function AnnounceBallot(Vote, unClientIndex, unChoice) {
 
 function ApplyVoteResult(Vote) {
 	const unPercentPerUnit = 100;
+
 	const vecCounts = new Array(Vote.Options.length).fill(0);
-	const mapConnectedUserIDs = new Map(GetAllPlayers().filter((Player) => Player.Connected && !Player.FakeClient).map((Player) => [Player.Index, Player.UserID]));
+	const mapConnectedUserIDs = new Map(GetAllPlayers()
+		.filter((Player) => Player.Connected && !Player.FakeClient)
+		.map((Player) => [Player.Index, Player.UserID]));
 
 	for (const [unVoterIndex, unOptionIndex] of Vote.Ballots) {
 		if (mapConnectedUserIDs.has(unVoterIndex) && (mapConnectedUserIDs.get(unVoterIndex) === Vote.Voters.get(unVoterIndex))) {
@@ -217,14 +260,21 @@ function ApplyVoteResult(Vote) {
 		const flRequired = Number(Vote.Threshold.Value);
 		const flYesFraction = vecCounts[0] / Vote.Ballots.size;
 		if ((unWinningIndex !== 0) || (flYesFraction < flRequired)) {
-			Broadcast(Phrase("VoteRejected", "Vote did not pass: {Yes}% yes; {Required}% required.", { Yes: Math.round(unPercentPerUnit * flYesFraction), Required: Math.round(unPercentPerUnit * flRequired) }));
+			Broadcast(Phrase("VoteRejected", "Vote did not pass: {Yes}% yes; {Required}% required.", {
+				Yes: Math.round(unPercentPerUnit * flYesFraction),
+				Required: Math.round(unPercentPerUnit * flRequired),
+			}));
 			return;
 		}
 	}
 
 	const unClientIndex = Vote.InitiatorIndex;
 	const bMayApplyResult = Boolean(Vote.ResolveResult) || (Boolean(Vote.Apply) && bHasWinner);
-	if (bMayApplyResult && (unClientIndex !== 0) && (Vote.InitiatorDisconnected || (mapConnectedUserIDs.get(unClientIndex) !== Vote.InitiatorUserID) || !HasPermission(unClientIndex, "vote") || !HasPermission(unClientIndex, Vote.Permission))) {
+	if (bMayApplyResult && (unClientIndex !== 0)
+		&& (Vote.InitiatorDisconnected
+			|| (mapConnectedUserIDs.get(unClientIndex) !== Vote.InitiatorUserID)
+			|| !HasPermission(unClientIndex, "vote")
+			|| !HasPermission(unClientIndex, Vote.Permission))) {
 		Broadcast(Phrase("VotePermissionLost", "Vote passed, but its initiator no longer has permission to apply it."));
 		return;
 	}
@@ -266,8 +316,7 @@ function FinishVote(Vote) {
 	g_ActiveVote = null;
 	RecordVoteEnd(Vote);
 
-	Vote.Delay?.DisposeTickDelay();
-	CloseVoteMenus(Vote);
+	ReleaseVoteResources(Vote);
 
 	try {
 		ApplyVoteResult(Vote);
@@ -326,8 +375,8 @@ function HandleVoteDisconnect(unClientIndex) {
 	Vote.Ballots.delete(unClientIndex);
 	Vote.PendingVoters.delete(unClientIndex);
 	Vote.Revoting.delete(unClientIndex);
-	g_setDisconnectingClients.add(unClientIndex);
 
+	g_setDisconnectingClients.add(unClientIndex);
 	try {
 		CloseVoteMenu(Vote, unClientIndex);
 		FinishVoteIfReady(Vote);
@@ -339,7 +388,13 @@ function HandleVoteDisconnect(unClientIndex) {
 
 function CreateVoteMenu(Vote, Question) {
 	const SelectCallback = (unClientIndex, unOptionIndex) => {
-		if (!CanVote(Vote, unClientIndex) || !Vote.PendingVoters.has(unClientIndex) || Vote.Ballots.has(unClientIndex) || (GetPlayerMenuQueue(unClientIndex).ActiveMenu !== Vote.Menu) || !Number.isInteger(unOptionIndex) || (unOptionIndex < 0) || (unOptionIndex >= Vote.Options.length)) {
+		if (!CanVote(Vote, unClientIndex)
+			|| !Vote.PendingVoters.has(unClientIndex)
+			|| Vote.Ballots.has(unClientIndex)
+			|| (GetPlayerMenuQueue(unClientIndex).ActiveMenu !== Vote.Menu)
+			|| !Number.isInteger(unOptionIndex)
+			|| (unOptionIndex < 0)
+			|| (unOptionIndex >= Vote.Options.length)) {
 			return;
 		}
 
@@ -381,6 +436,7 @@ function CreateVoteMenu(Vote, Question) {
 	for (let unOptionIndex = 0; unOptionIndex < Vote.Options.length; ++unOptionIndex) {
 		const Choice = Vote.Options[unOptionIndex];
 		const Label = (Vote.Binary || (typeof Choice !== "string")) ? (unClientIndex) => GetVoteChoiceText(Vote, unOptionIndex, unClientIndex) : Choice;
+
 		let Option;
 		if (bRadioAvailable || bSimpleDialog) {
 			const OptionType = bRadioAvailable ? SimpleRadioOption : SimpleESCOption;
@@ -388,6 +444,7 @@ function CreateVoteMenu(Vote, Question) {
 		} else {
 			Option = new PagedESCOption(Label, unOptionIndex);
 		}
+
 		Menu.AppendMenuItem(Option);
 	}
 
@@ -396,6 +453,7 @@ function CreateVoteMenu(Vote, Question) {
 
 function StartVote(unClientIndex, Question, vecOptions, VoteOptions = {}) {
 	const unMaximumLabelLength = 100;
+
 	const {
 		Apply = null,
 		Binary: bBinary = false,
@@ -415,7 +473,9 @@ function StartVote(unClientIndex, Question, vecOptions, VoteOptions = {}) {
 	}
 
 	const vecLabels = [RenderPhrase(null, Question ?? ""), ...vecOptions.map((Choice) => RenderPhrase(null, Choice))];
-	if ((vecOptions.length < g_unMinimumVoteChoiceCount) || (vecOptions.length > g_unMaximumVoteChoiceCount) || vecLabels.some((strLabel) => !strLabel || (strLabel.length > unMaximumLabelLength) || /[\x00-\x1F\x7F]/.test(strLabel))) {
+	if ((vecOptions.length < g_unMinimumVoteChoiceCount)
+		|| (vecOptions.length > g_unMaximumVoteChoiceCount)
+		|| vecLabels.some((strLabel) => !strLabel || (strLabel.length > unMaximumLabelLength) || /[\x00-\x1F\x7F]/.test(strLabel))) {
 		throw CommandFailure("InvalidBallot", "A vote needs a question and 2–8 short choices.");
 	}
 
@@ -427,7 +487,9 @@ function StartVote(unClientIndex, Question, vecOptions, VoteOptions = {}) {
 		RequireVoteDelayElapsed(unClientIndex);
 	}
 
-	const mapVoters = new Map(GetAllPlayers().filter((Target) => Target.Connected && !Target.FakeClient && (Target.Index !== unExcludedIndex) && !g_setDisconnectingClients.has(Target.Index)).map((Target) => [Target.Index, Target.UserID]));
+	const mapVoters = new Map(GetAllPlayers()
+		.filter((Player) => Player.Connected && !Player.FakeClient && (Player.Index !== unExcludedIndex) && !g_setDisconnectingClients.has(Player.Index))
+		.map((Player) => [Player.Index, Player.UserID]));
 	if (mapVoters.size === 0) {
 		throw CommandFailure("NoVoters", "No eligible voters are connected.");
 	}
@@ -480,13 +542,20 @@ function StartVote(unClientIndex, Question, vecOptions, VoteOptions = {}) {
 			throw CommandFailure("MenuUnavailable", "The game could not display a vote menu to any eligible player.");
 		}
 
-		Vote.Delay = new TickDelay(unDurationSeconds, () => FinishVote(Vote), [], true);
+		Vote.Delay = new Delay(unDurationSeconds, () => FinishVote(Vote), [], true);
 		Vote.VoterCount = mapVoters.size;
 		Vote.NextHintTime = GetServerTime() + g_unVoteHintIntervalSeconds;
 
 		ShowVoteHint(Vote);
 	} catch (Failure) {
-		ClearVote();
+		if (g_ActiveVote === Vote) {
+			try {
+				ClearVote();
+			} catch (CleanupFailure) {
+				throw new AggregateError([Failure, CleanupFailure], "Vote startup and rollback failed.");
+			}
+		}
+
 		throw Failure;
 	}
 
@@ -499,16 +568,17 @@ function CastVote(unClientIndex, vecArguments) {
 		throw CommandFailure("NotEligibleToVote", "You are not eligible for an active vote.");
 	}
 
-	const unChoice = RequireUnsignedInteger(vecArguments[0], Vote.Options.length, "Vote choice");
-	if ((unChoice === 0) || Vote.Ballots.has(unClientIndex)) {
+	const unChoiceNumber = RequireUnsignedInteger(vecArguments[0], Vote.Options.length, "Vote choice");
+	if ((unChoiceNumber === 0) || Vote.Ballots.has(unClientIndex)) {
 		throw CommandFailure("InvalidVoteChoice", "Choose an available option; each player can vote once.");
 	}
 
-	Vote.Ballots.set(unClientIndex, unChoice - 1);
+	const unOptionIndex = unChoiceNumber - 1;
+	Vote.Ballots.set(unClientIndex, unOptionIndex);
 	Vote.PendingVoters.delete(unClientIndex);
 
 	CloseVoteMenu(Vote, unClientIndex);
-	AnnounceBallot(Vote, unClientIndex, unChoice - 1);
+	AnnounceBallot(Vote, unClientIndex, unOptionIndex);
 	FinishVoteIfReady(Vote);
 
 	return Phrase("VoteRecorded", "Vote recorded.");
@@ -530,7 +600,7 @@ function ReopenVote(unClientIndex) {
 	}
 
 	const Menu = Vote.Menu;
-	const unPreviousTimeout = Menu.Timeout;
+	const flPreviousTimeout = Menu.Timeout;
 	Menu.Timeout = Math.max(1, Math.floor(flRemainingSeconds));
 	try {
 		if (!GetPlayerMenuQueue(unClientIndex).SendMenu(Menu)) {
@@ -540,7 +610,7 @@ function ReopenVote(unClientIndex) {
 		CloseVoteMenu(Vote, unClientIndex);
 		throw Failure;
 	} finally {
-		Menu.Timeout = unPreviousTimeout;
+		Menu.Timeout = flPreviousTimeout;
 	}
 
 	// A successful redraw withdraws the previous ballot. Only the next choice counts.
@@ -564,22 +634,24 @@ function StartTargetVote(unClientIndex, vecArguments, strAction, strPermission, 
 	}
 
 	const [Target] = RequireTargets(unClientIndex, vecArguments[0]);
-	const { Index: unTargetIndex, UserID: unTargetUserID } = Target;
-	const CurrentTarget = RequireCurrentPlayer({ Index: unTargetIndex, UserID: unTargetUserID });
+	const unTargetIndex = Target.Index;
+	const unTargetUserID = GetTargetUserID(Target);
+	const CurrentTarget = RequireCurrentPlayer(Target);
 	if (bRequireAlive && CurrentTarget.Dead) {
 		throw CommandFailure("LiveTargetRequired", "The vote requires a live target.");
 	}
 
 	const strUserSelector = `#${unTargetUserID}`;
-	const Question = (unRecipientIndex) => `${Translate(unRecipientIndex, { burn: "BurnVote", kick: "KickVote", slay: "SlayVote" }[strThreshold], strAction)} ${Target.Name}?`;
+	const strTargetName = CurrentTarget.Name;
+	const Question = (unRecipientIndex) => `${Translate(unRecipientIndex, { burn: "BurnVote", kick: "KickVote", slay: "SlayVote" }[strThreshold], strAction)} ${strTargetName}?`;
 	StartVote(unClientIndex, Question, ["Yes", "No"], {
-		Apply(unIndex) {
+		Apply(unInitiatorIndex) {
 			const CurrentPlayer = RequireCurrentPlayer({ Index: unTargetIndex, UserID: unTargetUserID });
 			if (bRequireAlive && CurrentPlayer.Dead) {
 				return Phrase("VoteTargetChanged", "Vote passed, but the target is no longer alive.");
 			}
 
-			return Execute(unIndex, [strUserSelector, ...vecArguments.slice(1)]);
+			return Execute(unInitiatorIndex, [strUserSelector, ...vecArguments.slice(1)]);
 		},
 		Permission: strPermission,
 		Threshold: strThreshold,
@@ -601,7 +673,9 @@ function StartBanVote(unClientIndex, vecArguments) {
 		throw CommandFailure("HumanTargetRequired", "The vote requires a human target.");
 	}
 
-	const { Index: unTargetIndex, UserID: unTargetUserID } = Target;
+	const unTargetIndex = Target.Index;
+	const unTargetUserID = GetTargetUserID(Target);
+	const strTargetName = CurrentTarget.Name;
 	const strSteamID = NormalizeSteamID(CurrentTarget.NetworkID);
 	const vecReason = vecArguments.slice(1);
 	const strDuration = String(Math.min(g_unMaximumVoteBanMinutes, Math.trunc(Number(g_VoteBanDuration.Value))));
@@ -609,25 +683,25 @@ function StartBanVote(unClientIndex, vecArguments) {
 	const Question = (unRecipientIndex) => {
 		const strLabel = Translate(unRecipientIndex, "BanVote", strAction);
 
-		return (strLabel === strAction) ? `${strAction} ${Target.Name}?` : `${strLabel}: ${Target.Name} (${FormatBanDuration(unRecipientIndex, Number(strDuration))})?`;
+		return (strLabel === strAction) ? `${strAction} ${strTargetName}?` : `${strLabel}: ${strTargetName} (${FormatBanDuration(unRecipientIndex, Number(strDuration))})?`;
 	};
 
 	StartVote(unClientIndex, Question, ["Yes", "No"], {
-		Apply(unIndex) {
+		Apply(unInitiatorIndex) {
 			const ConnectedTarget = GetAllPlayers().find((Player) => (Player.Index === unTargetIndex) && (Player.UserID === unTargetUserID) && Player.Connected);
 			if (ConnectedTarget && !g_setDisconnectingClients.has(unTargetIndex)) {
 				if (strSteamID && (NormalizeSteamID(ConnectedTarget.NetworkID) !== strSteamID)) {
 					throw CommandFailure("VoteTargetChanged", "The target's Steam identity changed during the vote.");
 				}
 
-				return BanPlayer(unIndex, [`#${unTargetUserID}`, strDuration, ...vecReason]);
+				return BanPlayer(unInitiatorIndex, [`#${unTargetUserID}`, strDuration, ...vecReason]);
 			}
 
 			if (!strSteamID) {
 				return Phrase("VoteTargetChanged", "Vote passed, but the disconnected target had no valid Steam ID.");
 			}
 
-			return AddBan(unIndex, [strDuration, strSteamID, ...vecReason]);
+			return AddBan(unInitiatorIndex, [strDuration, strSteamID, ...vecReason]);
 		},
 		Permission: "ban",
 		Threshold: "ban",
@@ -642,7 +716,7 @@ function StartMapVote(unClientIndex, vecArguments) {
 	const vecMaps = [...new Set(vecArguments.slice(0, MAXIMUM_VOTE_CHOICES).map(RequireMapName))];
 	if (vecMaps.length === 1) {
 		StartVote(unClientIndex, Phrase("ChangeMapQuestion", "Change map to {Map}?", { Map: vecMaps[0] }), ["Yes", "No"], {
-			Apply: (unIndex) => ChangeMap(unIndex, vecMaps, "Map vote", g_unVoteMapChangeDelaySeconds),
+			Apply: (unInitiatorIndex) => ChangeMap(unInitiatorIndex, vecMaps, "Map vote", g_unVoteMapChangeDelaySeconds),
 			Permission: "map",
 			Threshold: "map",
 		});
@@ -650,7 +724,7 @@ function StartMapVote(unClientIndex, vecArguments) {
 	}
 
 	StartVote(unClientIndex, Phrase("ChooseMap", "Choose the next map"), vecMaps, {
-		Apply: (unIndex, unChoice) => ChangeMap(unIndex, [vecMaps[unChoice]], "Map vote", g_unVoteMapChangeDelaySeconds),
+		Apply: (unInitiatorIndex, unOptionIndex) => ChangeMap(unInitiatorIndex, [vecMaps[unOptionIndex]], "Map vote", g_unVoteMapChangeDelaySeconds),
 		Permission: "map",
 		RandomTieBreak: true,
 	});
@@ -668,28 +742,30 @@ function RequireVoteConVars(vecNames) {
 function ApplyVoteConVars(vecNames, strNewValue) {
 	const vecConVars = RequireVoteConVars(vecNames);
 	const vecPreviousValues = vecConVars.map((ConVar) => ConVar.Value);
-	let unAttempted = 0;
+	let unAttemptedCount = 0;
 
 	try {
 		for (const ConVar of vecConVars) {
-			++unAttempted;
+			++unAttemptedCount;
+
 			ConVar.Value = strNewValue;
 			if (Number(ConVar.Value) !== Number(strNewValue)) {
-				throw new Error(`The engine rejected ${vecNames[unAttempted - 1]}.`);
+				throw new Error(`The engine rejected ${vecNames[unAttemptedCount - 1]}.`);
 			}
 		}
 	} catch (Failure) {
 		const vecFailures = [Failure];
-		for (let unIndex = unAttempted; unIndex > 0; --unIndex) {
+		for (let unRemainingCount = unAttemptedCount; unRemainingCount > 0; --unRemainingCount) {
+			const unConVarIndex = unRemainingCount - 1;
 			try {
-				const ConVar = vecConVars[unIndex - 1];
-				const strPreviousValue = vecPreviousValues[unIndex - 1];
+				const ConVar = vecConVars[unConVarIndex];
+				const strPreviousValue = vecPreviousValues[unConVarIndex];
 				if (ConVar.Value !== strPreviousValue) {
 					ConVar.Value = strPreviousValue;
 				}
 
 				if (ConVar.Value !== strPreviousValue) {
-					throw new Error(`Could not restore ${vecNames[unIndex - 1]}.`);
+					throw new Error(`Could not restore ${vecNames[unConVarIndex]}.`);
 				}
 			} catch (RollbackFailure) {
 				vecFailures.push(RollbackFailure);
@@ -708,8 +784,8 @@ function StartToggleVote(unClientIndex, vecNames, strThreshold) {
 	const vecConVars = RequireVoteConVars(vecNames);
 	const strNewValue = vecConVars.every((ConVar) => Number(ConVar.Value) !== 0) ? "0" : "1";
 	const strNames = vecNames.join(" and ");
-	const Question = (unIndex) => {
-		const strLabel = Translate(unIndex, (strThreshold === "ff") ? "FriendlyFireVote" : "AllTalkVote", "");
+	const Question = (unRecipientIndex) => {
+		const strLabel = Translate(unRecipientIndex, (strThreshold === "ff") ? "FriendlyFireVote" : "AllTalkVote", "");
 
 		return strLabel ? `${strLabel}: ${strNames} = ${strNewValue}?` : `Set ${strNames} to ${strNewValue}?`;
 	};
@@ -736,7 +812,10 @@ function StartAllTalkVote(unClientIndex, vecArguments) {
 
 function StartGravityVote(unClientIndex, vecArguments) {
 	const unMaximumGravity = 10_000;
-	const vecValues = [...new Set(vecArguments.slice(0, g_unMaximumGravityVoteChoices).map((strValue) => String(RequireUnsignedInteger(strValue, unMaximumGravity, "Gravity"))))];
+
+	const vecValues = [...new Set(vecArguments
+		.slice(0, g_unMaximumGravityVoteChoices)
+		.map((strValue) => String(RequireUnsignedInteger(strValue, unMaximumGravity, "Gravity"))))];
 	if ((vecValues.length === 0) || (FindConVar("sv_gravity").Exists !== true)) {
 		throw CommandFailure("InvalidInput", "Specify a gravity value on a game that supports sv_gravity.");
 	}
@@ -744,8 +823,8 @@ function StartGravityVote(unClientIndex, vecArguments) {
 	const bYesNo = vecValues.length === 1;
 	const Question = bYesNo ? LabelValue("GravityVote", `${vecValues[0]}?`, `Set gravity to ${vecValues[0]}?`) : Phrase("GravityVote", "Choose gravity");
 	StartVote(unClientIndex, Question, bYesNo ? ["Yes", "No"] : vecValues, {
-		Apply(...[, unChoice]) {
-			const strGravity = vecValues[bYesNo ? 0 : unChoice];
+		Apply(...[, unOptionIndex]) {
+			const strGravity = vecValues[bYesNo ? 0 : unOptionIndex];
 			ApplyVoteConVars(["sv_gravity"], strGravity);
 
 			return Phrase("VoteSettingChanged", "Vote passed: {Setting} set to {Value}.", { Setting: "sv_gravity", Value: strGravity });
@@ -758,6 +837,7 @@ function StartGravityVote(unClientIndex, vecArguments) {
 
 function RegisterVoteCommands() {
 	const flMinimumYesFraction = 0.05;
+
 	g_VoteDelay = CreateConVar("sjs_vote_delay", "30", "Seconds between command votes; zero disables the delay.", 0, 0);
 	g_VoteBanDuration = CreateConVar("sjs_voteban_time", "30", "Vote-ban duration in minutes; zero is permanent.", 0, 0, g_unMaximumVoteBanMinutes);
 	g_VoteProgress = {
@@ -774,7 +854,10 @@ function RegisterVoteCommands() {
 	DefineCommand("vote", "vote", "<question> [choices...]", (unClientIndex, vecArguments) => {
 		const [strQuestion, ...vecOptions] = vecArguments;
 		const bBinary = vecOptions.length <= 1;
-		StartVote(unClientIndex, strQuestion, bBinary ? ["Yes", "No"] : vecOptions.slice(0, g_unMaximumQuestionVoteChoices), { Binary: bBinary, RandomTieBreak: true });
+		StartVote(unClientIndex, strQuestion, bBinary ? ["Yes", "No"] : vecOptions.slice(0, g_unMaximumQuestionVoteChoices), {
+			Binary: bBinary,
+			RandomTieBreak: true,
+		});
 	});
 	DefineCommand("votefor", null, "<choice number>", CastVote, false, null, "You are not eligible for an active vote.");
 	DefineCommand("revote", null, "", ReopenVote, false, null, "This command is only available in-game.");
@@ -794,11 +877,22 @@ function RegisterVoteCommands() {
 	DefineCommand("votemap", "vote", "<map> [other maps...]", StartMapVote, false, "map");
 	DefineCommand("votekick", "vote", "<target> [reason]", (unClientIndex, vecArguments) => StartTargetVote(unClientIndex, vecArguments, "Kick", "kick", "kick", KickPlayer), false, "kick");
 	DefineCommand("voteban", "vote", "<target> [reason]", StartBanVote, false, "ban");
-	DefineCommand("voteslay", "vote", "<target>", (unClientIndex, vecArguments) => StartTargetVote(unClientIndex, vecArguments, "Slay", "slay", "slay", (unInitiatorIndex, vecTargetArguments) => SlayPlayer(unInitiatorIndex, vecTargetArguments, false), true), false, "slay");
+	DefineCommand("voteslay", "vote", "<target>", (unClientIndex, vecArguments) => {
+		const ExecuteSlay = (unInitiatorIndex, vecTargetArguments) => SlayPlayer(unInitiatorIndex, vecTargetArguments, false);
+		StartTargetVote(unClientIndex, vecArguments, "Slay", "slay", "slay", ExecuteSlay, true);
+	}, false, "slay");
 	DefineCommand("voteburn", "vote", "<target>", StartBurnVote, false, "slay");
 	DefineCommand("votealltalk", "vote", "", StartAllTalkVote, false, "cvar");
 	DefineCommand("voteff", "vote", "", (unClientIndex) => StartToggleVote(unClientIndex, ["mp_friendlyfire"], "ff"), false, "cvar");
 	DefineCommand("votegravity", "vote", "<gravity> [up to four other values]", StartGravityVote, false, "cvar");
 }
 
-module.exports = { IsVoteActive, IsMapRotationVoteActive, ResetVotes, UpdateVote, HandleVoteDisconnect, StartVote, RegisterVoteCommands };
+module.exports = {
+	IsVoteActive,
+	IsMapRotationVoteActive,
+	ResetVotes,
+	UpdateVote,
+	HandleVoteDisconnect,
+	StartVote,
+	RegisterVoteCommands,
+};

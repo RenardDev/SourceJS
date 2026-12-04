@@ -101,10 +101,10 @@ function AssertGameEventContracts(strSource) {
 	g_Assert.ok(strSetter.includes("if (strValue.find('\\0') != std::string::npos)"));
 
 	const strPayload = ExtractFunction(strSource, "bool SetGameEventPayloadFromObject(");
-	g_Assert.ok(strPayload.includes("RequireEventStringFromValue(pIsolate, LocalKey, kPayloadKeyEncodingError, kAllowEmptyKey, strKey)"));
+	g_Assert.ok(strPayload.includes("RequireEventStringFromValue(pIsolate, LocalPropertyKey, kPayloadKeyEncodingError, kAllowEmptyKey, strPayloadKey)"));
 	g_Assert.ok(!strPayload.includes("ValueToString("));
 	g_Assert.equal((strPayload.match(/PayloadFailure\.ReThrow\(\);/g) ?? []).length, 9);
-	g_Assert.ok(strPayload.includes("if (strKey.find('\\0') != std::string::npos)"));
+	g_Assert.ok(strPayload.includes("if (strPayloadKey.find('\\0') != std::string::npos)"));
 
 	const strFire = ExtractFunction(strSource, "bool FireGameEvent(");
 	g_Assert.ok(strFire.includes("if (strName.find('\\0') != std::string::npos)"));
@@ -128,7 +128,7 @@ function AssertGameEventContracts(strSource) {
 	}
 
 	const strNameCallback = ExtractFunction(strSource, "void GetEventNameCallback(");
-	g_Assert.ok(strNameCallback.includes("NameFailure.HasCaught() || LocalName.IsEmpty()"));
+	g_Assert.ok(strNameCallback.includes("NameFailure.HasCaught() || LocalEventName.IsEmpty()"));
 
 	const strInformation = ExtractFunction(strSource, "void GetEventInformationCallback(");
 	g_Assert.ok(strInformation.includes('"Reliable", v8::Boolean::New(pIsolate, bReliable)'));
@@ -163,7 +163,7 @@ function AssertResourceContracts(strSource) {
 	AssertGameEventContracts(strSource);
 
 	const strProperty = ExtractFunction(strSource, "bool GetObjectValue(");
-	g_Assert.match(strProperty, /if \(PropertyFailure\.HasCaught\(\) \|\| LocalName\.IsEmpty\(\)\)/);
+	g_Assert.match(strProperty, /if \(PropertyFailure\.HasCaught\(\) \|\| LocalPropertyName\.IsEmpty\(\)\)/);
 	g_Assert.match(strProperty, /PropertyFailure\.ReThrow\(\);\s*return false;/);
 	g_Assert.equal((strProperty.match(/PropertyFailure\.ReThrow\(\);/g) ?? []).length, 3);
 
@@ -179,14 +179,14 @@ function AssertResourceContracts(strSource) {
 
 	const strDefinition = ExtractFunction(strSource, "std::string GetEventVariableTypeFromDefinition(");
 	g_Assert.equal((strDefinition.match(/DefinitionFailure\.ReThrow\(\);/g) ?? []).length, 5);
-	g_Assert.ok(strDefinition.includes("GetObjectValue(pIsolate, LocalContext, LocalObject, kTypeProperty, LocalType)"));
+	g_Assert.ok(strDefinition.includes("GetObjectValue(pIsolate, LocalContext, LocalDefinitionObject, kTypeProperty, LocalTypeValue)"));
 	g_Assert.ok(strDefinition.includes("RequireEventStringFromValue("));
 
 	const strResource = ExtractFunction(strSource, "std::string BuildEventResourceText(");
 	g_Assert.ok(!strResource.includes("continue;"));
 	g_Assert.equal((strResource.match(/ResourceFailure\.ReThrow\(\);\s*return \{\};/g) ?? []).length, 6);
-	g_Assert.ok(strResource.includes("if (!LocalKey->ToString(LocalContext).ToLocal(&LocalName))"));
-	g_Assert.ok(strResource.includes("RequireEventStringFromValue(pIsolate, LocalName,"));
+	g_Assert.ok(strResource.includes("if (!LocalVariableKey->ToString(LocalContext).ToLocal(&LocalVariableName))"));
+	g_Assert.ok(strResource.includes("RequireEventStringFromValue(pIsolate, LocalVariableName,"));
 
 	for (const Guard of [
 		{ SignaturePrefix: "bool GetObjectValue(", Catcher: "PropertyFailure" },
@@ -219,7 +219,7 @@ function AssertResourceContracts(strSource) {
 	g_Assert.ok(strDefaults.includes("static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS)"));
 	g_Assert.ok(strDefaults.includes("GetOwnPropertyNames(LocalContext, kPropertyFilter, v8::KeyConversionMode::kConvertToString)"));
 	g_Assert.match(strDefaults, /if \(DefaultValueFailure\.HasCaught\(\)\) \{\s*DefaultValueFailure\.ReThrow\(\);\s*return false;/);
-	g_Assert.equal((strDefaults.match(/LocalPayload->CreateDataProperty\(/g) ?? []).length, 2);
+	g_Assert.equal((strDefaults.match(/LocalPayload->CreateDataProperty\(/g) ?? []).length, 1);
 	g_Assert.ok(!strDefaults.includes("LocalPayload->Set("));
 
 	const strPayload = ExtractFunction(strSource, "bool MakeCustomEventPayload(");
@@ -238,13 +238,13 @@ function AssertResourceContracts(strSource) {
 	g_Assert.match(strVariable, /if \(strType\.empty\(\)\) \{\s*return \{\};/);
 	g_Assert.ok(strVariable.indexOf("if (strType.empty())") < strVariable.indexOf("SetRecordProperty("));
 	g_Assert.match(strVariable, /if \(DefaultValueFailure\.HasCaught\(\)\) \{\s*DefaultValueFailure\.ReThrow\(\);\s*return \{\};/);
-	g_Assert.equal((strVariable.match(/SetRecordProperty\(/g) ?? []).length, 4);
+	g_Assert.equal((strVariable.match(/SetRecordProperty\(/g) ?? []).length, 3);
 
 	const strArray = ExtractFunction(strSource, "v8::Local<v8::Array> MakeEventVariableArray(");
 	g_Assert.ok(!strArray.includes("continue;") && !strArray.includes("LocalArray->Set("));
 	g_Assert.equal((strArray.match(/return \{\};/g) ?? []).length, 7);
 	g_Assert.equal((strArray.match(/return LocalArray;/g) ?? []).length, 2);
-	g_Assert.ok(strArray.includes("LocalArray->CreateDataProperty(LocalContext, unOutputIndex, LocalVariableObject)"));
+	g_Assert.ok(strArray.includes("LocalArray->CreateDataProperty(LocalContext, unVariableIndex, LocalVariableObject)"));
 
 	const vecFieldCallbacks = [
 		"GetEventBooleanCallback",
@@ -327,7 +327,7 @@ AssertResourceContracts(g_strSource);
 for (const Guard of [
 	{ SignaturePrefix: "bool GetObjectValue(", Catcher: "PropertyFailure", Indentation: 4 },
 	{ SignaturePrefix: "bool RequireEventStringFromValue(", Catcher: "ConversionFailure", Indentation: 4 },
-	{ SignaturePrefix: "std::string GetEventVariableTypeFromDefinition(", Catcher: "DefinitionFailure", Indentation: 5 },
+	{ SignaturePrefix: "std::string GetEventVariableTypeFromDefinition(", Catcher: "DefinitionFailure", Indentation: 4 },
 	{ SignaturePrefix: "std::string BuildEventResourceText(", Catcher: "ResourceFailure", Indentation: 5 },
 ]) {
 	const strIndentation = "\t".repeat(Guard.Indentation);
@@ -335,15 +335,15 @@ for (const Guard of [
 	AssertRegression(Guard.SignaturePrefix, strGuard, "throw;");
 }
 
-AssertRegression("bool GetObjectValue(", "LocalName.IsEmpty()", "false");
+AssertRegression("bool GetObjectValue(", "LocalPropertyName.IsEmpty()", "false");
 AssertRegression("bool GetObjectValue(", "PropertyFailure.ReThrow();", "");
 AssertRegression("bool GetObjectValue(", "if (LocalValue->IsUndefined())", "if (false)");
 AssertRegression("bool RequireEventStringFromValue(", "!pszValue", "false");
 AssertRegression("bool RequireEventStringFromValue(", "ConversionFailure.ReThrow();", "");
 AssertRegression("std::string GetEventVariableTypeFromDefinition(", "DefinitionFailure.ReThrow();", "");
-AssertRegression("std::string GetEventVariableTypeFromDefinition(", "GetObjectValue(pIsolate, LocalContext, LocalObject, kTypeProperty, LocalType)", "IgnoredProperty()");
+AssertRegression("std::string GetEventVariableTypeFromDefinition(", "GetObjectValue(pIsolate, LocalContext, LocalDefinitionObject, kTypeProperty, LocalTypeValue)", "IgnoredProperty()");
 AssertRegression("std::string BuildEventResourceText(", "ResourceFailure.ReThrow();", "");
-AssertRegression("std::string BuildEventResourceText(", "if (!LocalKey->ToString(LocalContext).ToLocal(&LocalName))", "if (false)");
+AssertRegression("std::string BuildEventResourceText(", "if (!LocalVariableKey->ToString(LocalContext).ToLocal(&LocalVariableName))", "if (false)");
 AssertRegression("bool SetGameEventValueFromV8(", "!RequireEventStringFromValue(", "!IgnoredConversion(");
 AssertRegression("bool SetGameEventValueFromV8(", "!std::isfinite(dblValue) || ", "");
 
@@ -368,7 +368,7 @@ AssertRegression("v8::Local<v8::Object> MakeEventVariableObject(", "if (strType.
 AssertRegression("v8::Local<v8::Object> MakeEventVariableObject(", "DefaultValueFailure.ReThrow();", "");
 AssertRegression("v8::Local<v8::Object> MakeEventVariableObject(", "SetRecordProperty(pIsolate, LocalContext, LocalObject, \"DefaultValue\", LocalDefaultValue)", "SetValue(pIsolate, LocalContext, LocalObject, \"DefaultValue\", LocalDefaultValue)");
 AssertRegression("v8::Local<v8::Array> MakeEventVariableArray(", "return {};", "return LocalArray;");
-AssertRegression("v8::Local<v8::Array> MakeEventVariableArray(", "LocalArray->CreateDataProperty(LocalContext, unOutputIndex, LocalVariableObject)", "LocalArray->Set(LocalContext, unOutputIndex, LocalVariableObject)");
+AssertRegression("v8::Local<v8::Array> MakeEventVariableArray(", "LocalArray->CreateDataProperty(LocalContext, unVariableIndex, LocalVariableObject)", "LocalArray->Set(LocalContext, unVariableIndex, LocalVariableObject)");
 AssertRegression("void SetEventFloatCallback(", ", strKeyName,", ", strName,");
 AssertRegression("void SetEventStringCallback(", ", strKeyName,", ", strName,");
 
@@ -398,9 +398,9 @@ for (const Guard of g_vecEventOwners) {
 }
 
 AssertRegression("bool SetGameEventValueFromV8(", "if (strValue.find('\\0') != std::string::npos)", "if (false)");
-AssertRegression("bool SetGameEventPayloadFromObject(", "RequireEventStringFromValue(pIsolate, LocalKey, kPayloadKeyEncodingError, kAllowEmptyKey, strKey)", "IgnoredKeyConversion()");
+AssertRegression("bool SetGameEventPayloadFromObject(", "RequireEventStringFromValue(pIsolate, LocalPropertyKey, kPayloadKeyEncodingError, kAllowEmptyKey, strPayloadKey)", "IgnoredKeyConversion()");
 AssertRegression("bool SetGameEventPayloadFromObject(", "PayloadFailure.ReThrow();", "");
-AssertRegression("bool SetGameEventPayloadFromObject(", "if (strKey.find('\\0') != std::string::npos)", "if (false)");
+AssertRegression("bool SetGameEventPayloadFromObject(", "if (strPayloadKey.find('\\0') != std::string::npos)", "if (false)");
 AssertRegression("bool FireGameEvent(", "if (strName.find('\\0') != std::string::npos)", "if (false)");
 AssertRegression("bool FireGameEvent(", "std::unique_ptr<IGameEvent, decltype(FreeEvent)>", "NonOwningEvent");
 AssertRegression("bool FireGameEvent(", "pEventManager->FireEvent(pEvent.release(), bDoNotBroadcast)", "pEventManager->FireEvent(pEvent.get(), bDoNotBroadcast)");
@@ -424,7 +424,7 @@ for (const strOperation of ["Get", "Set"]) {
 	AssertRegression("bool InstallEventHookUInt64Functions(", 'SetRecordFunction(pIsolate, LocalContext, LocalTargetObject, "' + strOperation + 'UInt64", ', 'SetFunction(pIsolate, LocalContext, LocalTargetObject, "' + strOperation + 'UInt64", ');
 }
 
-AssertRegression("void GetEventNameCallback(", "LocalName.IsEmpty()", "false");
+AssertRegression("void GetEventNameCallback(", "LocalEventName.IsEmpty()", "false");
 AssertRegression("void GetEventInformationCallback(", '"Reliable", v8::Boolean::New(pIsolate, bReliable)', '"Reliable", v8::Boolean::New(pIsolate, pEvent->IsReliable())');
 AssertRegression("void GetEventInformationCallback(", '"Local", v8::Boolean::New(pIsolate, bLocal)', '"Local", v8::Boolean::New(pIsolate, pEvent->IsLocal())');
 AssertRegression("void GetEventInformationCallback(", "pEvent->IsReliable()", "true");

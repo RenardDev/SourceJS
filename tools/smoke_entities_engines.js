@@ -6,6 +6,8 @@ const g_Module = require("node:module");
 const g_Path = require("node:path");
 const g_VM = require("node:vm");
 
+const { ReadEngineDocumentation } = require("./fixtures/engine_documentation");
+
 const g_strRepositoryRootPath = g_Path.resolve(__dirname, "..");
 const g_strPackagePath = g_Path.join(g_strRepositoryRootPath, "packages", "sourcejs", "entities", "engines.js");
 const g_strDocumentationPath = g_Path.join(g_strRepositoryRootPath, "docs", "api", "entities-engines.md");
@@ -522,7 +524,7 @@ g_Assert.equal(g_vecCreationCalls.at(-1).DispatchSpawn, false);
 g_Assert.equal(g_vecCreationCalls.at(-1).KeyValues.targetname, "sourcejs_direct_keyvalues");
 g_Assert.equal(g_DirectKeyValueEntity.RemoveEntity(), true, "direct key-value entity cleanup must succeed");
 
-const g_strDocumentation = g_FileSystem.readFileSync(g_strDocumentationPath, "utf8");
+const g_strDocumentation = ReadEngineDocumentation(g_strDocumentationPath);
 const g_vecDocumentationBlocks = ExtractJavaScriptBlocks(g_strDocumentation);
 const g_setExercisedExports = new Set();
 const g_DocumentedModule = TrackModule(g_EntitiesEngine, g_setExercisedExports);
@@ -536,7 +538,6 @@ for (const strRelatedPath of [
 	"entities-entity.md",
 	"entities-factories.md",
 	"entities-dictionary.md",
-	"entities-engines-csgo-csgo.md",
 ]) {
 	g_Assert.match(g_strDocumentation, new RegExp(`\\(${strRelatedPath.replace(".", "\\.")}\\)`));
 }
@@ -580,14 +581,24 @@ for (const strExportName of g_vecExpectedMaximumExports) {
 g_Assert.equal(GetCurrentStates().length, 3);
 
 const g_strNativeBindings = g_FileSystem.readFileSync(g_strNativeBindingsPath, "utf8");
+const g_strClassNameReader = ExtractSourceBlock(g_strNativeBindings, "bool RequireEntityClassNameArgument", "void GetEntitiesByClassNameCallback");
+const g_strFactoryCreation = ExtractSourceBlock(g_strNativeBindings, "void CreateEntityFromFactoryArguments", "void CreateEntityByClassNameCallback");
 const g_strByClassNameBinding = ExtractSourceBlock(g_strNativeBindings, "void GetEntitiesByClassNameCallback", "void FindEntityByClassNameCallback");
 const g_strFindBinding = ExtractSourceBlock(g_strNativeBindings, "void FindEntityByClassNameCallback", "bool CollectEntityIndices");
 const g_strCreateBinding = ExtractSourceBlock(g_strNativeBindings, "void CreateEntityByClassNameCallback", "void CreateAndSpawnEntityByClassNameCallback");
 const g_strCreateAndSpawnBinding = ExtractSourceBlock(g_strNativeBindings, "void CreateAndSpawnEntityByClassNameCallback", "void DispatchEntitySpawnCallback");
 
-for (const strBinding of [g_strByClassNameBinding, g_strFindBinding, g_strCreateBinding, g_strCreateAndSpawnBinding]) {
+for (const strBinding of [g_strClassNameReader, g_strFactoryCreation]) {
 	g_Assert.match(strBinding, /CallbackInformation\[kClassNameArgumentIndex\]->IsString\(\)/);
 	g_Assert.doesNotMatch(strBinding, /CallbackInformation\.Length\(\) > 0 \? ValueToString/);
+}
+
+for (const strBinding of [g_strByClassNameBinding, g_strFindBinding]) {
+	g_Assert.match(strBinding, /RequireEntityClassNameArgument\(/);
+}
+
+for (const strBinding of [g_strCreateBinding, g_strCreateAndSpawnBinding]) {
+	g_Assert.match(strBinding, /CreateEntityFromFactoryArguments\(/);
 }
 
 globalThis.sourcejs = { "entities/engines": g_ReducedNativeModule };

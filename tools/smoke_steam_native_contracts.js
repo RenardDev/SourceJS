@@ -170,6 +170,19 @@ function VerifyNativeDefinitionExtraction() {
 	}
 }
 
+const g_vecSteamEnumValidationContracts = [
+	{
+		Name: "ValidateSteamUniverse",
+		LowerBound: "nUniverse < static_cast<int>(k_EUniverseInvalid)",
+		UpperBound: "nUniverse >= static_cast<int>(k_EUniverseMax)",
+	},
+	{
+		Name: "ValidateSteamAccountType",
+		LowerBound: "nAccountType < static_cast<int>(k_EAccountTypeInvalid)",
+		UpperBound: "nAccountType >= kSteamAccountTypeLimit",
+	},
+];
+
 function AssertCallbackContracts(strSource) {
 	for (const vecContract of g_vecNativeUnwindContracts) {
 		const Pattern = new RegExp("} catch \\(\\.\\.\\.\\) \\{\\n\\t+if \\(" + vecContract[1] + "\\.HasCaught\\(\\)\\) \\{\\n\\t+" + vecContract[1] + "\\.ReThrow\\(\\);\\n\\t+}\\n\\n\\t+throw;\\n\\t+}");
@@ -250,13 +263,13 @@ function AssertCallbackContracts(strSource) {
 	g_Assert.match(GetNativeDefinition(strSource, "GetEngineServerSteamIDDirect"), /auto const\* const pGameServerSteamID = pEngineServer->GetGameServerSteamID\(\);\n\t+bGameServerSteamIDMethodAvailableOut = true;\n\t+return pGameServerSteamID;/);
 	g_Assert(GetNativeDefinition(strSource, "ParseSteamIDCallback").includes("kMinimumParseSteamIDArgumentCount = kSteamIDTextArgumentIndex + 1;"));
 	g_Assert(GetNativeDefinition(strSource, "NormalizeSteamIDCallback").includes("SteamIDNormalize(unSteamID) expects"));
-	for (const vecContract of [
-		["ValidateSteamUniverse", "nUniverse", "k_EUniverseInvalid", "k_EUniverseMax"],
-		["ValidateSteamAccountType", "nAccountType", "k_EAccountTypeInvalid", "k_EAccountTypeMax"],
-	]) {
-		const strValidation = GetNativeDefinition(strSource, vecContract[0]);
-		g_Assert(strValidation.includes(vecContract[1] + " < static_cast<int>(" + vecContract[2] + ")"));
-		g_Assert(strValidation.includes(vecContract[1] + " >= static_cast<int>(" + vecContract[3] + ")"));
+	const strAccountTypeValidation = GetNativeDefinition(strSource, "ValidateSteamAccountType");
+	g_Assert.match(strAccountTypeValidation, /#if defined\(SOURCEJS_LEGACY_STEAM_ACCOUNT_TYPES\)\n\t+constexpr int kSteamAccountTypeLimit = static_cast<int>\(k_EAccountTypePending\) \+ 1;\n#else\n\t+constexpr int kSteamAccountTypeLimit = static_cast<int>\(k_EAccountTypeMax\);\n#endif/);
+
+	for (const Contract of g_vecSteamEnumValidationContracts) {
+		const strValidation = GetNativeDefinition(strSource, Contract.Name);
+		g_Assert(strValidation.includes(Contract.LowerBound));
+		g_Assert(strValidation.includes(Contract.UpperBound));
 		g_Assert.match(strValidation, /ThrowError\(pIsolate, pszErrorMessage\);\n\t+return false;/);
 	}
 
@@ -337,10 +350,13 @@ for (const strName of ["SetSteamIDCallback", "SetSteamInstancedIDCallback", "Set
 	AssertCallbackRegression(strName, "if (!ValidateSteamAccountType(", "if (!SkipSteamAccountType(");
 }
 
-for (const vecContract of [["ValidateSteamUniverse", "nUniverse", "k_EUniverseInvalid", "k_EUniverseMax"], ["ValidateSteamAccountType", "nAccountType", "k_EAccountTypeInvalid", "k_EAccountTypeMax"]]) {
-	AssertCallbackRegression(vecContract[0], vecContract[1] + " < static_cast<int>(" + vecContract[2] + ")", "false");
-	AssertCallbackRegression(vecContract[0], vecContract[1] + " >= static_cast<int>(" + vecContract[3] + ")", "false");
+for (const Contract of g_vecSteamEnumValidationContracts) {
+	AssertCallbackRegression(Contract.Name, Contract.LowerBound, "false");
+	AssertCallbackRegression(Contract.Name, Contract.UpperBound, "false");
 }
+
+AssertCallbackRegression("ValidateSteamAccountType", "static_cast<int>(k_EAccountTypePending) + 1", "static_cast<int>(k_EAccountTypePending)");
+AssertCallbackRegression("ValidateSteamAccountType", "static_cast<int>(k_EAccountTypeMax)", "static_cast<int>(k_EAccountTypePending)");
 
 AssertCallbackRegression("SetSteamInstancedIDCallback", "static_cast<std::uint32_t>(k_unSteamAccountInstanceMask)", "std::numeric_limits<std::uint32_t>::max()");
 AssertCallbackRegression("SetSteamInstancedIDCallback", "unAccountInstance > kMaximumSteamAccountInstance", "false");

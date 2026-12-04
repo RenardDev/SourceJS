@@ -1,5 +1,7 @@
 {
 	"Name": "animation-verification",
 	"Entry": "index.js",
-	"Autoload": false
+	"Autoload": false,
+	"Version": "0.4.0",
+	"Author": "RenardDev"
 }

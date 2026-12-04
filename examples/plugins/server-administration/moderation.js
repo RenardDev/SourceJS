@@ -7,7 +7,7 @@ const { ExecuteServerCommand } = require("engines/server");
 const { FindEntityDataMapField, GetEntityDataMap, GetEntityDataMapPropertyInteger, SetEntityDataMapPropertyInteger } = require("entities/datamaps");
 const { GetUserIDFromIndex } = require("players/helpers");
 const { SteamID } = require("steam");
-const { DefineCommand, HasPermission, ReadChatText, Reply, RequireCurrentPlayer, RequireTargets, RequireUnsignedInteger } = require("./administration");
+const { DefineCommand, GetTargetUserID, HasPermission, ReadChatText, Reply, RequireCurrentPlayer, RequireTargets, RequireUnsignedInteger } = require("./administration");
 const { GetMessageAuthor, ReportAdminActivity } = require("./communication");
 const { EmitFunSound, GetFunCommandAssets, TryFunEffect } = require("./fun-effects");
 const { AllowsSQLIdentityPermission } = require("./sql-authorization");
@@ -138,7 +138,7 @@ function BanPlayer(unClientIndex, vecArguments, strReasonKey = undefined) {
 
 function AwaitCustomBanReason(unClientIndex, unInitiatorUserID, Target, strMinutes) {
 	Reply(unClientIndex, Phrase("EnterBanReason", "Type the ban reason in chat, or use /abortban to cancel."), true);
-	g_mapPendingBanReasons.set(unClientIndex, { InitiatorUserID: unInitiatorUserID, TargetIndex: Target.Index, TargetUserID: Target.UserID, Minutes: strMinutes });
+	g_mapPendingBanReasons.set(unClientIndex, { InitiatorUserID: unInitiatorUserID, TargetIndex: Target.Index, TargetUserID: GetTargetUserID(Target), Minutes: strMinutes });
 }
 
 function HandleCustomBanReason(Invocation) {
@@ -248,6 +248,8 @@ function BanIP(unClientIndex, vecArguments) {
 		if (!strAddress || CurrentPlayer.FakeClient) {
 			throw CommandFailure("InvalidInput", "This player does not have a usable IPv4 address.");
 		}
+
+		RequireCurrentPlayer(Target);
 	}
 
 	if (strAddress === "0.0.0.0") {
@@ -319,7 +321,7 @@ function KickPlayer(unClientIndex, vecArguments) {
 			const strTargetName = CurrentPlayer.Name;
 			if (CurrentPlayer.Kick(strReason || Translate(Target.Index, "Kicked", "Kicked by an administrator."))) {
 				vecKickedNames.push(strTargetName);
-				LogInfo(`Kick submitted CallerUserID=${unCallerUserID} TargetUserID=${Target.UserID}.`);
+				LogInfo(`Kick submitted CallerUserID=${unCallerUserID} TargetUserID=${GetTargetUserID(Target)}.`);
 			}
 		} catch {
 			// An earlier kick may have invalidated this target; continue with the remaining identities.
@@ -362,7 +364,7 @@ function ApplyLivePlayerCommand(unClientIndex, vecTargets, strAction, strActionK
 			const strName = Player.Name;
 			if (Apply(Player)) {
 				vecAffectedNames.push(strName);
-				LogInfo(`${strAction} CallerUserID=${unCallerUserID} TargetUserID=${Target.UserID}.`);
+				LogInfo(`${strAction} CallerUserID=${unCallerUserID} TargetUserID=${GetTargetUserID(Target)}.`);
 			}
 		} catch {
 			// A failed action or an invalidated connection must not stop the batch.
@@ -529,7 +531,7 @@ function RenamePlayer(unClientIndex, vecArguments) {
 
 			if (Player.SetName(strNewName) && (RequireCurrentPlayer(Target).Name !== strPreviousName)) {
 				vecRenamedPlayers.push(strPreviousName);
-				LogInfo(`Rename applied CallerUserID=${unCallerUserID} TargetUserID=${Target.UserID}.`);
+				LogInfo(`Rename applied CallerUserID=${unCallerUserID} TargetUserID=${GetTargetUserID(Target)}.`);
 			}
 		} catch {
 			// A game callback can invalidate the current target without affecting the others.

@@ -8,10 +8,20 @@ const { GetGlobalVariables } = require("globals");
 const { Matrix3x4, Vector } = require("mathlib");
 const { DescribeModelAnimation, FindPoseParameter, FindSequence, NormalizePoseParameter, PrepareModelPose } = require("studio/animation");
 
+const g_unMaximumModelIndex = 0x7FFFFFFF;
+
+const g_unLayerCycleField = 0;
+const g_unLayerWeightField = 1;
+const g_unLayerPlaybackRateField = 2;
+
 const g_AnimationRuntime = GetModule("internal/entity-animation");
 
+function IsModelIndex(unIndex) {
+	return Number.isInteger(unIndex) && (unIndex >= 0) && (unIndex <= g_unMaximumModelIndex);
+}
+
 function RequireIndex(unIndex, strRole) {
-	if (!Number.isInteger(unIndex) || (unIndex < 0) || (unIndex > 0x7FFFFFFF)) {
+	if (!IsModelIndex(unIndex)) {
 		throw new RangeError(`${strRole} must be a non-negative Int32 index.`);
 	}
 
@@ -24,6 +34,7 @@ function FindIndex(vecRecords, Selector) {
 	}
 
 	const unIndex = RequireIndex(Selector, "Selector");
+
 	return (unIndex < vecRecords.length) ? unIndex : -1;
 }
 
@@ -60,22 +71,43 @@ function ReadTransform(EntityReference, unIndex, bAttachment) {
 	}
 
 	const Transform = new Matrix3x4(vecMatrix);
+
 	return { Transform, Position: Transform.Position, Angles: Transform.Angles, Tick: GetGlobalVariables().TickCount };
 }
 
+function DescribeBone(Bone, unIndex) {
+	return { Index: unIndex, Name: Bone.Name, Parent: Bone.Parent };
+}
+
 function GetBones(EntityReference) {
-	return GetEntityModelHeader(EntityReference).Bones().map((Bone, unIndex) => ({ Index: unIndex, Name: Bone.Name, Parent: Bone.Parent }));
+	return GetEntityModelHeader(EntityReference).Bones().map(DescribeBone);
 }
 
 function GetBone(EntityReference, Selector) {
-	const vecBones = GetBones(EntityReference);
-	const nIndex = FindIndex(vecBones, Selector);
-	if (nIndex < 0) {
+	const Header = GetEntityModelHeader(EntityReference);
+	let Description = null;
+
+	if (IsModelIndex(Selector) && (Header.BoneCount >= 0)) {
+		const unIndex = (Selector === 0) ? 0 : Selector;
+		const Bone = Header.GetBone(unIndex);
+		if (Bone !== null) {
+			Description = DescribeBone(Bone, unIndex);
+		}
+	} else {
+		const vecBones = Header.Bones().map(DescribeBone);
+		const nIndex = FindIndex(vecBones, Selector);
+		if (nIndex >= 0) {
+			Description = vecBones[nIndex];
+		}
+	}
+
+	if (Description === null) {
 		return null;
 	}
 
-	const Transform = ReadTransform(EntityReference, nIndex, false);
-	return (Transform === null) ? null : { ...vecBones[nIndex], ...Transform };
+	const Transform = ReadTransform(EntityReference, Description.Index, false);
+
+	return (Transform === null) ? null : { ...Description, ...Transform };
 }
 
 function GetHitboxSet(EntityReference) {
@@ -83,17 +115,16 @@ function GetHitboxSet(EntityReference) {
 	return ReadAnimationProperty(EntityReference, "m_nHitboxSet", "int");
 }
 
-function GetHitboxes(EntityReference, unSetIndex = GetHitboxSet(EntityReference)) {
+function GetModelHitboxSet(EntityReference, unSetIndex) {
 	if (unSetIndex === null) {
-		return [];
+		return null;
 	}
 
-	const HitboxSet = GetEntityModelHeader(EntityReference).GetHitboxSet(RequireIndex(unSetIndex, "Hitbox set"));
-	if (HitboxSet === null) {
-		return [];
-	}
+	return GetEntityModelHeader(EntityReference).GetHitboxSet(RequireIndex(unSetIndex, "Hitbox set"));
+}
 
-	return HitboxSet.Hitboxes().map((Hitbox, unIndex) => ({
+function DescribeHitbox(Hitbox, unIndex, unSetIndex) {
+	return {
 		Index: unIndex,
 		Set: unSetIndex,
 		Name: Hitbox.Name,
@@ -101,22 +132,35 @@ function GetHitboxes(EntityReference, unSetIndex = GetHitboxSet(EntityReference)
 		Group: Hitbox.Group,
 		Mins: CopyVector(Hitbox.Mins),
 		Maxs: CopyVector(Hitbox.Maxs),
-	}));
+	};
+}
+
+function GetHitboxDescriptions(HitboxSet, unSetIndex) {
+	if (HitboxSet === null) {
+		return [];
+	}
+
+	return HitboxSet.Hitboxes().map((Hitbox, unIndex) => DescribeHitbox(Hitbox, unIndex, unSetIndex));
+}
+
+function GetHitboxes(EntityReference, unSetIndex = GetHitboxSet(EntityReference)) {
+	return GetHitboxDescriptions(GetModelHitboxSet(EntityReference, unSetIndex), unSetIndex);
 }
 
 function GetHitboxWorldBounds(EntityReference, Hitbox) {
-	const Bone = ReadTransform(EntityReference, RequireIndex(Hitbox.Bone, "Hitbox bone"), false);
-	if (Bone === null) {
+	const BoneTransform = ReadTransform(EntityReference, RequireIndex(Hitbox.Bone, "Hitbox bone"), false);
+	if (BoneTransform === null) {
 		return null;
 	}
 
 	const { Mins, Maxs } = Hitbox;
-	const vecMatrix = Bone.Transform.ConvertMatrixToArray();
+	const vecMatrix = BoneTransform.Transform.ConvertMatrixToArray();
 	const LocalCenter = {
 		X: (Mins.X + Maxs.X) / 2,
 		Y: (Mins.Y + Maxs.Y) / 2,
 		Z: (Mins.Z + Maxs.Z) / 2,
 	};
+
 	const vecCorners = [];
 	for (const flX of [Mins.X, Maxs.X]) {
 		for (const flY of [Mins.Y, Maxs.Y]) {
@@ -126,11 +170,26 @@ function GetHitboxWorldBounds(EntityReference, Hitbox) {
 		}
 	}
 
-	return { ...Hitbox, Center: TransformPoint(vecMatrix, LocalCenter), Corners: vecCorners, Transform: Bone.Transform, Angles: Bone.Angles, Tick: Bone.Tick };
+	return {
+		...Hitbox,
+		Center: TransformPoint(vecMatrix, LocalCenter),
+		Corners: vecCorners,
+		Transform: BoneTransform.Transform,
+		Angles: BoneTransform.Angles,
+		Tick: BoneTransform.Tick,
+	};
 }
 
 function GetHitbox(EntityReference, Selector, unSetIndex = GetHitboxSet(EntityReference)) {
-	const vecHitboxes = GetHitboxes(EntityReference, unSetIndex);
+	const HitboxSet = GetModelHitboxSet(EntityReference, unSetIndex);
+	if (HitboxSet && IsModelIndex(Selector) && (HitboxSet.HitboxCount >= 0)) {
+		const unIndex = (Selector === 0) ? 0 : Selector;
+		const Hitbox = HitboxSet.GetHitbox(unIndex);
+
+		return (Hitbox === null) ? null : GetHitboxWorldBounds(EntityReference, DescribeHitbox(Hitbox, unIndex, unSetIndex));
+	}
+
+	const vecHitboxes = GetHitboxDescriptions(HitboxSet, unSetIndex);
 	const nIndex = FindIndex(vecHitboxes, Selector);
 
 	return (nIndex < 0) ? null : GetHitboxWorldBounds(EntityReference, vecHitboxes[nIndex]);
@@ -156,6 +215,7 @@ function GetAttachment(EntityReference, Selector) {
 	}
 
 	const Transform = ReadTransform(EntityReference, nIndex, true);
+
 	return (Transform === null) ? null : { ...vecAttachments[nIndex], ...Transform };
 }
 
@@ -168,7 +228,9 @@ function FindSequencesByActivity(EntityReference, Activity) {
 		throw new TypeError("Activity must be an activity name or integer index.");
 	}
 
-	return GetSequences(EntityReference).filter((Sequence) => (typeof Activity === "string") ? (Sequence.Activity === Activity) : (Sequence.ActivityIndex === Activity));
+	return GetSequences(EntityReference).filter((Sequence) => (typeof Activity === "string")
+		? (Sequence.Activity === Activity)
+		: (Sequence.ActivityIndex === Activity));
 }
 
 function GetSequence(EntityReference) {
@@ -176,8 +238,8 @@ function GetSequence(EntityReference) {
 }
 
 function SetSequence(EntityReference, Selector) {
-	const Information = DescribeModelAnimation(GetEntityModelName(EntityReference));
-	const Sequence = FindSequence(Information, Selector);
+	const AnimationInformation = DescribeModelAnimation(GetEntityModelName(EntityReference));
+	const Sequence = FindSequence(AnimationInformation, Selector);
 	if (Sequence === null) {
 		return false;
 	}
@@ -186,7 +248,7 @@ function SetSequence(EntityReference, Selector) {
 		return CallEntityInputFunction(EntityReference, "SetAnimation", Sequence.Name);
 	}
 
-	if (Information.IncludesModels) {
+	if (AnimationInformation.IncludesModels) {
 		return false;
 	}
 
@@ -217,12 +279,12 @@ function SetPlaybackRate(EntityReference, flPlaybackRate) {
 	return WriteAnimationProperty(EntityReference, "m_flPlaybackRate", flPlaybackRate, "float");
 }
 
-function FindEntityPoseParameter(EntityReference, Selector, Information = DescribeModelAnimation(GetEntityModelName(EntityReference))) {
-	if (Information.IncludesModels) {
+function FindEntityPoseParameter(EntityReference, Selector, AnimationInformation = DescribeModelAnimation(GetEntityModelName(EntityReference))) {
+	if (AnimationInformation.IncludesModels) {
 		return null;
 	}
 
-	const Parameter = FindPoseParameter(Information, Selector);
+	const Parameter = FindPoseParameter(AnimationInformation, Selector);
 	if (Parameter === null) {
 		return null;
 	}
@@ -233,12 +295,14 @@ function FindEntityPoseParameter(EntityReference, Selector, Information = Descri
 	}
 
 	const Field = FindEntityDataMapField(DataMap, "m_flPoseParameter");
-	const unFloatSize = Float32Array.BYTES_PER_ELEMENT;
-	if ((Field === null) || (Field.Type !== "float") || (Field.SizeInBytes !== (Field.ElementCount * unFloatSize)) || (Parameter.Index >= Field.ElementCount)) {
+	const unFloatSizeInBytes = Float32Array.BYTES_PER_ELEMENT;
+	if ((Field === null) || (Field.Type !== "float")
+		|| (Field.SizeInBytes !== (Field.ElementCount * unFloatSizeInBytes))
+		|| (Parameter.Index >= Field.ElementCount)) {
 		return null;
 	}
 
-	return { Parameter, Offset: Field.Offset + (Parameter.Index * unFloatSize) };
+	return { Parameter, Offset: Field.Offset + (Parameter.Index * unFloatSizeInBytes) };
 }
 
 function GetPoseParameters(EntityReference) {
@@ -253,6 +317,7 @@ function GetPoseParameter(EntityReference, Selector) {
 
 	const flNormalized = GetEntityProperty(EntityReference, Entry.Offset, "float");
 	const { Start, End } = Entry.Parameter;
+
 	return { ...Entry.Parameter, Value: Start + (flNormalized * (End - Start)), Normalized: flNormalized };
 }
 
@@ -263,19 +328,20 @@ function SetPoseParameter(EntityReference, Selector, flValue) {
 	}
 
 	const flNormalized = NormalizePoseParameter(Entry.Parameter, flValue);
+
 	return SetEntityProperty(EntityReference, Entry.Offset, flNormalized, "float");
 }
 
 function ApplyModelPose(EntityReference, Selector, flFrame, PoseParameters = {}) {
-	const Information = DescribeModelAnimation(GetEntityModelName(EntityReference));
-	const Pose = PrepareModelPose(Information, Selector, flFrame, PoseParameters);
+	const AnimationInformation = DescribeModelAnimation(GetEntityModelName(EntityReference));
+	const Pose = PrepareModelPose(AnimationInformation, Selector, flFrame, PoseParameters);
 	if ((Pose === null) || (GetEntitySendProperty(EntityReference, "m_flCycle") === null)) {
 		return false;
 	}
 
 	const vecWrites = [];
 	for (const Parameter of Pose.PoseParameters) {
-		const Entry = FindEntityPoseParameter(EntityReference, Parameter.Index, Information);
+		const Entry = FindEntityPoseParameter(EntityReference, Parameter.Index, AnimationInformation);
 		if (Entry === null) {
 			return false;
 		}
@@ -311,7 +377,7 @@ function SetLayerCycle(EntityReference, unLayerIndex, flCycle) {
 		throw new RangeError("flCycle must be a finite number between 0 and 1.");
 	}
 
-	return g_AnimationRuntime.AccessLayer(EntityReference, RequireIndex(unLayerIndex, "Layer"), 0, flCycle);
+	return g_AnimationRuntime.AccessLayer(EntityReference, RequireIndex(unLayerIndex, "Layer"), g_unLayerCycleField, flCycle);
 }
 
 function SetLayerWeight(EntityReference, unLayerIndex, flWeight) {
@@ -319,7 +385,7 @@ function SetLayerWeight(EntityReference, unLayerIndex, flWeight) {
 		throw new RangeError("flWeight must be a finite number between 0 and 1.");
 	}
 
-	return g_AnimationRuntime.AccessLayer(EntityReference, RequireIndex(unLayerIndex, "Layer"), 1, flWeight);
+	return g_AnimationRuntime.AccessLayer(EntityReference, RequireIndex(unLayerIndex, "Layer"), g_unLayerWeightField, flWeight);
 }
 
 function SetLayerPlaybackRate(EntityReference, unLayerIndex, flPlaybackRate) {
@@ -327,7 +393,7 @@ function SetLayerPlaybackRate(EntityReference, unLayerIndex, flPlaybackRate) {
 		throw new TypeError("flPlaybackRate must be a finite number.");
 	}
 
-	return g_AnimationRuntime.AccessLayer(EntityReference, RequireIndex(unLayerIndex, "Layer"), 2, flPlaybackRate);
+	return g_AnimationRuntime.AccessLayer(EntityReference, RequireIndex(unLayerIndex, "Layer"), g_unLayerPlaybackRateField, flPlaybackRate);
 }
 
 module.exports = {

@@ -37,7 +37,7 @@ console.log(new Color(), ORANGE, CreateRGBAColor());
 | [`BROWN`](#brown) | Constant | Frozen `Color` instance. |
 | [`COLOR_SIZE`](#color_size) | Constant | `4`: the package's RGBA storage size in bytes, one byte per channel. |
 | [`CYAN`](#cyan) | Constant | Frozen `Color` instance. |
-| [`Color`](#color-1) | Class | `new Color(dblRed = 0, dblGreen = 0, dblBlue = 0, dblAlpha = 0xFF, unAddress = null, nAddressOffset = 0n)`; `null` selects value-backed storage. Address-backed storage requires a positive BigInt within the native address width and a signed 64-bit BigInt offset; the resulting address must also be positive and within native width. |
+| [`Color`](#color-1) | Class | `new Color(dblRed = 0, dblGreen = 0, dblBlue = 0, dblAlpha = 0xFF, unAddress = null, nAddressOffset = 0n)`; `null` selects value-backed storage. Address-backed storage requires a positive bigint within the native address width and a signed 64-bit bigint offset; the resulting address must also be positive and within native width. |
 | [`DARK_BLUE`](#dark_blue) | Constant | Frozen `Color` instance. |
 | [`DARK_GRAY`](#dark_gray) | Constant | Frozen `Color` instance. |
 | [`DARK_GREEN`](#dark_green) | Constant | Frozen `Color` instance. |
@@ -76,11 +76,11 @@ console.log(new Color(), ORANGE, CreateRGBAColor());
 | [`DoesColorEqual`](#colordoescolorequal) | `DoesColorEqual(ColorLike)` converts the argument and compares all four channels. Conversion errors propagate rather than returning false. |
 | [`FreezeColor`](#colorfreezecolor) | `FreezeColor()` marks this color frozen, freezes its JavaScript object, and returns this color. It does not freeze external native memory. |
 | [`GetColorChannel`](#colorgetcolorchannel) | `GetColorChannel(unIndex)` reads the RGBA channel at integer index `0`–`3`, from native memory when address-backed or from stored values otherwise. Invalid indices throw `RangeError`. |
-| [`GetColorAddress`](#colorgetcoloraddress) | `GetColorAddress()` returns the stored backing address as a BigInt, or `null` for value-backed storage, without allocating or copying storage. |
+| [`GetColorAddress`](#colorgetcoloraddress) | `GetColorAddress()` returns the stored backing address as a bigint, or `null` for value-backed storage, without allocating or copying storage. |
 | [`HasColorAddress`](#colorhascoloraddress) | `HasColorAddress()` checks whether the stored address is truthy and non-null. It does not prove that the referenced memory is still valid. |
-| [`SetColorChannel`](#colorsetcolorchannel) | `SetColorChannel(unIndex, dblComponent)` sets channel `0`–`3` and returns this color. Finite numeric components are truncated and clamped to `0`–`255`; invalid indices throw `RangeError`, and frozen colors or invalid components throw `TypeError`. Native-helper exceptions propagate; the successful native write boolean is not exposed. |
+| [`SetColorChannel`](#colorsetcolorchannel) | `SetColorChannel(unIndex, dblComponent)` sets channel `0`–`3` and returns this color. Finite numeric components are truncated and clamped to `0`–`255`; invalid indices throw `RangeError`, and frozen colors or invalid components throw `TypeError`. For address-backed colors, exceptions from the native write propagate and its boolean result is discarded. |
 | [`toString`](#colortostring) | `toString()` returns the same text-control representation as `ConvertColorToHexString()`, not CSS color syntax. |
-| [`CreateColorFromAddress`](#colorcreatecolorfromaddress) | Static method: `CreateColorFromAddress(unAddress, nAddressOffset = 0n)` creates a non-owning color view without copying the native RGBA bytes. Both the positive BigInt base and the offset result must fit native address width, including with `0n` offset; the offset must fit signed 64-bit storage and must not produce a null address. Missing, null, Number, negative, or out-of-width base addresses are rejected. Arithmetic validation does not establish mapped storage or ownership; keep the backing storage valid while accessing its channels. |
+| [`CreateColorFromAddress`](#colorcreatecolorfromaddress) | Static method: `CreateColorFromAddress(unAddress, nAddressOffset = 0n)` creates a non-owning color view without copying the native RGBA bytes. Both the positive bigint base and the offset result must fit native address width, including with `0n` offset; the offset must fit signed 64-bit storage and must not produce a null address. Missing, null, number, negative, or out-of-width base addresses are rejected. Arithmetic validation does not establish mapped storage or ownership; keep the backing storage valid while accessing its channels. |
 | [`CreateColorFromValue`](#colorcreatecolorfromvalue) | Static method: `CreateColorFromValue(ColorLike)` returns an existing `Color` unchanged, wraps an address, or creates a color from an array-like value or object with `Red`, `Green`, `Blue`, and `Alpha` properties. Conversion errors propagate; this is not an unconditional copy operation. |
 
 ## Examples
@@ -91,10 +91,10 @@ console.log(new Color(), ORANGE, CreateRGBAColor());
 const { HUDMessage } = require("messages");
 const { BLACK } = require("colors");
 
-const g_PrimaryColor = { Red: BLACK.Red, Green: BLACK.Green, Blue: BLACK.Blue, Alpha: BLACK.Alpha };
-const g_SecondaryColor = { ...g_PrimaryColor, Alpha: 160 };
-const g_Message = new HUDMessage("Safe room door locked", { PrimaryColor: g_PrimaryColor, SecondaryColor: g_SecondaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: BLACK.Red, Green: BLACK.Green, Blue: BLACK.Blue, Alpha: BLACK.Alpha };
+const SecondaryColor = { ...PrimaryColor, Alpha: 160 };
+const Message = new HUDMessage("Safe room door locked", { PrimaryColor, SecondaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -105,9 +105,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { BLUE } = require("colors");
 
-const g_PrimaryColor = { Red: BLUE.Red, Green: BLUE.Green, Blue: BLUE.Blue, Alpha: BLUE.Alpha };
-const g_Message = new HUDMessage("Rescue vehicle inbound", { PrimaryColor: g_PrimaryColor, HoldTime: 3 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: BLUE.Red, Green: BLUE.Green, Blue: BLUE.Blue, Alpha: BLUE.Alpha };
+const Message = new HUDMessage("Rescue vehicle inbound", { PrimaryColor, HoldTime: 3 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -118,9 +118,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { BROWN } = require("colors");
 
-const g_PrimaryColor = { Red: BROWN.Red, Green: BROWN.Green, Blue: BROWN.Blue, Alpha: BROWN.Alpha };
-const g_Message = new HUDMessage("Barricade damaged", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: BROWN.Red, Green: BROWN.Green, Blue: BROWN.Blue, Alpha: BROWN.Alpha };
+const Message = new HUDMessage("Barricade damaged", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -131,14 +131,14 @@ if (!g_Message.SendUserMessage([1])) {
 const { Allocate, Deallocate } = require("memory");
 const { Color, COLOR_SIZE } = require("colors");
 
-const g_unColorAddress = Allocate(COLOR_SIZE);
+const unColorAddress = Allocate(COLOR_SIZE);
 try {
-	const ColorValue = Color.CreateColorFromAddress(g_unColorAddress);
+	const ColorValue = Color.CreateColorFromAddress(unColorAddress);
 	ColorValue.CopyColorFrom([64, 192, 255, 255]);
 
 	console.log(ColorValue.ConvertColorToArray());
 } finally {
-	if (!Deallocate(g_unColorAddress)) {
+	if (!Deallocate(unColorAddress)) {
 		console.warn("Unable to release color memory.");
 	}
 }
@@ -150,9 +150,9 @@ try {
 const { HUDMessage } = require("messages");
 const { CYAN } = require("colors");
 
-const g_PrimaryColor = { Red: CYAN.Red, Green: CYAN.Green, Blue: CYAN.Blue, Alpha: CYAN.Alpha };
-const g_Message = new HUDMessage("Generator online", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: CYAN.Red, Green: CYAN.Green, Blue: CYAN.Blue, Alpha: CYAN.Alpha };
+const Message = new HUDMessage("Generator online", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -163,10 +163,10 @@ if (!g_Message.SendUserMessage([1])) {
 const { Color } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ObjectiveColor = new Color(64, 192, 255, 255);
-const g_PrimaryColor = { Red: g_ObjectiveColor.Red, Green: g_ObjectiveColor.Green, Blue: g_ObjectiveColor.Blue, Alpha: g_ObjectiveColor.Alpha };
-const g_Message = new HUDMessage("Hold this position", { PrimaryColor: g_PrimaryColor, HoldTime: 4 });
-if (!g_Message.SendUserMessage([1])) {
+const ObjectiveColor = new Color(64, 192, 255, 255);
+const PrimaryColor = { Red: ObjectiveColor.Red, Green: ObjectiveColor.Green, Blue: ObjectiveColor.Blue, Alpha: ObjectiveColor.Alpha };
+const Message = new HUDMessage("Hold this position", { PrimaryColor, HoldTime: 4 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -177,14 +177,14 @@ if (!g_Message.SendUserMessage([1])) {
 const { Allocate, Deallocate } = require("memory");
 const { Color } = require("colors");
 
-const g_unColorAddress = Allocate(Color.TYPE_SIZE);
+const unColorAddress = Allocate(Color.TYPE_SIZE);
 try {
-	const ColorValue = Color.CreateColorFromAddress(g_unColorAddress);
+	const ColorValue = Color.CreateColorFromAddress(unColorAddress);
 	ColorValue.CopyColorFrom([64, 192, 255, 255]);
 
 	console.log(ColorValue.ConvertColorToArray());
 } finally {
-	if (!Deallocate(g_unColorAddress)) {
+	if (!Deallocate(unColorAddress)) {
 		console.warn("Unable to release color memory.");
 	}
 }
@@ -196,10 +196,10 @@ try {
 const { HUDMessage } = require("messages");
 const { DARK_BLUE } = require("colors");
 
-const g_PrimaryColor = { Red: DARK_BLUE.Red, Green: DARK_BLUE.Green, Blue: DARK_BLUE.Blue, Alpha: DARK_BLUE.Alpha };
-const g_SecondaryColor = { ...g_PrimaryColor, Alpha: 96 };
-const g_Message = new HUDMessage("Night vision enabled", { PrimaryColor: g_PrimaryColor, SecondaryColor: g_SecondaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: DARK_BLUE.Red, Green: DARK_BLUE.Green, Blue: DARK_BLUE.Blue, Alpha: DARK_BLUE.Alpha };
+const SecondaryColor = { ...PrimaryColor, Alpha: 96 };
+const Message = new HUDMessage("Night vision enabled", { PrimaryColor, SecondaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -210,9 +210,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { DARK_GRAY } = require("colors");
 
-const g_PrimaryColor = { Red: DARK_GRAY.Red, Green: DARK_GRAY.Green, Blue: DARK_GRAY.Blue, Alpha: DARK_GRAY.Alpha };
-const g_Message = new HUDMessage("Spectator mode", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: DARK_GRAY.Red, Green: DARK_GRAY.Green, Blue: DARK_GRAY.Blue, Alpha: DARK_GRAY.Alpha };
+const Message = new HUDMessage("Spectator mode", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -223,9 +223,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { DARK_GREEN } = require("colors");
 
-const g_PrimaryColor = { Red: DARK_GREEN.Red, Green: DARK_GREEN.Green, Blue: DARK_GREEN.Blue, Alpha: DARK_GREEN.Alpha };
-const g_Message = new HUDMessage("Area secured", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: DARK_GREEN.Red, Green: DARK_GREEN.Green, Blue: DARK_GREEN.Blue, Alpha: DARK_GREEN.Alpha };
+const Message = new HUDMessage("Area secured", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -236,9 +236,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { DARK_RED } = require("colors");
 
-const g_PrimaryColor = { Red: DARK_RED.Red, Green: DARK_RED.Green, Blue: DARK_RED.Blue, Alpha: DARK_RED.Alpha };
-const g_Message = new HUDMessage("Final warning", { PrimaryColor: g_PrimaryColor, HoldTime: 3 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: DARK_RED.Red, Green: DARK_RED.Green, Blue: DARK_RED.Blue, Alpha: DARK_RED.Alpha };
+const Message = new HUDMessage("Final warning", { PrimaryColor: PrimaryColor, HoldTime: 3 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -249,9 +249,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { GRAY } = require("colors");
 
-const g_PrimaryColor = { Red: GRAY.Red, Green: GRAY.Green, Blue: GRAY.Blue, Alpha: GRAY.Alpha };
-const g_Message = new HUDMessage("Waiting for players", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: GRAY.Red, Green: GRAY.Green, Blue: GRAY.Blue, Alpha: GRAY.Alpha };
+const Message = new HUDMessage("Waiting for players", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -262,9 +262,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { GREEN } = require("colors");
 
-const g_PrimaryColor = { Red: GREEN.Red, Green: GREEN.Green, Blue: GREEN.Blue, Alpha: GREEN.Alpha };
-const g_Message = new HUDMessage("Checkpoint reached", { PrimaryColor: g_PrimaryColor, HoldTime: 3 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: GREEN.Red, Green: GREEN.Green, Blue: GREEN.Blue, Alpha: GREEN.Alpha };
+const Message = new HUDMessage("Checkpoint reached", { PrimaryColor, HoldTime: 3 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -275,9 +275,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { LIGHT_BLUE } = require("colors");
 
-const g_PrimaryColor = { Red: LIGHT_BLUE.Red, Green: LIGHT_BLUE.Green, Blue: LIGHT_BLUE.Blue, Alpha: LIGHT_BLUE.Alpha };
-const g_Message = new HUDMessage("Teammate needs help", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: LIGHT_BLUE.Red, Green: LIGHT_BLUE.Green, Blue: LIGHT_BLUE.Blue, Alpha: LIGHT_BLUE.Alpha };
+const Message = new HUDMessage("Teammate needs help", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -288,9 +288,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { LIGHT_GRAY } = require("colors");
 
-const g_PrimaryColor = { Red: LIGHT_GRAY.Red, Green: LIGHT_GRAY.Green, Blue: LIGHT_GRAY.Blue, Alpha: LIGHT_GRAY.Alpha };
-const g_Message = new HUDMessage("Round begins in 10 seconds", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: LIGHT_GRAY.Red, Green: LIGHT_GRAY.Green, Blue: LIGHT_GRAY.Blue, Alpha: LIGHT_GRAY.Alpha };
+const Message = new HUDMessage("Round begins in 10 seconds", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -301,9 +301,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { LIGHT_GREEN } = require("colors");
 
-const g_PrimaryColor = { Red: LIGHT_GREEN.Red, Green: LIGHT_GREEN.Green, Blue: LIGHT_GREEN.Blue, Alpha: LIGHT_GREEN.Alpha };
-const g_Message = new HUDMessage("Health restored", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: LIGHT_GREEN.Red, Green: LIGHT_GREEN.Green, Blue: LIGHT_GREEN.Blue, Alpha: LIGHT_GREEN.Alpha };
+const Message = new HUDMessage("Health restored", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -314,9 +314,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { LIGHT_RED } = require("colors");
 
-const g_PrimaryColor = { Red: LIGHT_RED.Red, Green: LIGHT_RED.Green, Blue: LIGHT_RED.Blue, Alpha: LIGHT_RED.Alpha };
-const g_Message = new HUDMessage("Low health", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: LIGHT_RED.Red, Green: LIGHT_RED.Green, Blue: LIGHT_RED.Blue, Alpha: LIGHT_RED.Alpha };
+const Message = new HUDMessage("Low health", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -327,9 +327,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { OLIVE } = require("colors");
 
-const g_PrimaryColor = { Red: OLIVE.Red, Green: OLIVE.Green, Blue: OLIVE.Blue, Alpha: OLIVE.Alpha };
-const g_Message = new HUDMessage("Ammo reserve low", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: OLIVE.Red, Green: OLIVE.Green, Blue: OLIVE.Blue, Alpha: OLIVE.Alpha };
+const Message = new HUDMessage("Ammo reserve low", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -340,9 +340,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { ORANGE } = require("colors");
 
-const g_PrimaryColor = { Red: ORANGE.Red, Green: ORANGE.Green, Blue: ORANGE.Blue, Alpha: ORANGE.Alpha };
-const g_Message = new HUDMessage("Objective contested", { PrimaryColor: g_PrimaryColor, HoldTime: 3 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: ORANGE.Red, Green: ORANGE.Green, Blue: ORANGE.Blue, Alpha: ORANGE.Alpha };
+const Message = new HUDMessage("Objective contested", { PrimaryColor, HoldTime: 3 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -353,9 +353,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { PURPLE } = require("colors");
 
-const g_PrimaryColor = { Red: PURPLE.Red, Green: PURPLE.Green, Blue: PURPLE.Blue, Alpha: PURPLE.Alpha };
-const g_Message = new HUDMessage("Bonus challenge active", { PrimaryColor: g_PrimaryColor, HoldTime: 3 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: PURPLE.Red, Green: PURPLE.Green, Blue: PURPLE.Blue, Alpha: PURPLE.Alpha };
+const Message = new HUDMessage("Bonus challenge active", { PrimaryColor, HoldTime: 3 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -366,9 +366,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { RED } = require("colors");
 
-const g_PrimaryColor = { Red: RED.Red, Green: RED.Green, Blue: RED.Blue, Alpha: RED.Alpha };
-const g_Message = new HUDMessage("Tank incoming", { PrimaryColor: g_PrimaryColor, HoldTime: 4 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: RED.Red, Green: RED.Green, Blue: RED.Blue, Alpha: RED.Alpha };
+const Message = new HUDMessage("Tank incoming", { PrimaryColor, HoldTime: 4 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -379,9 +379,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { WHITE } = require("colors");
 
-const g_PrimaryColor = { Red: WHITE.Red, Green: WHITE.Green, Blue: WHITE.Blue, Alpha: WHITE.Alpha };
-const g_Message = new HUDMessage("Round live", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: WHITE.Red, Green: WHITE.Green, Blue: WHITE.Blue, Alpha: WHITE.Alpha };
+const Message = new HUDMessage("Round live", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -392,9 +392,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { HUDMessage } = require("messages");
 const { YELLOW } = require("colors");
 
-const g_PrimaryColor = { Red: YELLOW.Red, Green: YELLOW.Green, Blue: YELLOW.Blue, Alpha: YELLOW.Alpha };
-const g_Message = new HUDMessage("Elevator arriving", { PrimaryColor: g_PrimaryColor, HoldTime: 3 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: YELLOW.Red, Green: YELLOW.Green, Blue: YELLOW.Blue, Alpha: YELLOW.Alpha };
+const Message = new HUDMessage("Elevator arriving", { PrimaryColor, HoldTime: 3 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -405,10 +405,10 @@ if (!g_Message.SendUserMessage([1])) {
 const { CreateRGBAColor } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ObjectiveColor = CreateRGBAColor(64, 192, 255, 255);
-const g_PrimaryColor = { Red: g_ObjectiveColor.Red, Green: g_ObjectiveColor.Green, Blue: g_ObjectiveColor.Blue, Alpha: g_ObjectiveColor.Alpha };
-const g_Message = new HUDMessage("Defend the generator", { PrimaryColor: g_PrimaryColor, HoldTime: 4 });
-if (!g_Message.SendUserMessage([1])) {
+const ObjectiveColor = CreateRGBAColor(64, 192, 255, 255);
+const PrimaryColor = { Red: ObjectiveColor.Red, Green: ObjectiveColor.Green, Blue: ObjectiveColor.Blue, Alpha: ObjectiveColor.Alpha };
+const Message = new HUDMessage("Defend the generator", { PrimaryColor, HoldTime: 4 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -419,12 +419,12 @@ if (!g_Message.SendUserMessage([1])) {
 const { Color } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ColorValue = new Color(64, 192, 255, 255);
-g_ColorValue.Alpha = 160;
+const ColorValue = new Color(64, 192, 255, 255);
+ColorValue.Alpha = 160;
 
-const g_PrimaryColor = { Red: g_ColorValue.Red, Green: g_ColorValue.Green, Blue: g_ColorValue.Blue, Alpha: g_ColorValue.Alpha };
-const g_Message = new HUDMessage(`Marker alpha: ${g_ColorValue.Alpha}`, { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: ColorValue.Red, Green: ColorValue.Green, Blue: ColorValue.Blue, Alpha: ColorValue.Alpha };
+const Message = new HUDMessage(`Marker alpha: ${ColorValue.Alpha}`, { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -444,12 +444,12 @@ Emit("HUDPaletteColor", { RGBA: [...ORANGE] }, { Source: "hud-controller" });
 const { Color } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ColorValue = new Color(64, 192, 255, 255);
-g_ColorValue.Blue = 160;
+const ColorValue = new Color(64, 192, 255, 255);
+ColorValue.Blue = 160;
 
-const g_PrimaryColor = { Red: g_ColorValue.Red, Green: g_ColorValue.Green, Blue: g_ColorValue.Blue, Alpha: g_ColorValue.Alpha };
-const g_Message = new HUDMessage(`Blue channel: ${g_ColorValue.Blue}`, { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: ColorValue.Red, Green: ColorValue.Green, Blue: ColorValue.Blue, Alpha: ColorValue.Alpha };
+const Message = new HUDMessage(`Blue channel: ${ColorValue.Blue}`, { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -460,12 +460,12 @@ if (!g_Message.SendUserMessage([1])) {
 const { CYAN } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_TranslucentCyan = CYAN.CopyColor();
-g_TranslucentCyan.Alpha = 160;
+const TranslucentCyan = CYAN.CopyColor();
+TranslucentCyan.Alpha = 160;
 
-const g_PrimaryColor = { Red: g_TranslucentCyan.Red, Green: g_TranslucentCyan.Green, Blue: g_TranslucentCyan.Blue, Alpha: g_TranslucentCyan.Alpha };
-const g_Message = new HUDMessage("Copied palette color", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: TranslucentCyan.Red, Green: TranslucentCyan.Green, Blue: TranslucentCyan.Blue, Alpha: TranslucentCyan.Alpha };
+const Message = new HUDMessage("Copied palette color", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -476,12 +476,12 @@ if (!g_Message.SendUserMessage([1])) {
 const { Color, ORANGE } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ObjectiveColor = new Color();
-g_ObjectiveColor.CopyColorFrom(ORANGE);
+const ObjectiveColor = new Color();
+ObjectiveColor.CopyColorFrom(ORANGE);
 
-const g_PrimaryColor = { Red: g_ObjectiveColor.Red, Green: g_ObjectiveColor.Green, Blue: g_ObjectiveColor.Blue, Alpha: g_ObjectiveColor.Alpha };
-const g_Message = new HUDMessage("Objective updated", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: ObjectiveColor.Red, Green: ObjectiveColor.Green, Blue: ObjectiveColor.Blue, Alpha: ObjectiveColor.Alpha };
+const Message = new HUDMessage("Objective updated", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -492,12 +492,12 @@ if (!g_Message.SendUserMessage([1])) {
 const { Color, LIGHT_GREEN } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_HealthColor = new Color();
-LIGHT_GREEN.CopyColorTo(g_HealthColor);
+const HealthColor = new Color();
+LIGHT_GREEN.CopyColorTo(HealthColor);
 
-const g_PrimaryColor = { Red: g_HealthColor.Red, Green: g_HealthColor.Green, Blue: g_HealthColor.Blue, Alpha: g_HealthColor.Alpha };
-const g_Message = new HUDMessage("Health restored", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: HealthColor.Red, Green: HealthColor.Green, Blue: HealthColor.Blue, Alpha: HealthColor.Alpha };
+const Message = new HUDMessage("Health restored", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -508,9 +508,9 @@ if (!g_Message.SendUserMessage([1])) {
 const { Color, ORANGE } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ConfiguredColor = Color.CreateColorFromValue([255, 165, 0, 255]);
-if (g_ConfiguredColor.DoesColorEqual(ORANGE)) {
-	const PrimaryColor = { Red: g_ConfiguredColor.Red, Green: g_ConfiguredColor.Green, Blue: g_ConfiguredColor.Blue, Alpha: g_ConfiguredColor.Alpha };
+const ConfiguredColor = Color.CreateColorFromValue([255, 165, 0, 255]);
+if (ConfiguredColor.DoesColorEqual(ORANGE)) {
+	const PrimaryColor = { Red: ConfiguredColor.Red, Green: ConfiguredColor.Green, Blue: ConfiguredColor.Blue, Alpha: ConfiguredColor.Alpha };
 	const Message = new HUDMessage("Objective color loaded", { PrimaryColor, HoldTime: 2 });
 	if (!Message.SendUserMessage([1])) {
 		console.warn("HUD message was not delivered to every intended recipient.");
@@ -524,10 +524,10 @@ if (g_ConfiguredColor.DoesColorEqual(ORANGE)) {
 const { Color } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ObjectiveColor = new Color(64, 192, 255, 255).FreezeColor();
-const g_PrimaryColor = { Red: g_ObjectiveColor.Red, Green: g_ObjectiveColor.Green, Blue: g_ObjectiveColor.Blue, Alpha: g_ObjectiveColor.Alpha };
-const g_Message = new HUDMessage("Immutable objective style", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const ObjectiveColor = new Color(64, 192, 255, 255).FreezeColor();
+const PrimaryColor = { Red: ObjectiveColor.Red, Green: ObjectiveColor.Green, Blue: ObjectiveColor.Blue, Alpha: ObjectiveColor.Alpha };
+const Message = new HUDMessage("Immutable objective style", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -538,10 +538,10 @@ if (!g_Message.SendUserMessage([1])) {
 const { Color } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ConfiguredColor = Color.CreateColorFromValue({ Red: 255, Green: 165, Blue: 0, Alpha: 220 });
-const g_PrimaryColor = { Red: g_ConfiguredColor.Red, Green: g_ConfiguredColor.Green, Blue: g_ConfiguredColor.Blue, Alpha: g_ConfiguredColor.Alpha };
-const g_Message = new HUDMessage("Color loaded from configuration", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const ConfiguredColor = Color.CreateColorFromValue({ Red: 255, Green: 165, Blue: 0, Alpha: 220 });
+const PrimaryColor = { Red: ConfiguredColor.Red, Green: ConfiguredColor.Green, Blue: ConfiguredColor.Blue, Alpha: ConfiguredColor.Alpha };
+const Message = new HUDMessage("Color loaded from configuration", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -552,14 +552,14 @@ if (!g_Message.SendUserMessage([1])) {
 const { Allocate, Deallocate } = require("memory");
 const { Color, COLOR_SIZE, PURPLE } = require("colors");
 
-const g_unColorAddress = Allocate(COLOR_SIZE + 2);
+const unColorAddress = Allocate(COLOR_SIZE + 2);
 try {
-	const ColorValue = Color.CreateColorFromAddress(g_unColorAddress, 2n);
+	const ColorValue = Color.CreateColorFromAddress(unColorAddress, 2n);
 	ColorValue.CopyColorFrom(PURPLE.CreateColorWithAlpha(192));
 
 	console.log(ColorValue.ConvertColorToArray());
 } finally {
-	if (!Deallocate(g_unColorAddress)) {
+	if (!Deallocate(unColorAddress)) {
 		console.warn("Unable to release color memory.");
 	}
 }
@@ -570,8 +570,8 @@ try {
 ```js
 const { Color } = require("colors");
 
-const g_ColorValue = new Color(64, 192, 255, 255);
-console.log(`Green channel: ${g_ColorValue.GetColorChannel(1)}`);
+const ColorValue = new Color(64, 192, 255, 255);
+console.log(`Green channel: ${ColorValue.GetColorChannel(1)}`);
 ```
 
 ### `Color.GetColorAddress`
@@ -581,14 +581,14 @@ const { Allocate, Deallocate } = require("memory");
 const { Read } = require("memory/helpers");
 const { Color, COLOR_SIZE } = require("colors");
 
-const g_unColorAddress = Allocate(COLOR_SIZE);
+const unColorAddress = Allocate(COLOR_SIZE);
 try {
-	const ColorValue = Color.CreateColorFromAddress(g_unColorAddress);
+	const ColorValue = Color.CreateColorFromAddress(unColorAddress);
 	ColorValue.Red = 64;
 
 	console.log(Read(ColorValue.GetColorAddress(), "uchar"));
 } finally {
-	if (!Deallocate(g_unColorAddress)) {
+	if (!Deallocate(unColorAddress)) {
 		console.warn("Unable to release color memory.");
 	}
 }
@@ -600,12 +600,12 @@ try {
 const { Color } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ColorValue = new Color(64, 192, 255, 255);
-g_ColorValue.Green = 220;
+const ColorValue = new Color(64, 192, 255, 255);
+ColorValue.Green = 220;
 
-const g_PrimaryColor = { Red: g_ColorValue.Red, Green: g_ColorValue.Green, Blue: g_ColorValue.Blue, Alpha: g_ColorValue.Alpha };
-const g_Message = new HUDMessage(`Green channel: ${g_ColorValue.Green}`, { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: ColorValue.Red, Green: ColorValue.Green, Blue: ColorValue.Blue, Alpha: ColorValue.Alpha };
+const Message = new HUDMessage(`Green channel: ${ColorValue.Green}`, { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -616,12 +616,12 @@ if (!g_Message.SendUserMessage([1])) {
 const { Allocate, Deallocate } = require("memory");
 const { Color, COLOR_SIZE } = require("colors");
 
-const g_unColorAddress = Allocate(COLOR_SIZE);
+const unColorAddress = Allocate(COLOR_SIZE);
 try {
-	const ColorValue = Color.CreateColorFromAddress(g_unColorAddress);
+	const ColorValue = Color.CreateColorFromAddress(unColorAddress);
 	console.log(ColorValue.HasColorAddress());
 } finally {
-	if (!Deallocate(g_unColorAddress)) {
+	if (!Deallocate(unColorAddress)) {
 		console.warn("Unable to release color memory.");
 	}
 }
@@ -633,12 +633,12 @@ try {
 const { Color } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ColorValue = new Color(64, 192, 255, 255);
-g_ColorValue.Red = 96;
+const ColorValue = new Color(64, 192, 255, 255);
+ColorValue.Red = 96;
 
-const g_PrimaryColor = { Red: g_ColorValue.Red, Green: g_ColorValue.Green, Blue: g_ColorValue.Blue, Alpha: g_ColorValue.Alpha };
-const g_Message = new HUDMessage(`Red channel: ${g_ColorValue.Red}`, { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: ColorValue.Red, Green: ColorValue.Green, Blue: ColorValue.Blue, Alpha: ColorValue.Alpha };
+const Message = new HUDMessage(`Red channel: ${ColorValue.Red}`, { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -649,12 +649,12 @@ if (!g_Message.SendUserMessage([1])) {
 const { Color } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_ColorValue = new Color(64, 192, 255, 255);
-g_ColorValue.SetColorChannel(1, 220);
+const ColorValue = new Color(64, 192, 255, 255);
+ColorValue.SetColorChannel(1, 220);
 
-const g_PrimaryColor = { Red: g_ColorValue.Red, Green: g_ColorValue.Green, Blue: g_ColorValue.Blue, Alpha: g_ColorValue.Alpha };
-const g_Message = new HUDMessage("Green channel changed by index", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const PrimaryColor = { Red: ColorValue.Red, Green: ColorValue.Green, Blue: ColorValue.Blue, Alpha: ColorValue.Alpha };
+const Message = new HUDMessage("Green channel changed by index", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```
@@ -665,8 +665,8 @@ if (!g_Message.SendUserMessage([1])) {
 const { Color } = require("colors");
 const { Emit } = require("plugins/bus");
 
-const g_ColorValue = new Color(64, 192, 255, 255);
-Emit("HUDObjectiveColor", { RGBA: g_ColorValue.ConvertColorToArray() }, { Source: "HUDController" });
+const ColorValue = new Color(64, 192, 255, 255);
+Emit("HUDObjectiveColor", { RGBA: ColorValue.ConvertColorToArray() }, { Source: "HUDController" });
 ```
 
 ### `Color.ConvertColorToHexString`
@@ -675,8 +675,8 @@ Emit("HUDObjectiveColor", { RGBA: g_ColorValue.ConvertColorToArray() }, { Source
 const { ORANGE } = require("colors");
 const { SayText2 } = require("messages");
 
-const g_Message = new SayText2("Objective contested", { Color: ORANGE.ConvertColorToHexString() });
-if (!g_Message.SendUserMessage([1])) {
+const Message = new SayText2("Objective contested", { Color: ORANGE.ConvertColorToHexString() });
+if (!Message.SendUserMessage([1])) {
 	console.warn("Message was not delivered to every intended recipient.");
 }
 ```
@@ -687,8 +687,8 @@ if (!g_Message.SendUserMessage([1])) {
 const { ORANGE } = require("colors");
 const { SayText2 } = require("messages");
 
-const g_Message = new SayText2("Objective contested", { Color: `${ORANGE}` });
-if (!g_Message.SendUserMessage([1])) {
+const Message = new SayText2("Objective contested", { Color: `${ORANGE}` });
+if (!Message.SendUserMessage([1])) {
 	console.warn("Message was not delivered to every intended recipient.");
 }
 ```
@@ -699,10 +699,10 @@ if (!g_Message.SendUserMessage([1])) {
 const { BLUE } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_TranslucentBlue = BLUE.CreateColorWithAlpha(128);
-const g_PrimaryColor = { Red: g_TranslucentBlue.Red, Green: g_TranslucentBlue.Green, Blue: g_TranslucentBlue.Blue, Alpha: g_TranslucentBlue.Alpha };
-const g_Message = new HUDMessage("Semi-transparent marker", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const TranslucentBlue = BLUE.CreateColorWithAlpha(128);
+const PrimaryColor = { Red: TranslucentBlue.Red, Green: TranslucentBlue.Green, Blue: TranslucentBlue.Blue, Alpha: TranslucentBlue.Alpha };
+const Message = new HUDMessage("Semi-transparent marker", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("Message was not delivered to every intended recipient.");
 }
 ```
@@ -713,10 +713,10 @@ if (!g_Message.SendUserMessage([1])) {
 const { CreateFrozenColor } = require("colors");
 const { HUDMessage } = require("messages");
 
-const g_AlertColor = CreateFrozenColor(255, 96, 0, 224);
-const g_PrimaryColor = { Red: g_AlertColor.Red, Green: g_AlertColor.Green, Blue: g_AlertColor.Blue, Alpha: g_AlertColor.Alpha };
-const g_Message = new HUDMessage("Custom alert color", { PrimaryColor: g_PrimaryColor, HoldTime: 2 });
-if (!g_Message.SendUserMessage([1])) {
+const AlertColor = CreateFrozenColor(255, 96, 0, 224);
+const PrimaryColor = { Red: AlertColor.Red, Green: AlertColor.Green, Blue: AlertColor.Blue, Alpha: AlertColor.Alpha };
+const Message = new HUDMessage("Custom alert color", { PrimaryColor, HoldTime: 2 });
+if (!Message.SendUserMessage([1])) {
 	console.warn("HUD message was not delivered to every intended recipient.");
 }
 ```

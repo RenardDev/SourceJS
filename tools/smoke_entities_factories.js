@@ -832,8 +832,9 @@ g_Assert.match(g_strFactoriesSource, /accepts only string, finite number or thre
 g_Assert.match(g_strFactoriesSource, /HasOwnProperty/);
 g_Assert.match(g_strFactoriesSource, /if constexpr \(kEntityFactoriesHasDestroyHammerID<TServerTools>\)/);
 g_Assert.match(g_strFactoriesSource, /pServerTools->DestroyEntityByHammerId\(nHammerID\)/);
-g_Assert.match(g_strFactoriesSource, /CreateEntityByClassNameCallback[\s\S]*?if \(\(CallbackInformation\.Length\(\) < kRequiredArgumentCount\) \|\| !CallbackInformation\[kClassNameArgumentIndex\]->IsString\(\)\)/s);
-g_Assert.match(g_strFactoriesSource, /CreateAndSpawnEntityByClassNameCallback[\s\S]*?if \(\(CallbackInformation\.Length\(\) < kRequiredArgumentCount\) \|\| !CallbackInformation\[kClassNameArgumentIndex\]->IsString\(\)\)/s);
+g_Assert.match(g_strFactoriesSource, /CreateEntityFromFactoryArguments[\s\S]*?if \(\(CallbackInformation\.Length\(\) < kRequiredArgumentCount\) \|\| !CallbackInformation\[kClassNameArgumentIndex\]->IsString\(\)\)/s);
+g_Assert.match(g_strFactoriesSource, /CreateEntityByClassNameCallback[\s\S]*?kAlwaysDispatchSpawn = false;[\s\S]*?CreateEntityFromFactoryArguments\(/s);
+g_Assert.match(g_strFactoriesSource, /CreateAndSpawnEntityByClassNameCallback[\s\S]*?kAlwaysDispatchSpawn = true;[\s\S]*?CreateEntityFromFactoryArguments\(/s);
 g_Assert.doesNotMatch(g_strFactoriesSource, /entities\.factories|EntityFactoriesUnavailable/);
 g_Assert.ok(g_strFactoriesSource.indexOf("ReadEntityFactoryKeyValues") < g_strFactoriesSource.indexOf("CreateEntityByName"));
 

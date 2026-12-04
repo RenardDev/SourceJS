@@ -144,7 +144,7 @@ function LoadLoggers(NativeLoggers = undefined) {
 		}
 
 		InstallDependency(g_strFilesystemPath, g_NativeFilesystem);
-		InstallDependency(g_strPathsPath, { LOG_ROOT: "C:/game/left4dead2/logs/sourcejs" });
+		InstallDependency(g_strPathsPath, { LOG_ROOT: "C:/game/left4dead2/addons/sourcejs/logs" });
 		g_Module._load = function Load(strRequestName, ParentModule, bIsMain) {
 			if (strRequestName === "internal/runtime") {
 				return OriginalModuleLoad.call(this, g_strRuntimePath, ParentModule, bIsMain);
@@ -237,7 +237,7 @@ function CheckPrivateLoggerStorage() {
 		g_Assert.equal(Child.LoggerName, "private-storage.parent.child");
 		g_Assert.equal(Child.LogLevel, g_Loggers.LogLevel.WARNING);
 		g_Assert.equal(Child.LogAreas, 0);
-		g_Assert.equal(Child.FilePath, "C:/game/left4dead2/logs/sourcejs/private-storage.log");
+		g_Assert.equal(Child.FilePath, "C:/game/left4dead2/addons/sourcejs/logs/private-storage.log");
 		g_Assert.equal(Child.LogRecordFormat, "{LoggerName}: {Message}");
 		g_Assert.equal(Child.LogDateFormat, "yyyy");
 		g_Assert.equal(Child.LogInfo("filtered"), false);
@@ -533,7 +533,7 @@ function CheckDocumentationResourceFailures() {
 
 	try {
 		for (const strManagerName of ["Audit", "Inventory", "Diagnostic", "Rotating", "Format", "Transaction"]) {
-			const strExample = FindExample(`const g_${strManagerName}LogManager =`);
+			const strExample = FindExample(`const ${strManagerName}LogManager =`);
 			const bUsesFile = ["Audit", "Rotating", "Transaction"].includes(strManagerName);
 			for (const Primary of vecFailures) {
 				for (const Unload of vecCleanupFailures) {
@@ -565,7 +565,7 @@ function CheckDocumentationResourceFailures() {
 						}
 
 						const Modules = {
-							cvars: { RequireConVar: () => ({ Value: g_Loggers.LogLevel.DEBUG }) },
+							cvars: { GetConVarInteger: () => 1 },
 							filesystem: {
 								DoesFileExist: (strPath) => g_mapFileWrites.has(strPath),
 								RemoveFile(strPath) {
@@ -663,7 +663,7 @@ function CheckDocumentationResourceFailures() {
 
 function CheckDocumentationRootRestoration() {
 	const strSource = g_FileSystem.readFileSync(g_strDocumentationPath, "utf8");
-	const vecExamples = Array.from(strSource.matchAll(/```js\r?\n([\s\S]*?)```/g), (vecMatch) => vecMatch[1]).filter((strExample) => strExample.includes("const g_ValuePreviousLogLevelSource ="));
+	const vecExamples = Array.from(strSource.matchAll(/```js\r?\n([\s\S]*?)```/g), (vecMatch) => vecMatch[1]).filter((strExample) => strExample.includes("const ValuePreviousLogLevelSource ="));
 	g_Assert.equal(vecExamples.length, 1);
 	const Run = new Function("require", '"use strict";\n' + vecExamples[0]);
 	const vecFailures = [
@@ -991,10 +991,10 @@ function CheckFormattingAndFiles() {
 		Prefix: "[SJS] ",
 	});
 
-	g_Assert.equal(Manager.FilePath, "C:/game/left4dead2/logs/sourcejs/plugins/demo.log");
+	g_Assert.equal(Manager.FilePath, "C:/game/left4dead2/addons/sourcejs/logs/plugins/demo.log");
 	g_Assert.equal(Manager.LogInfo("%s %d %i %f %j %o %O %% %q", "value", 7.9, -3.8, 1.25, { JSON: true }, [1, 2], { Object: true }, "extra", 9n), true);
 	g_Assert.equal(g_vecRuntimeMessages.at(-1).Message, '[SJS] value 7 -3 1.25 {"JSON":true} [1,2] {"Object":true} % %q extra 9');
-	g_Assert.deepEqual(g_vecEnsuredDirectories, ["C:/game/left4dead2/logs/sourcejs/plugins"]);
+	g_Assert.deepEqual(g_vecEnsuredDirectories, ["C:/game/left4dead2/addons/sourcejs/logs/plugins"]);
 	g_Assert.deepEqual(g_vecFileOpenCalls, [{ FilePath: Manager.FilePath, Mode: "at" }]);
 	g_Assert.match(g_mapFileWrites.get(Manager.FilePath), /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\|root\|INFO\|value 7 -3 1\.25 /);
 	g_Assert.equal(g_mapFileWrites.get(Manager.FilePath).includes("[SJS]"), false);
@@ -1138,12 +1138,6 @@ function CheckDocumentation() {
 	]);
 	const vecDocumentationExamples = vecDocumentationJavaScriptBlocks.filter((strDocumentationBlock) => !setDocumentationSignatures.has(strDocumentationBlock.trim()));
 	const vecDocumentationConsoleMessages = [];
-	const DeveloperConVar = {
-		Value: g_Loggers.LogLevel.DEBUG,
-		GetInteger() {
-			return g_Loggers.LogLevel.DEBUG;
-		},
-	};
 	const vecCurrentPlayers = [
 		{
 			Dead: false,
@@ -1157,10 +1151,10 @@ function CheckDocumentation() {
 	];
 	const mapDocumentationModules = new Map([
 		["cvars", {
-			RequireConVar(strName) {
+			GetConVarInteger(strName) {
 				g_Assert.equal(strName, "developer");
 
-				return DeveloperConVar;
+				return 1;
 			},
 		}],
 		["filesystem", {

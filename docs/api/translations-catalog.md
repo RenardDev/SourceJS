@@ -1,12 +1,15 @@
 # `require("translations/catalog")`
 
-`RenderEnglish(Message)` renders the built-in English text without consulting any catalog. It accepts a phrase
-record, a plain string, or a callback returning a string. The callback receives `null`.
+`RenderEnglish(Message)` returns a plain string unchanged, formats a phrase's
+English fallback with its tokens, or returns the result of calling the
+message callback with `null`. It reads no catalog files.
 
-`CreateTranslationCatalog(strDirectory)` creates a plugin-owned translator. Use a single directory name starting
-with a lowercase ASCII letter and containing only lowercase ASCII letters, digits, and hyphens. The translator
-lazily reads UTF-8 JSON phrase objects from
-`<game>/resource/sourcejs/translations/<strDirectory>/<language>.json`.
+`CreateTranslationCatalog(strDirectory)` creates a plugin-owned translator.
+Pass a single directory name beginning with a lowercase ASCII letter and
+containing only lowercase ASCII letters, digits and hyphens. For each
+language, it lazily reads `<language>.json` and `<language>.server.json` from
+`<TRANSLATION_ROOT>/<strDirectory>`. The default translation directory is
+`<game>/addons/sourcejs/translations`. [`TRANSLATION_ROOT`](paths.md#resources)
 
 ```js
 const { RenderEnglish, CreateTranslationCatalog } = require("translations/catalog");
@@ -20,21 +23,30 @@ const strForConsole = RenderEnglish(Message);
 const strForServerChat = Translate(0, "Ready", "The server is ready.");
 ```
 
-Language is selected for the receiving client, then falls back to the server default and the English text supplied
-in the call. An explicitly English client receives English even when the server's default is different. The catalog
-recognizes Steam language names and short codes, including regional variants. Use client index `0` to pick the
-default language when there is no receiving client, not to force English for console output.
+`Phrase(strKey, strFallback, Tokens = {})` creates a record with `Key`,
+`Fallback` and `Tokens`. `Translate(unClientIndex, strKey, strFallback, Tokens)`
+creates and renders that record in one call.
 
-For each language, an optional `<language>.server.json` entry takes precedence over the shipped phrase. If the
-override is missing, invalid, empty, or changes the set of named placeholders, the translator tries the shipped
-translation before moving to the next fallback language. For `en`, it instead uses the built-in English text
-when there is no valid `en.server.json` entry; it does not read phrases from the shipped English file for rendering.
-Replacement values are inserted once and are not interpreted as more tokens. Pass through player-authored text
-unchanged; do not make it a catalog key.
+For a receiving client, lookup tries the resolved client language, the cached
+server default and English in that order. Once it reaches English, it uses
+an English override or the supplied fallback. The catalog recognizes Steam
+language names and short codes, including supported regional variants. Use
+client index `0` to begin with the server default.
 
-`RenderPhrase(unClientIndex, Message)` also accepts a plain string or a callback returning a string for that client.
-Pass `null` to render the built-in English text regardless of the server default or local override. Callbacks receive
-`null` for this mode. Use it for messages destined for the server or client console.
+For each non-English language, a valid entry in `<language>.server.json`
+takes precedence over the shipped phrase. Missing, blank or invalid entries
+fall through. A valid entry contains no control characters and uses the same
+set of named placeholders as `strFallback`. For English, the translator
+chooses between `en.server.json` and `strFallback`.
 
-`ResetTranslations()` clears only this catalog's cache, including its cached server default. The stock plugins
-reset their catalogs at map boundaries. Calls do not change the native translation registry.
+Replacement values are inserted once. Unfilled placeholders remain visible.
+Pass player-authored text as a plain string.
+
+`RenderPhrase(unClientIndex, Message)` returns a plain string unchanged or
+invokes a message callback with `unClientIndex`. For console output, pass
+`null` as `unClientIndex` to select `RenderEnglish()` directly. That mode uses
+the supplied fallback and passes `null` to callbacks.
+
+`ResetTranslations()` drops this catalog's cached file contents and server
+default, then returns `undefined`. The stock plugins reset their catalogs at
+map boundaries.

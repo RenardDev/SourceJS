@@ -5,9 +5,12 @@
 
 // STL
 #include <filesystem>
+#include <string>
 
 // Test double: only the actual PluginManager dependency surface, not path discovery.
 namespace SourceJS {
+	std::string EncodePathAsUTF8(std::filesystem::path const& Path);
+
 	class RuntimePaths {
 	public:
 		RuntimePaths(std::filesystem::path const& PathPlugins, std::filesystem::path const& PathData);

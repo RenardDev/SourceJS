@@ -1,12 +1,12 @@
 # `require("globals")`
 
-> AI navigation: use the contents to locate a responsibility, then review one bounded chunk at a time. Importing the module does not establish that the engine's current `CGlobalVars` storage is available.
+> AI navigation: the contents link to the live view, SDK-dependent members, and workflows for temporary changes.
 
-`globals` exposes the selected Source SDK's current `CGlobalVars` storage. It lives in `packages/sourcejs/globals.js`, which exports the exact native object registered by `ModuleBindings.cpp`. The module does not copy frame state or recreate `CGlobalVars` in JavaScript.
+`globals` exposes live access to the selected Source SDK's `CGlobalVars` storage. The JavaScript package exports the native module directly. [Package entry point](../../packages/sourcejs/globals.js)
 
-Use it on the game thread for synchronous timing diagnostics, map-load state, tick calculations, and carefully controlled low-level writes. Most fields are engine internals, not configuration settings. Run write examples only during an isolated, controlled engine phase; never dispatch them from a worker thread. Restore temporary writes immediately and never retain a view or borrowed address across plugin unload or engine shutdown.
+Use it on the game thread for synchronous timing diagnostics, map-load state, tick calculations, and controlled writes to engine state. Limit writes to an isolated engine phase, restore temporary values immediately, and discard views and borrowed addresses on plugin unload or engine shutdown.
 
-Temporary-write examples retain their original failure and collect independent restoration failures in attempt order. Address guards prevent restoring captured values into storage at a different address; they do not pin storage or detect reuse at the same address. The isolated-phase restriction still applies.
+The temporary-write examples preserve the original error and collect restoration errors in attempt order. Restoration checks that the current address matches the original address. The isolated-phase requirement also covers reuse of storage at the same address.
 
 ## Contents
 
@@ -26,7 +26,7 @@ Temporary-write examples retain their original failure and collect independent r
 const { GetGlobalVariables, MapLoadType } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_ReportGlobalVariables = () => {
+const ReportGlobalVariables = () => {
 	const GlobalVariables = GetGlobalVariables();
 
 	function IsCurrentMapLoadType(vecMapLoadTypeEntry) {
@@ -40,39 +40,45 @@ const g_ReportGlobalVariables = () => {
 		throw new Error(`Unknown MapLoadType value: ${GlobalVariables.MapLoadType}.`);
 	}
 
-	LogInfo("GlobalVariables %s", JSON.stringify({ CurrentTime: GlobalVariables.CurrentTime, TickCount: GlobalVariables.TickCount, MapLoadType: vecCurrentMapLoadTypeEntry[0], MapName: GlobalVariables.MapName }));
+	const TimingReport = {
+		CurrentTime: GlobalVariables.CurrentTime,
+		TickCount: GlobalVariables.TickCount,
+		MapLoadType: vecCurrentMapLoadTypeEntry[0],
+		MapName: GlobalVariables.MapName,
+	};
+	LogInfo("GlobalVariables %s", JSON.stringify(TimingReport));
 };
 
-g_ReportGlobalVariables();
+ReportGlobalVariables();
 ```
 
 | Export | Kind and contract |
 | --- | --- |
-| [`MapLoadType`](#maploadtype) | Object containing the exact integer values from the selected SDK's `MapLoadType_t`. |
 | `GetGlobalVariables()` | Creates a fresh JavaScript accessor object over the current native `CGlobalVars` storage. |
+| [`MapLoadType`](#maploadtype) | Object containing the exact integer values from the selected SDK's `MapLoadType_t`. |
 
-The module has exactly two root names: `MapLoadType` and `GetGlobalVariables`. The function needs no arguments; its callback does not reject extra arguments. View installation can fail independently of later field access: creating an accessor object does not require the native storage, but reading or writing its live properties does.
+Call `GetGlobalVariables()` without arguments. Creating the view installs accessors. Accessing a live property resolves the current native storage, which may be unavailable even after a view was created successfully.
 
 ## MapLoadType
 
-| Member | HL2SDK value | Meaning |
+| Member | SDK enumerator | Meaning |
 | --- | --- | --- |
 | `MapLoadType.NEW_GAME` | `MapLoad_NewGame` | A new map/game is being initialized. |
 | `MapLoadType.LOAD_GAME` | `MapLoad_LoadGame` | State is being restored from a save. |
 | `MapLoadType.TRANSITION` | `MapLoad_Transition` | A level transition carries state from another map. |
 | `MapLoadType.BACKGROUND` | `MapLoad_Background` | A background or main-menu map is being loaded. |
 
-Do not persist the numeric values independently of this namespace. Read the member exported by the running selected-SDK build.
+Use the exported member when comparing or setting a map-load mode. Store the member name if the value needs to be persisted across SDK builds.
 
 ## Live view semantics
 
-Each `GetGlobalVariables()` call creates a different JavaScript object. Its accessors resolve the engine's current `CGlobalVars` storage on every read or write instead of retaining the address captured at creation. If the engine replaces that storage, existing views follow the new storage:
+Each `GetGlobalVariables()` call creates a new JavaScript view. Every live access resolves the current `CGlobalVars` storage, so existing views follow the engine if it replaces the storage. In an isolated engine phase, a temporary write through one view is visible through the other.
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_InspectLiveGlobalVariables = () => {
+const InspectLiveGlobalVariables = () => {
 	const vecFailures = [];
 	const FirstGlobalVariablesView = GetGlobalVariables();
 	const unGlobalVariablesAddress = FirstGlobalVariablesView.Address;
@@ -116,32 +122,32 @@ const g_InspectLiveGlobalVariables = () => {
 	}
 };
 
-g_InspectLiveGlobalVariables();
+InspectLiveGlobalVariables();
 ```
 
-The two returned objects are not strictly equal, but a write through either view is immediately visible through the other while the current storage is unchanged. This is a live non-owning view, not a snapshot and not a retained copy of the native address. Scalar values already read into local variables remain snapshots. A saved `Address` is borrowed and does not automatically follow subsequent storage changes. Each view also has an `SDKBranch` string containing the build's selected SDK branch; it is an own writable, enumerable, configurable data property, not a live `CGlobalVars` field. Creating this metadata does not invoke an inherited `SDKBranch` setter or depend on an inherited property's writability.
+The view borrows the native storage. Already-read scalars and the saved `Address` retain the values from the time of the read. The `SDKBranch` string is build metadata on each view, stored as an own writable, enumerable, configurable data property. View creation defines that property directly, bypassing inherited setters and read-only properties.
 
-If the engine has no current global storage, live property reads/writes and available method calls throw a JavaScript `Error`; they do not return detached defaults or create replacement storage.
+Live property reads, writes, and available methods throw a JavaScript `Error` when the current native storage is unavailable.
 
-Native property getters and setters translate C++ preparation, current-address lookup, conversion, and result-construction exceptions into JavaScript errors identifying a property read or write. This boundary does not roll back a native field write already completed, and it does not validate arbitrary native memory or turn memory-access faults into C++ exceptions. Existing SDK availability errors, strict value checks, and BigInt address results remain unchanged.
+Native getters and setters translate C++ failures during preparation, storage lookup, conversion, or result creation into operation-specific JavaScript errors. A native write completed before a later failure can persist. Use the availability and lifetime checks below for borrowed addresses. [Address safety](#strict-values-and-address-safety)
 
-View creation and the installed `IsClient`, `IsRemoteClient`, and `GetNetworkBase` methods also translate C++ failures into operation-specific JavaScript errors. Each available method is an own writable, enumerable, configurable data property; inherited setters and non-writable prototype properties do not intercept its installation. View installation preserves an original JavaScript property error or execution termination instead of replacing it with a generic installation error. An already caught JavaScript exception also survives C++ unwinding during installation; a plain C++ failure becomes the operation-specific error. Installation does not undo already completed work. SDK-dependent members remain conditional, including `MapLoadFailed`.
+View creation and the available `IsClient`, `IsRemoteClient`, and `GetNetworkBase` methods also translate C++ failures into operation-specific JavaScript errors. The available methods are defined as own writable, enumerable, configurable data properties, bypassing inherited setters and read-only properties. Installation preserves the original JavaScript exception or execution termination, including when a C++ failure occurs during unwinding. SDK-dependent fields and methods are listed below. [Selected-SDK members](#selected-sdk-members)
 
 ## Mandatory properties
 
 | Property | Type | Access | Native storage and use |
 | --- | --- | --- | --- |
 | `Address` | bigint | read-only | Native address of the current `CGlobalVars`. Use only with an API that explicitly accepts this layout. |
-| `RealTime` | number | read/write | `CGlobalVarsBase::realtime`, total real elapsed time. |
-| `FrameCount` | integer | read/write | `CGlobalVarsBase::framecount`, rendered/server frame counter. |
-| `AbsoluteFrameTime` | number | read/write | `CGlobalVarsBase::absoluteframetime`, unscaled duration of the previous frame. |
-| `CurrentTime` | number | read/write | `CGlobalVarsBase::curtime`, current simulation time. |
-| `FrameTime` | number | read/write | `CGlobalVarsBase::frametime`, scaled simulation frame duration. |
-| `MaximumClients` | integer | read/write | `CGlobalVarsBase::maxClients`, active branch client limit. This is not a normal slot configuration API. |
+| `RealTime` | number | read/write | `CGlobalVarsBase::realtime`, real elapsed time in seconds. |
+| `FrameCount` | integer | read/write | `CGlobalVarsBase::framecount`, engine frame counter. |
+| `AbsoluteFrameTime` | number | read/write | `CGlobalVarsBase::absoluteframetime`, unscaled frame duration in seconds. |
+| `CurrentTime` | number | read/write | `CGlobalVarsBase::curtime`, current simulation time in seconds. |
+| `FrameTime` | number | read/write | `CGlobalVarsBase::frametime`, scaled simulation frame duration in seconds. |
+| `MaximumClients` | integer | read/write | `CGlobalVarsBase::maxClients`, the current client-capacity field. A write changes the field alone. |
 | `TickCount` | integer | read/write | `CGlobalVarsBase::tickcount`, current simulation tick. |
 | `IntervalPerTick` | number | read/write | `CGlobalVarsBase::interval_per_tick`, seconds per simulation tick. |
 | `InterpolationAmount` | number | read/write | `CGlobalVarsBase::interpolation_amount`, current interpolation fraction. |
-| `SaveRestoreDataAddress` | bigint | read/write | `CSaveRestoreData*` address; `0n` means null. The setter checks only the address representation and range, not the pointee's type or lifetime; write only a verified address to a live compatible object. |
+| `SaveRestoreDataAddress` | bigint | read/write | Address of `CSaveRestoreData`, or `0n` for null. The setter checks the address representation and range. Supply a verified address to a live compatible object. |
 | `MapName` | string | read-only | Current pooled `string_t` map name. |
 | `MapVersion` | integer | read/write | Current map format/version value. |
 | `StartSpot` | string | read-only | Current pooled `string_t` start landmark. |
@@ -149,17 +155,19 @@ View creation and the installed `IsClient`, `IsRemoteClient`, and `GetNetworkBas
 | `IsDeathmatch` | boolean | read/write | Current engine deathmatch mode flag. |
 | `IsCooperative` | boolean | read/write | Current engine cooperative mode flag. |
 | `IsTeamplay` | boolean | read/write | Current engine teamplay mode flag. |
-| `MaximumEntities` | integer | read/write | Current entity capacity. This is not a resizing API. |
+| `MaximumEntities` | integer | read/write | Current entity-capacity field. A write changes the field alone. |
 
-Read-only strings remain read-only because Source owns their string-pool storage. Assigning a JavaScript string cannot safely transfer that ownership.
+Source owns the pooled storage behind `MapName` and `StartSpot`. The accessor copies the string value into JavaScript.
 
 ### Tick and frame diagnostics
+
+Use the inverse of `IntervalPerTick` for the tick rate. The inverse of `AbsoluteFrameTime` estimates frame rate from the last recorded frame duration.
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_ReportTickAndFrameDiagnostics = () => {
+const ReportTickAndFrameDiagnostics = () => {
 	const GlobalVariables = GetGlobalVariables();
 	if ((GlobalVariables.IntervalPerTick <= 0) || (GlobalVariables.AbsoluteFrameTime <= 0)) {
 		throw new RangeError(`Invalid frame timing: IntervalPerTick=${GlobalVariables.IntervalPerTick}, AbsoluteFrameTime=${GlobalVariables.AbsoluteFrameTime}.`);
@@ -167,7 +175,13 @@ const g_ReportTickAndFrameDiagnostics = () => {
 
 	const flTickRate = 1 / GlobalVariables.IntervalPerTick;
 	const flFrameRate = 1 / GlobalVariables.AbsoluteFrameTime;
-	LogInfo("GlobalTiming %s", JSON.stringify({ CurrentTime: GlobalVariables.CurrentTime, FrameRate: flFrameRate, InterpolationAmount: GlobalVariables.InterpolationAmount, TickRate: flTickRate }));
+	const TimingDiagnostics = {
+		CurrentTime: GlobalVariables.CurrentTime,
+		FrameRate: flFrameRate,
+		InterpolationAmount: GlobalVariables.InterpolationAmount,
+		TickRate: flTickRate,
+	};
+	LogInfo("GlobalTiming %s", JSON.stringify(TimingDiagnostics));
 
 	const FrameDiagnostics = { FrameCount: GlobalVariables.FrameCount, TickCount: GlobalVariables.TickCount };
 	if (Object.hasOwn(GlobalVariables, "SimulatedTicksThisFrame")) {
@@ -177,16 +191,18 @@ const g_ReportTickAndFrameDiagnostics = () => {
 	LogInfo("GlobalFrame %s", JSON.stringify(FrameDiagnostics));
 };
 
-g_ReportTickAndFrameDiagnostics();
+ReportTickAndFrameDiagnostics();
 ```
 
 ### Map-load diagnostics
+
+Resolve the current numeric map-load mode to its exported name for logging. Read `MapLoadFailed` when the selected SDK exposes that field.
 
 ```js
 const { GetGlobalVariables, MapLoadType } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_ReportMapLoadDiagnostics = () => {
+const ReportMapLoadDiagnostics = () => {
 	const GlobalVariables = GetGlobalVariables();
 
 	function IsCurrentMapLoadType(vecMapLoadTypeEntry) {
@@ -200,7 +216,12 @@ const g_ReportMapLoadDiagnostics = () => {
 		throw new Error(`Unknown MapLoadType value: ${GlobalVariables.MapLoadType}.`);
 	}
 
-	const MapLoadDiagnostics = { MapVersion: GlobalVariables.MapVersion, MapLoadType: vecCurrentMapLoadTypeEntry[0], MapName: GlobalVariables.MapName, StartSpot: GlobalVariables.StartSpot };
+	const MapLoadDiagnostics = {
+		MapVersion: GlobalVariables.MapVersion,
+		MapLoadType: vecCurrentMapLoadTypeEntry[0],
+		MapName: GlobalVariables.MapName,
+		StartSpot: GlobalVariables.StartSpot,
+	};
 	if (Object.hasOwn(GlobalVariables, "MapLoadFailed")) {
 		MapLoadDiagnostics.MapLoadFailed = GlobalVariables.MapLoadFailed;
 	}
@@ -208,43 +229,43 @@ const g_ReportMapLoadDiagnostics = () => {
 	LogInfo("GlobalMapLoad %s", JSON.stringify(MapLoadDiagnostics));
 };
 
-g_ReportMapLoadDiagnostics();
+ReportMapLoadDiagnostics();
 ```
 
 ## Selected-SDK members
 
-These members are installed only when the selected HL2SDK branch declares the corresponding field or method. SourceJS does not synthesize unavailable members.
+SourceJS installs these members when the selected HL2SDK branch declares the corresponding field or method.
 
 | Property or method | Type | Access | Capability |
 | --- | --- | --- | --- |
 | `AbsoluteFrameStartTimeStandardDeviation` | number | read/write | Present when `CGlobalVarsBase::absoluteframestarttimestddev` exists. |
 | `ServerCount` | integer | read/write | Present when `CGlobalVars::serverCount` exists. |
-| `EdictArrayAddress` | bigint | read/write | Present when `CGlobalVars::pEdicts` exists. `0n` means null; otherwise the address borrows the edict array. The setter validates only the BigInt representation and process width, not the array's type, extent, or lifetime. |
+| `EdictArrayAddress` | bigint | read/write | Present when `CGlobalVars::pEdicts` exists. `0n` means null. Other values borrow the edict array. The setter validates the BigInt and process width. The caller must establish the array's type, extent, and lifetime. |
 | `MapGroupName` | string | read-only | Present when `CGlobalVars::mapGroupName` exists. |
 | `IsRemoteClient()` | function | call | Present when the selected `CGlobalVarsBase` declares `IsRemoteClient()`. |
 | `SimulatedTicksThisFrame` | integer | read/write | Current simulation ticks for the frame, when exposed by the selected SDK. |
 | `NetworkProtocol` | integer | read/write | Active network-protocol number, when exposed by the selected SDK. |
 | `MapLoadFailed` | boolean | read/write | Whether the current map load failed, when exposed by the selected SDK. |
 | `IsClient()` | function | call | Present when the selected `CGlobalVarsBase` declares `IsClient()`. |
-| `GetNetworkBase(nTick, nEntityIndex)` | function | call | Present when the selected `CGlobalVarsBase` declares `GetNetworkBase()`; both arguments are exact signed 32-bit integers. |
+| `GetNetworkBase(nTick, nEntityIndex)` | function | call | Present when the selected `CGlobalVarsBase` declares `GetNetworkBase()`. Both arguments are exact signed 32-bit integers. |
 
-Guard optional members by ownership, not by branch-name guesses:
+Check for an own property before using an optional member. For methods, also check that the value is callable.
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_ReportGlobalVariableCapabilities = () => {
+const ReportGlobalVariableCapabilities = () => {
 	const GlobalVariables = GetGlobalVariables();
 	const GlobalVariableCapabilities = {
 		HasAbsoluteFrameStartTimeStandardDeviation: Object.hasOwn(GlobalVariables, "AbsoluteFrameStartTimeStandardDeviation"),
 		HasEdictArrayAddress: Object.hasOwn(GlobalVariables, "EdictArrayAddress"),
-		HasGetNetworkBase: typeof GlobalVariables.GetNetworkBase === "function",
-		HasIsClient: typeof GlobalVariables.IsClient === "function",
+		HasGetNetworkBase: Object.hasOwn(GlobalVariables, "GetNetworkBase") && (typeof GlobalVariables.GetNetworkBase === "function"),
+		HasIsClient: Object.hasOwn(GlobalVariables, "IsClient") && (typeof GlobalVariables.IsClient === "function"),
 		HasMapGroupName: Object.hasOwn(GlobalVariables, "MapGroupName"),
 		HasMapLoadFailed: Object.hasOwn(GlobalVariables, "MapLoadFailed"),
 		HasNetworkProtocol: Object.hasOwn(GlobalVariables, "NetworkProtocol"),
-		HasRemoteClient: typeof GlobalVariables.IsRemoteClient === "function",
+		HasRemoteClient: Object.hasOwn(GlobalVariables, "IsRemoteClient") && (typeof GlobalVariables.IsRemoteClient === "function"),
 		HasServerCount: Object.hasOwn(GlobalVariables, "ServerCount"),
 		HasSimulatedTicksThisFrame: Object.hasOwn(GlobalVariables, "SimulatedTicksThisFrame"),
 	};
@@ -252,50 +273,54 @@ const g_ReportGlobalVariableCapabilities = () => {
 	LogInfo("GlobalCapabilities %s", JSON.stringify(GlobalVariableCapabilities));
 };
 
-g_ReportGlobalVariableCapabilities();
+ReportGlobalVariableCapabilities();
 ```
 
 ## Methods
 
 | Method | Return and contract |
 | --- | --- |
-| `IsClient()` | When available in the selected SDK, returns the result of `CGlobalVarsBase::IsClient()` for the current engine process. |
-| `GetNetworkBase(nTick, nEntityIndex)` | When available in the selected SDK, synchronously returns its signed integer network base. Both arguments must be exact signed 32-bit integers; the wrapper does not validate entity existence or slot membership. |
-| `IsRemoteClient()` | Returns the result of `CGlobalVarsBase::IsRemoteClient()` when the selected SDK declares it. |
+| `IsClient()` | `boolean` from `CGlobalVarsBase::IsClient()` for the current engine process. |
+| `GetNetworkBase(nTick, nEntityIndex)` | Signed integer network base computed synchronously. Both arguments must be exact signed 32-bit integers. The caller must validate any required entity existence or slot membership. |
+| `IsRemoteClient()` | `boolean` from `CGlobalVarsBase::IsRemoteClient()` for the current engine process. |
+
+These methods depend on the selected SDK. The example uses the current tick as input to `GetNetworkBase()` when that method is available. [Selected-SDK members](#selected-sdk-members)
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_ReportGlobalNetworkDiagnostics = () => {
+const ReportGlobalNetworkDiagnostics = () => {
 	const GlobalVariables = GetGlobalVariables();
 	const NetworkDiagnostics = {};
-	if (typeof GlobalVariables.IsClient === "function") {
+	if (Object.hasOwn(GlobalVariables, "IsClient") && (typeof GlobalVariables.IsClient === "function")) {
 		NetworkDiagnostics.IsClient = GlobalVariables.IsClient();
 	}
 
-	if (typeof GlobalVariables.GetNetworkBase === "function") {
+	if (Object.hasOwn(GlobalVariables, "GetNetworkBase") && (typeof GlobalVariables.GetNetworkBase === "function")) {
 		const nEntityIndex = 1;
 		NetworkDiagnostics.NetworkBase = GlobalVariables.GetNetworkBase(GlobalVariables.TickCount, nEntityIndex);
 	}
 
-	if (typeof GlobalVariables.IsRemoteClient === "function") {
+	if (Object.hasOwn(GlobalVariables, "IsRemoteClient") && (typeof GlobalVariables.IsRemoteClient === "function")) {
 		NetworkDiagnostics.IsRemoteClient = GlobalVariables.IsRemoteClient();
 	}
 
 	LogInfo("GlobalNetwork %s", JSON.stringify(NetworkDiagnostics));
 };
 
-g_ReportGlobalNetworkDiagnostics();
+ReportGlobalNetworkDiagnostics();
 ```
 
 ## Strict values and address safety
 
-- Floating-point setters require actual finite JavaScript numbers within the native `float` range. Conversion rounds to native `float`; sufficiently small magnitudes may become zero. Validation does not enforce positive time values or other engine invariants.
-- Integer setters and `GetNetworkBase()` arguments require exact signed 32-bit integers.
+- Floating-point setters require finite JavaScript numbers within the native `float` range. Conversion rounds to native `float`, so sufficiently small magnitudes may become zero. The caller must enforce domain constraints such as a positive tick interval.
+- Integer setters and `GetNetworkBase()` arguments require exact signed 32-bit integers supplied as JavaScript numbers.
 - Boolean setters require actual booleans. `0`, `1`, and strings are rejected.
 - `MapLoadType` accepts only one of the four integer values exported by `MapLoadType`.
-- Address setters require non-negative `bigint` values that fit the current process's `uintptr_t` width. Numbers, strings, and objects are rejected; negative or out-of-range values are rejected without truncation. `0n` represents a null address where the property permits it.
+- Address setters accept only non-negative `bigint` values that fit the process's `uintptr_t` width. A negative or out-of-range address throws. `0n` represents a null address where the property permits it.
+
+Run the rejection checks with live storage available in an isolated phase. A storage lookup failure can also throw during a write.
 
 ```js
 "use strict";
@@ -303,7 +328,7 @@ g_ReportGlobalNetworkDiagnostics();
 const { GetGlobalVariables } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_VerifyInvalidGlobalVariableWrites = () => {
+const VerifyInvalidGlobalVariableWrites = () => {
 	const GlobalVariables = GetGlobalVariables();
 	const vecInvalidGlobalVariableWrites = [
 		["CurrentTime", "12.5"],
@@ -335,17 +360,19 @@ const g_VerifyInvalidGlobalVariableWrites = () => {
 	}
 };
 
-g_VerifyInvalidGlobalVariableWrites();
+VerifyInvalidGlobalVariableWrites();
 ```
 
 ## Practical workflows
 
 ### Temporarily adjust timing and restore it
 
+Capture the current timing fields before writing. The example verifies values after rounding to the native `float` representation. Cleanup tries each original value in reverse order, even when a write or verification fails partway through.
+
 ```js
 const { GetGlobalVariables } = require("globals");
 
-const g_VerifyTemporaryGlobalTiming = () => {
+const VerifyTemporaryGlobalTiming = () => {
 	const vecFailures = [];
 	const GlobalVariables = GetGlobalVariables();
 	const unGlobalVariablesAddress = GlobalVariables.Address;
@@ -374,6 +401,7 @@ const g_VerifyTemporaryGlobalTiming = () => {
 		}
 
 		Object.assign(GlobalVariables, TemporaryGlobalTiming);
+
 		for (const vecTimingEntry of Object.entries(TemporaryGlobalTiming)) {
 			const strPropertyName = vecTimingEntry[0];
 			const flExpectedValue = vecTimingEntry[1];
@@ -412,15 +440,17 @@ const g_VerifyTemporaryGlobalTiming = () => {
 	}
 };
 
-g_VerifyTemporaryGlobalTiming();
+VerifyTemporaryGlobalTiming();
 ```
 
 ### Verify integer setters without retaining changes
 
+Exercise the integer setters by changing the frame and tick counters and writing captured values back to the other available integer fields. At the signed 32-bit maximum, subtract one to stay in range. The capacity, protocol, and server-count setters write individual fields without reconfiguring the engine.
+
 ```js
 const { GetGlobalVariables } = require("globals");
 
-const g_VerifyTemporaryGlobalIntegers = () => {
+const VerifyTemporaryGlobalIntegers = () => {
 	const vecFailures = [];
 	const GlobalVariables = GetGlobalVariables();
 	const unGlobalVariablesAddress = GlobalVariables.Address;
@@ -443,11 +473,11 @@ const g_VerifyTemporaryGlobalIntegers = () => {
 		}
 	}
 
-	const nMaximumSignedInteger = 2147483647;
+	const nMaximumSigned32BitInteger = 2_147_483_647;
 	const TemporaryGlobalIntegerValues = {
 		...PreviousGlobalIntegerValues,
-		FrameCount: (PreviousGlobalIntegerValues.FrameCount === nMaximumSignedInteger) ? (PreviousGlobalIntegerValues.FrameCount - 1) : (PreviousGlobalIntegerValues.FrameCount + 1),
-		TickCount: (PreviousGlobalIntegerValues.TickCount === nMaximumSignedInteger) ? (PreviousGlobalIntegerValues.TickCount - 1) : (PreviousGlobalIntegerValues.TickCount + 1),
+		FrameCount: (PreviousGlobalIntegerValues.FrameCount === nMaximumSigned32BitInteger) ? (PreviousGlobalIntegerValues.FrameCount - 1) : (PreviousGlobalIntegerValues.FrameCount + 1),
+		TickCount: (PreviousGlobalIntegerValues.TickCount === nMaximumSigned32BitInteger) ? (PreviousGlobalIntegerValues.TickCount - 1) : (PreviousGlobalIntegerValues.TickCount + 1),
 	};
 
 	try {
@@ -456,6 +486,7 @@ const g_VerifyTemporaryGlobalIntegers = () => {
 		}
 
 		Object.assign(GlobalVariables, TemporaryGlobalIntegerValues);
+
 		for (const vecIntegerEntry of Object.entries(TemporaryGlobalIntegerValues)) {
 			const strPropertyName = vecIntegerEntry[0];
 			const nExpectedValue = vecIntegerEntry[1];
@@ -494,24 +525,34 @@ const g_VerifyTemporaryGlobalIntegers = () => {
 	}
 };
 
-g_VerifyTemporaryGlobalIntegers();
+VerifyTemporaryGlobalIntegers();
 ```
 
-Changing `MaximumClients`, `MaximumEntities`, `NetworkProtocol`, or `ServerCount` does not reconfigure or resize the engine. Their setters expose the underlying storage for controlled low-level work only.
-
 ### Temporarily inspect mode transitions
+
+Verify field writes using the `MapLoadType.TRANSITION` enum value and temporary mode flags. These writes change stored values. Engine map transitions are a separate operation.
 
 ```js
 const { GetGlobalVariables, MapLoadType } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_VerifyTemporaryGlobalModes = () => {
+const VerifyTemporaryGlobalModes = () => {
 	const vecFailures = [];
 	const GlobalVariables = GetGlobalVariables();
 	const unGlobalVariablesAddress = GlobalVariables.Address;
-	const PreviousGlobalModes = { IsCooperative: GlobalVariables.IsCooperative, IsDeathmatch: GlobalVariables.IsDeathmatch, IsTeamplay: GlobalVariables.IsTeamplay, MapLoadType: GlobalVariables.MapLoadType };
+	const PreviousGlobalModes = {
+		IsCooperative: GlobalVariables.IsCooperative,
+		IsDeathmatch: GlobalVariables.IsDeathmatch,
+		IsTeamplay: GlobalVariables.IsTeamplay,
+		MapLoadType: GlobalVariables.MapLoadType,
+	};
 
-	const TemporaryGlobalModes = { IsCooperative: true, IsDeathmatch: false, IsTeamplay: true, MapLoadType: MapLoadType.TRANSITION };
+	const TemporaryGlobalModes = {
+		IsCooperative: true,
+		IsDeathmatch: false,
+		IsTeamplay: true,
+		MapLoadType: MapLoadType.TRANSITION,
+	};
 	if (Object.hasOwn(GlobalVariables, "MapLoadFailed")) {
 		PreviousGlobalModes.MapLoadFailed = GlobalVariables.MapLoadFailed;
 		TemporaryGlobalModes.MapLoadFailed = false;
@@ -523,6 +564,7 @@ const g_VerifyTemporaryGlobalModes = () => {
 		}
 
 		Object.assign(GlobalVariables, TemporaryGlobalModes);
+
 		for (const vecModeEntry of Object.entries(TemporaryGlobalModes)) {
 			const strPropertyName = vecModeEntry[0];
 			const ExpectedValue = vecModeEntry[1];
@@ -563,20 +605,29 @@ const g_VerifyTemporaryGlobalModes = () => {
 	}
 };
 
-g_VerifyTemporaryGlobalModes();
+VerifyTemporaryGlobalModes();
 ```
 
 ### Inspect native addresses without replacing ownership
+
+Inspect the borrowed addresses and verify each setter with a same-value write during an isolated engine phase. The log converts `bigint` values to decimal strings for JSON.
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_InspectGlobalAddresses = () => {
+const InspectGlobalAddresses = () => {
 	const GlobalVariables = GetGlobalVariables();
-	const GlobalAddressInformation = { GlobalVariablesAddress: GlobalVariables.Address, SaveRestoreDataAddress: GlobalVariables.SaveRestoreDataAddress };
+	const GlobalAddressInformation = {
+		GlobalVariablesAddress: GlobalVariables.Address,
+		SaveRestoreDataAddress: GlobalVariables.SaveRestoreDataAddress,
+	};
 	if (Object.hasOwn(GlobalVariables, "EdictArrayAddress")) {
 		GlobalAddressInformation.EdictArrayAddress = GlobalVariables.EdictArrayAddress;
+	}
+
+	if (GlobalVariables.Address !== GlobalAddressInformation.GlobalVariablesAddress) {
+		throw new Error("Current global storage changed before the SaveRestoreDataAddress write.");
 	}
 
 	GlobalVariables.SaveRestoreDataAddress = GlobalAddressInformation.SaveRestoreDataAddress;
@@ -585,13 +636,20 @@ const g_InspectGlobalAddresses = () => {
 	}
 
 	if (Object.hasOwn(GlobalAddressInformation, "EdictArrayAddress")) {
+		if (GlobalVariables.Address !== GlobalAddressInformation.GlobalVariablesAddress) {
+			throw new Error("Current global storage changed before the EdictArrayAddress write.");
+		}
+
 		GlobalVariables.EdictArrayAddress = GlobalAddressInformation.EdictArrayAddress;
 		if (GlobalVariables.EdictArrayAddress !== GlobalAddressInformation.EdictArrayAddress) {
 			throw new Error("Same-value write to EdictArrayAddress failed.");
 		}
 	}
 
-	const GlobalAddressReport = { GlobalVariablesAddress: GlobalAddressInformation.GlobalVariablesAddress.toString(), SaveRestoreDataAddress: GlobalAddressInformation.SaveRestoreDataAddress.toString() };
+	const GlobalAddressReport = {
+		GlobalVariablesAddress: GlobalAddressInformation.GlobalVariablesAddress.toString(),
+		SaveRestoreDataAddress: GlobalAddressInformation.SaveRestoreDataAddress.toString(),
+	};
 	if (Object.hasOwn(GlobalAddressInformation, "EdictArrayAddress")) {
 		GlobalAddressReport.EdictArrayAddress = GlobalAddressInformation.EdictArrayAddress.toString();
 	}
@@ -599,104 +657,104 @@ const g_InspectGlobalAddresses = () => {
 	LogInfo("GlobalAddresses %s", JSON.stringify(GlobalAddressReport));
 };
 
-g_InspectGlobalAddresses();
+InspectGlobalAddresses();
 ```
 
-The assignments above intentionally write the same address values back without transferring ownership. Never deallocate these engine-owned addresses. Run this example without intervening engine callbacks or storage replacement; writing a previously borrowed address into different current storage is not a safe restore. Replacing either address with unrelated memory can corrupt the server.
+The setters leave address ownership with the engine. Keep the example isolated from engine callbacks and storage replacement. The guards detect a change of storage address. Reusing the same address for different storage can still invalidate a captured value.
 
 ### Pair a bounded timing override with cleanup
 
-The helpers below are not plugin lifecycle hooks. Call them as a synchronous pair during an isolated engine phase, not across frames, map changes, plugin lifetime, or an asynchronous request. Restoring an old value into replacement global storage is unsafe; the guard detects a changed address before writing. It cannot detect storage reuse at the same address, so the isolated-phase lifetime restriction remains mandatory.
+Call both helpers synchronously in one isolated engine phase. Complete cleanup before the next frame, a map change, plugin unload, or asynchronous work. The restore guard checks the current storage address immediately before the write. Keep the scope isolated from storage reuse at the same address too.
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_GlobalVariables = GetGlobalVariables();
-let g_flPreviousCurrentTime = 0;
-let g_unCurrentTimeOverrideAddress = 0n;
-let g_bCurrentTimeOverrideActive = false;
+const GlobalVariables = GetGlobalVariables();
+let flPreviousCurrentTime = 0;
+let unCurrentTimeOverrideAddress = 0n;
+let bCurrentTimeOverrideActive = false;
 
 function BeginCurrentTimeOverride() {
-	if (g_bCurrentTimeOverrideActive) {
+	if (bCurrentTimeOverrideActive) {
 		throw new Error("Current-time override is already active.");
 	}
 
-	g_unCurrentTimeOverrideAddress = g_GlobalVariables.Address;
-	g_flPreviousCurrentTime = g_GlobalVariables.CurrentTime;
-	if (g_GlobalVariables.Address !== g_unCurrentTimeOverrideAddress) {
+	unCurrentTimeOverrideAddress = GlobalVariables.Address;
+	flPreviousCurrentTime = GlobalVariables.CurrentTime;
+
+	if (GlobalVariables.Address !== unCurrentTimeOverrideAddress) {
 		throw new Error("Current global storage changed before the timing override.");
 	}
 
-	g_bCurrentTimeOverrideActive = true;
-	g_GlobalVariables.CurrentTime = 0;
-	if (g_GlobalVariables.CurrentTime !== 0) {
+	bCurrentTimeOverrideActive = true;
+	GlobalVariables.CurrentTime = 0;
+	if (GlobalVariables.CurrentTime !== 0) {
 		throw new Error("Current-time override failed.");
 	}
 }
 
 function EndCurrentTimeOverride() {
-	if (!g_bCurrentTimeOverrideActive) {
+	if (!bCurrentTimeOverrideActive) {
 		return;
 	}
 
-	if (g_GlobalVariables.Address !== g_unCurrentTimeOverrideAddress) {
+	if (GlobalVariables.Address !== unCurrentTimeOverrideAddress) {
 		throw new Error("Current global storage changed; refusing to restore an old timing value into replacement storage.");
 	}
 
-	g_GlobalVariables.CurrentTime = g_flPreviousCurrentTime;
-	if (g_GlobalVariables.CurrentTime !== g_flPreviousCurrentTime) {
+	GlobalVariables.CurrentTime = flPreviousCurrentTime;
+	if (GlobalVariables.CurrentTime !== flPreviousCurrentTime) {
 		throw new Error("Current-time override restoration failed.");
 	}
 
-	g_bCurrentTimeOverrideActive = false;
+	bCurrentTimeOverrideActive = false;
 }
 
-const g_vecCurrentTimeOverrideFailures = [];
-const g_bCurrentTimeOverridePreviouslyActive = g_bCurrentTimeOverrideActive;
+const vecCurrentTimeOverrideFailures = [];
+const bCurrentTimeOverridePreviouslyActive = bCurrentTimeOverrideActive;
 
 try {
 	BeginCurrentTimeOverride();
-	LogInfo("GlobalCurrentTimeOverride CurrentTime=%s", String(g_GlobalVariables.CurrentTime));
+	LogInfo("GlobalCurrentTimeOverride CurrentTime=%s", String(GlobalVariables.CurrentTime));
 } catch (Failure) {
-	g_vecCurrentTimeOverrideFailures.push(Failure);
+	vecCurrentTimeOverrideFailures.push(Failure);
 } finally {
-	if (!g_bCurrentTimeOverridePreviouslyActive) {
+	if (!bCurrentTimeOverridePreviouslyActive) {
 		try {
 			EndCurrentTimeOverride();
 		} catch (CleanupFailure) {
-			g_vecCurrentTimeOverrideFailures.push(CleanupFailure);
+			vecCurrentTimeOverrideFailures.push(CleanupFailure);
 		}
 	}
 }
 
-if (g_vecCurrentTimeOverrideFailures.length === 1) {
-	throw g_vecCurrentTimeOverrideFailures[0];
+if (vecCurrentTimeOverrideFailures.length === 1) {
+	throw vecCurrentTimeOverrideFailures[0];
 }
 
-if (g_vecCurrentTimeOverrideFailures.length > 1) {
-	throw new AggregateError(g_vecCurrentTimeOverrideFailures, "Current-time override and restoration failed.");
+if (vecCurrentTimeOverrideFailures.length > 1) {
+	throw new AggregateError(vecCurrentTimeOverrideFailures, "Current-time override and restoration failed.");
 }
 ```
 
-The caller records prior ownership, so a rejected duplicate begin does not end an already active override. A failed restoration leaves the active flag set; do not clear it or start another override without resolving the failed cleanup and checking the storage lifetime. Operation and cleanup failures are retained rather than treating a failed restore as success.
+The caller records whether an override was already active and only attempts cleanup for its own override. A failed restoration keeps the active flag set. Resolve the cleanup failure and check storage lifetime before starting another override. When both the operation and restoration fail, the example reports both errors in attempt order.
 
 ## Lifecycle and related modules
 
-- Use this synchronous API only on the game thread while the SourceJS runtime and engine interfaces are active; it is not a worker-thread or asynchronous request API.
-- Do not retain the accessor object after plugin unload. It is non-owning even though every access resolves the current native globals address.
-- Pair temporary writes with `finally` within one controlled phase. Do not hold an engine-state override across frames or asynchronous callbacks; plugin unload is not a substitute for timely restoration.
-- Use [`engines/server`](engines-server.md) for the same live view through `engines/server.GetGlobalVariables()` and for higher-level server operations.
-- Use [`listeners/tick`](listeners-tick.md) for scheduled work instead of manually advancing frame or tick counters.
-- Use [`memory`](memory.md) only when an operation explicitly requires the native `Address` as `bigint`; ordinary timing and map-state code should stay on the named accessors.
+- Use this synchronous API on the game thread while SourceJS and the engine interfaces are active. Discard the borrowed view on plugin unload.
+- Pair temporary writes with `finally` in the same controlled engine phase. Complete restoration before the next frame or any asynchronous work.
+- The engine server facade provides the same live view through `GetGlobalVariables()`, along with higher-level server operations. [Engine server API](engines-server.md)
+- Use tick listeners to schedule work at a later tick. [Tick listeners](listeners-tick.md)
+- For ordinary timing and map-state work, use the named accessors. Use the borrowed `bigint` address only with an operation that needs the native layout. [Memory API](memory.md)
 
-Native fields use V8 data-property descriptors: inspect their `writable` flag without attempting an unsafe assignment. Native getter/setter callbacks are not JavaScript accessor functions, so `descriptor.set` does not distinguish read-only fields from writable ones.
+On a live view, inspect the `writable` flag to distinguish read-only and writable native fields. V8 exposes these fields through data-property descriptors.
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { LogInfo } = require("loggers");
 
-const g_ReportReadOnlyGlobalProperties = () => {
+const ReportReadOnlyGlobalProperties = () => {
 	const GlobalVariables = GetGlobalVariables();
 	const MapNamePropertyDescriptor = Object.getOwnPropertyDescriptor(GlobalVariables, "MapName");
 	const AddressPropertyDescriptor = Object.getOwnPropertyDescriptor(GlobalVariables, "Address");
@@ -704,8 +762,12 @@ const g_ReportReadOnlyGlobalProperties = () => {
 		throw new Error("Mandatory global property descriptor is missing.");
 	}
 
-	LogInfo("GlobalReadOnlyProperties %s", JSON.stringify({ MapNameWritable: MapNamePropertyDescriptor.writable === true, AddressWritable: AddressPropertyDescriptor.writable === true }));
+	const ReadOnlyPropertyReport = {
+		MapNameWritable: MapNamePropertyDescriptor.writable === true,
+		AddressWritable: AddressPropertyDescriptor.writable === true,
+	};
+	LogInfo("GlobalReadOnlyProperties %s", JSON.stringify(ReadOnlyPropertyReport));
 };
 
-g_ReportReadOnlyGlobalProperties();
+ReportReadOnlyGlobalProperties();
 ```

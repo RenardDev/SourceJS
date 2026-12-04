@@ -77,7 +77,7 @@ globalThis.sourcejs = {
 
 			return true;
 		},
-		Root: "C:/game/logs/sourcejs",
+		Root: "C:/game/addons/sourcejs/logs",
 		WriteTextFile(strFilePath, strText) {
 			g_mapWrittenFiles.set(strFilePath, strText);
 
@@ -285,12 +285,12 @@ try {
 	const Dumps = require(g_strDumpsPath);
 
 	g_CVars.AddConVarRecord("sjs_dump_test", "42", "Dump test cvar", 7);
-	AssertEqual(Dumps.ResolveDumpPath("manual"), "C:/game/logs/sourcejs/manual.txt", "relative dump path");
-	AssertEqual(Dumps.WriteDump("manual", "hello"), "C:/game/logs/sourcejs/manual.txt", "WriteDump path");
-	Assert(g_vecEnsuredDirectories.includes("C:/game/logs/sourcejs"), "WriteDump output directory");
-	AssertEqual(g_mapWrittenFiles.get("C:/game/logs/sourcejs/manual.txt"), "hello", "WriteDump text");
-	AssertEqual(Dumps.WriteDump("numeric", 42n), "C:/game/logs/sourcejs/numeric.txt", "WriteDump generic-value path");
-	AssertEqual(g_mapWrittenFiles.get("C:/game/logs/sourcejs/numeric.txt"), "42", "WriteDump converts a bigint value to text");
+	AssertEqual(Dumps.ResolveDumpPath("manual"), "C:/game/addons/sourcejs/logs/manual.txt", "relative dump path");
+	AssertEqual(Dumps.WriteDump("manual", "hello"), "C:/game/addons/sourcejs/logs/manual.txt", "WriteDump path");
+	Assert(g_vecEnsuredDirectories.includes("C:/game/addons/sourcejs/logs"), "WriteDump output directory");
+	AssertEqual(g_mapWrittenFiles.get("C:/game/addons/sourcejs/logs/manual.txt"), "hello", "WriteDump text");
+	AssertEqual(Dumps.WriteDump("numeric", 42n), "C:/game/addons/sourcejs/logs/numeric.txt", "WriteDump generic-value path");
+	AssertEqual(g_mapWrittenFiles.get("C:/game/addons/sourcejs/logs/numeric.txt"), "42", "WriteDump converts a bigint value to text");
 
 	const strConVarsPath = Dumps.DumpConVars();
 	const strServerClassesPath = Dumps.DumpServerClasses();

@@ -555,6 +555,23 @@ try {
 	g_Assert.equal(g_IntegrationScriptsModule.exports.ClearCache(), true, "real-wrapper integration final cleanup");
 	g_Assert.equal(g_vecIntegrationNativeHandles.every(Handle => Handle.Destroyed), true, "the integration test leaves no native test root live");
 
+	// The engine sees the script at its mounted relative path even with no loose file.
+	const g_strLooseScriptPath = "c:/game/scripts/weapon_rifle.txt";
+	const g_strMountedScriptPath = "scripts/weapon_rifle.txt";
+	g_setExistingFiles.add(g_strMountedScriptPath);
+	const g_LooseScriptRecord = g_WeaponsScriptsAPI.Load("rifle");
+	g_Assert.equal(g_LooseScriptRecord.Path, g_strLooseScriptPath, "a loose override retains precedence over a mounted script");
+	g_Assert.equal(g_WeaponsScriptsAPI.ClearCache(), true);
+	g_Assert.equal(g_setExistingFiles.delete(g_strLooseScriptPath), true);
+	g_Assert.equal(g_WeaponsScriptsAPI.GetScriptPath("rifle"), g_strLooseScriptPath, "path construction does not resolve mounted files");
+	g_Assert.equal(g_WeaponsScriptsAPI.Has("rifle"), true, "Has searches the mounted game paths");
+	const g_MountedScriptRecord = g_WeaponsScriptsAPI.Load("rifle");
+	g_Assert.equal(g_MountedScriptRecord.Path, g_strMountedScriptPath);
+	g_Assert.deepEqual(g_vecKeyValuesCallLog.at(-1), ["CreateKeyValuesFromFile", g_strMountedScriptPath], "the engine receives the relative path for parsing");
+	g_Assert.deepEqual(g_WeaponsScriptsAPI.GetAll(), [g_MountedScriptRecord], "the catalog returns cached mounted records for current classes");
+	g_Assert.equal(g_WeaponsScriptsAPI.ClearCache(), true);
+	g_Assert.equal(g_MountedScriptRecord.KeyValues.Destroyed, true, "mounted scripts use the same owning cache");
+
 	const g_vecNodeModulePaths = [g_strPackageRootPath];
 	if (process.env.NODE_PATH) {
 		g_vecNodeModulePaths.push(process.env.NODE_PATH);

@@ -117,7 +117,7 @@ g_InspectTeamRecipients();
 
 ### `ResolveRecipientPlayers()`
 
-`ResolveRecipientPlayers(RecipientFilter)` returns newly created native Player facades for currently connected indexes, preserving recipient order and omitting disconnected entries. These are live native objects, not the compact snapshots returned by [`filters/players`](filters-players.md). Native fields use `Team`, `Weapon`, and `Model`; action methods use `Slay`, `Ban`, `ChangeTeam`, `ExecuteClientCommand`, `SetName`, `Say`, `SayTeam`, `Kick`, and, when installed, `GiveNamedItem`. Getters resolve current state, and methods act through the native receiver's index. Neither the array nor a retained facade pins client identity across disconnects, index reuse, or map changes.
+`ResolveRecipientPlayers(RecipientFilter)` returns native Player objects for currently connected indexes, in recipient order. The objects expose the same live fields and methods as [`filters/players`](filters-players.md). Getters read current state and methods act through the receiver's index. Recheck client identity after a disconnect, slot reuse, or a map change.
 
 Convert command targets and resolve current names immediately:
 
@@ -201,7 +201,7 @@ new BaseRecipientFilter(RecipientValues = [], RecipientOptions = {})
 | `HasRecipient(RecipientValue)`, `ContainsRecipient(RecipientValue)` | Delegate to native connected-recipient membership; they do not purge stale stored indexes. |
 | `MergeRecipients(RecipientValues, bIncludeBots = this.IncludeBots)` | Resolves values, appends unique indexes, and returns this filter. Existing caller-created duplicates are not repaired. |
 | `UpdateRecipients(...vecRecipientSources)` | A final source may be an options object. Resolves all supplied sources or stored `RecipientSourceFilters` before optionally clearing and appending to the current index array. No supplied or stored sources means a fresh all/human scan. |
-| [`ResolveRecipientPlayers()`](#resolverecipientplayers) | Returns newly created native live Player facades for current connected indexes, not compact snapshots. |
+| [`ResolveRecipientPlayers()`](#resolverecipientplayers) | Returns live native Player objects for currently connected indexes. |
 | `GetRecipientIndexes()` | Shallow-copies the current array without connection checks or validation of caller-edited entries. |
 | `toString()` | Returns engine-style text such as `(1, 3)`. |
 | `[Symbol.iterator]()` | Returns the current array's live iterator, not a normalized snapshot. |

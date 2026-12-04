@@ -36,7 +36,7 @@ const { ConfigSectionManager, CreateConfigSection } = require("config/section");
 | `Name` | Writable property containing the heading rendered between the separator lines. |
 | `Separator` | Writable property containing the text repeated to form each separator line. |
 | `Width` | Writable property containing the number of separator repetitions to render. |
-| [`RenderConfigEntry`](#configsectionmanagerrenderconfigentry) | `RenderConfigEntry(ConfigurationManager = null)`; returns a new array of three strings. With no manager, uses `//`; otherwise requires a string `CommentPrefix`, without a legacy prefixed-field fallback. |
+| [`RenderConfigEntry`](#configsectionmanagerrenderconfigentry) | `RenderConfigEntry(ConfigurationManager = null)` returns three strings in a fresh array. An omitted or nullish manager selects `//`. A supplied manager must be a non-array object with a string `CommentPrefix`, or the method throws `TypeError`. |
 
 ## Examples
 
@@ -45,8 +45,8 @@ const { ConfigSectionManager, CreateConfigSection } = require("config/section");
 ```js
 const { ConfigSectionManager } = require("config/section");
 
-const g_MovementConfigurationSection = new ConfigSectionManager("Movement", { Separator: "=", Width: 48 });
-console.log(g_MovementConfigurationSection.RenderConfigEntry().join("\n"));
+const MovementConfigurationSection = new ConfigSectionManager("Movement", { Separator: "=", Width: 48 });
+console.log(MovementConfigurationSection.RenderConfigEntry().join("\n"));
 ```
 
 ### `ConfigSectionManager` properties
@@ -54,10 +54,10 @@ console.log(g_MovementConfigurationSection.RenderConfigEntry().join("\n"));
 ```js
 const { ConfigSectionManager } = require("config/section");
 
-const g_RuntimeConfigurationSection = new ConfigSectionManager("Runtime controls", { Separator: "=", Width: 48 });
-console.log(JSON.stringify({ Name: g_RuntimeConfigurationSection.Name, Separator: g_RuntimeConfigurationSection.Separator, Width: g_RuntimeConfigurationSection.Width }));
+const RuntimeConfigurationSection = new ConfigSectionManager("Runtime controls", { Separator: "=", Width: 48 });
+console.log(JSON.stringify({ Name: RuntimeConfigurationSection.Name, Separator: RuntimeConfigurationSection.Separator, Width: RuntimeConfigurationSection.Width }));
 
-console.log(g_RuntimeConfigurationSection.RenderConfigEntry().join("\n"));
+console.log(RuntimeConfigurationSection.RenderConfigEntry().join("\n"));
 ```
 
 ### `CreateConfigSection`
@@ -65,8 +65,8 @@ console.log(g_RuntimeConfigurationSection.RenderConfigEntry().join("\n"));
 ```js
 const { CreateConfigSection } = require("config/section");
 
-const g_LoggingConfigurationSection = CreateConfigSection("Plugin logging", { Separator: "-", Width: 60 });
-console.log(g_LoggingConfigurationSection.RenderConfigEntry().join("\n"));
+const LoggingConfigurationSection = CreateConfigSection("Plugin logging", { Separator: "-", Width: 60 });
+console.log(LoggingConfigurationSection.RenderConfigEntry().join("\n"));
 ```
 
 ### `ConfigSectionManager.RenderConfigEntry`
@@ -75,10 +75,10 @@ console.log(g_LoggingConfigurationSection.RenderConfigEntry().join("\n"));
 const { ConfigSectionManager } = require("config/section");
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs_gameplay");
-const g_MovementConfigurationSection = new ConfigSectionManager("Movement", { Separator: "=", Width: 48 });
-const g_vecConfigurationLines = g_MovementConfigurationSection.RenderConfigEntry(g_ConfigurationManager);
-console.log(g_vecConfigurationLines.join("\n"));
+const ConfigurationManager = new ConfigManager("sourcejs_gameplay");
+const MovementConfigurationSection = new ConfigSectionManager("Movement", { Separator: "=", Width: 48 });
+const vecConfigurationLines = MovementConfigurationSection.RenderConfigEntry(ConfigurationManager);
+console.log(vecConfigurationLines.join("\n"));
 ```
 
 ## Safe use
@@ -87,7 +87,6 @@ console.log(g_vecConfigurationLines.join("\n"));
 - Width counts separator repetitions, not characters or display columns. Multi-character separators multiply the output length. Choose a bounded width appropriate for the application: passing integer validation does not guarantee that the resulting string fits the runtime's allocation limits.
 - Names are resolved once during construction using `ResolveConfigText` from [`config/cvar`](config-cvar.md). `GetTranslation()` takes precedence over `GetString()`; a translation error or non-string result does not trigger a fallback.
 - Public properties are live PascalCase fields, not snapshots or legacy prefixed aliases. Configure section state through constructor options: direct property writes are not revalidated during rendering and may change the output or throw. Each render returns a fresh array.
-- Pass `null`/`undefined` or omit the manager for `//`, or pass a non-array object whose `CommentPrefix` is a string. A real `ConfigManager` is accepted but not required; an invalid manager or prefix throws `TypeError`. There is no legacy prefixed-field fallback.
 - Names, separators, and comment prefixes are inserted without newline sanitization. Use trusted single-line strings when generating executable configuration files; embedded newlines can introduce uncommented text. Rendering only returns strings and does not write files or execute commands.
 
 ## Related files

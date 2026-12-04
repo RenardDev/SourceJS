@@ -222,6 +222,7 @@ function(SourceJSPrepareHL2SDKMSVCHeaders strOutputIncludeDirectories strOutputP
 	set(strGeneratedIncludeRoot "${CMAKE_CURRENT_BINARY_DIR}/sourcejs-hl2sdk-msvc")
 	set(strPreIncludeHeader "${strGeneratedIncludeRoot}/sourcejs_sdk_compatibility.h")
 	file(MAKE_DIRECTORY "${strGeneratedIncludeRoot}")
+
 	string(CONCAT strPreIncludeContent
 		"#pragma once\n"
 		"\n"
@@ -293,6 +294,7 @@ function(SourceJSPrepareHL2SDKMSVCHeaders strOutputIncludeDirectories strOutputP
 	set(strMathLibraryHeader "${strHL2SDKRoot}/public/mathlib/mathlib.h")
 	set(strMathLibraryPreIncludeHeader "${strGeneratedIncludeRoot}/sourcejs_sdk_early_mathlib.h")
 	file(REMOVE "${strMathLibraryPreIncludeHeader}")
+
 	if(EXISTS "${strMemoryHeader}")
 		file(READ "${strMemoryHeader}" strMemoryHeaderContent)
 		set(strMathLibraryHeaderContent "")
@@ -315,8 +317,10 @@ function(SourceJSPrepareHL2SDKMSVCHeaders strOutputIncludeDirectories strOutputP
 
 		if(bNeedsEarlyMathLibrary)
 			file(WRITE "${strMathLibraryPreIncludeHeader}"
-				"#pragma once\n\n"
-				"// Generated only: selected HL2SDK declares its swap helper in mathlib.\n\n"
+				"#pragma once\n"
+				"\n"
+				"// Generated only: selected HL2SDK declares its swap helper in mathlib.\n"
+				"\n"
 				"#include \"sourcejs_sdk_compatibility.h\"\n"
 				"#pragma push_macro(\"offsetof\")\n"
 				"#include \"mathlib/mathlib.h\"\n"
@@ -542,7 +546,17 @@ function(SourceJSPrepareLinuxX86Archive strOutputVariable strTargetName strSourc
 			string(REPLACE "= min( src - path, destSize - 1 )" "= std::min<std::ptrdiff_t>( src - path, destSize - 1 )" strStringSourceContents "${strStringSourceContents}")
 			if(NOT (strStringSourceContents STREQUAL strOriginalStringSourceContents))
 				set(strGeneratedStringSource "${CMAKE_CURRENT_BINARY_DIR}/${strObjectsTarget}/strtools.cpp")
-				file(GENERATE OUTPUT "${strGeneratedStringSource}" CONTENT "// Generated SDK compatibility source; do not edit.\n#include <algorithm>\n#include <cstddef>\n\nusing std::min;\nusing std::max;\n\n${strStringSourceContents}")
+				string(CONCAT strGeneratedStringSourceContents
+					"// Generated SDK compatibility source; do not edit.\n"
+					"#include <algorithm>\n"
+					"#include <cstddef>\n"
+					"\n"
+					"using std::min;\n"
+					"using std::max;\n"
+					"\n"
+					"${strStringSourceContents}"
+				)
+				file(GENERATE OUTPUT "${strGeneratedStringSource}" CONTENT "${strGeneratedStringSourceContents}")
 				list(REMOVE_ITEM vecSources "${strStringSource}")
 				list(APPEND vecSources "${strGeneratedStringSource}")
 			endif()
@@ -571,6 +585,7 @@ function(SourceJSPrepareLinuxX86Archive strOutputVariable strTargetName strSourc
 	add_custom_target(${strArchiveTarget} DEPENDS "${strPICArchive}")
 	add_dependencies(${strArchiveTarget} ${strObjectsTarget})
 	add_dependencies(${strTargetName} ${strArchiveTarget})
+
 	message(STATUS "Rebuilding selected Linux x86 ${strComponent} members with PIC: ${vecOriginalMembers}")
 	set(${strOutputVariable} "${strPICArchive}" PARENT_SCOPE)
 endfunction()
@@ -724,6 +739,7 @@ function(SourceJSBuildHL2SDKProtobuf25LinuxX86 strTargetName strSourceRoot)
 	add_library(${strLibraryTarget} STATIC ${vecProtobufSources})
 	set_target_properties(${strLibraryTarget} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
 	target_compile_options(${strLibraryTarget} PRIVATE -m32)
+
 	set(strConfigurationDirectory "${CMAKE_CURRENT_BINARY_DIR}/${strLibraryTarget}_configuration")
 	file(GENERATE OUTPUT "${strConfigurationDirectory}/config.h" CONTENT [=[// Generated protobuf 2.5 configuration for the Linux x86 SDK build.
 #pragma once
@@ -738,6 +754,7 @@ function(SourceJSBuildHL2SDKProtobuf25LinuxX86 strTargetName strSourceRoot)
 #define HASH_NAMESPACE __gnu_cxx
 #define HAVE_ZLIB 1
 ]=])
+
 	target_include_directories(${strLibraryTarget} PRIVATE "${strConfigurationDirectory}")
 	target_include_directories(${strLibraryTarget} PUBLIC "${strSourceRoot}")
 	find_package(Threads REQUIRED)
@@ -782,9 +799,11 @@ function(SourceJSBuildHL2SDKProtobuf strTargetName strSourceRoot strPlatform)
 	file(GENERATE OUTPUT "${strCheckedCodedStreamSource}" CONTENT "// Generated SDK compatibility source; do not edit.\n${strCodedStreamContents}")
 	list(REMOVE_ITEM vecProtobufSources "${strCodedStreamSource}")
 	list(APPEND vecProtobufSources "${strCheckedCodedStreamSource}")
+
 	add_library(${strLibraryTarget} STATIC ${vecProtobufSources})
 	set_target_properties(${strLibraryTarget} PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 	target_include_directories(${strLibraryTarget} PUBLIC "${strSourceRoot}")
+
 	set(strWireHeader "${strSourceRoot}/google/protobuf/wire_format_lite_inl.h")
 	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${strWireHeader}")
 	file(READ "${strWireHeader}" strWireHeaderContents)
@@ -958,6 +977,42 @@ function(SourceJSConfigureV8ABI strTargetName strV8Root strV8Configuration)
 	endforeach()
 endfunction()
 
+function(SourceJSEnableLinuxX86GNU2TLS strTargetName)
+	if(NOT CMAKE_READELF)
+		message(FATAL_ERROR "The GNU2 TLS V8 configuration requires readelf from the Linux toolchain.")
+	endif()
+
+	set(strVersionGuardPath "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${strTargetName}-GNU2TLS.cpp")
+	set(strVerifierPath "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/VerifySourceJSLinuxTLS.cmake")
+	set(strTargetFilePath "$<TARGET_FILE:${strTargetName}>")
+
+	# A retained RELRO reference records the libc requirement even with linkers that do not add it automatically.
+	file(GENERATE OUTPUT "${strVersionGuardPath}" CONTENT [=[
+
+asm(
+	".symver SourceJSGNU2TLSVersion, GLIBC_ABI_GNU2_TLS@GLIBC_ABI_GNU2_TLS\n"
+	".pushsection .data.rel.ro.sourcejs_gnu2_tls,\"awR\",@progbits\n"
+	".p2align 2\n"
+	".long SourceJSGNU2TLSVersion\n"
+	".popsection\n"
+);
+]=])
+	target_sources(${strTargetName} PRIVATE "${strVersionGuardPath}")
+	set_property(TARGET ${strTargetName} APPEND PROPERTY LINK_DEPENDS "${strVerifierPath}")
+	add_custom_command(TARGET ${strTargetName} POST_BUILD
+		COMMAND "${CMAKE_COMMAND}" "-DSOURCEJS_READELF=${CMAKE_READELF}" "-DSOURCEJS_ELF=${strTargetFilePath}" -P "${strVerifierPath}"
+		VERBATIM
+	)
+
+	# CMake can install from a build directory even if its last post-link check failed.
+	install(CODE "
+		execute_process(
+			COMMAND [==[${CMAKE_COMMAND}]==] [==[-DSOURCEJS_READELF=${CMAKE_READELF}]==] [==[-DSOURCEJS_ELF=${strTargetFilePath}]==] -P [==[${strVerifierPath}]==]
+			COMMAND_ERROR_IS_FATAL ANY
+		)
+	")
+endfunction()
+
 function(SourceJSLinkV8 strTargetName strV8Root strV8Configuration strPlatform)
 	if(strPlatform STREQUAL "windows")
 		SourceJSGetExistingPaths(vecV8Libraries "${strV8Root}/out/${strV8Configuration}/obj/v8_monolith.lib" "${strV8Root}/out/${strV8Configuration}/v8_monolith.lib")
@@ -980,8 +1035,12 @@ function(SourceJSInstallPackage strTargetName)
 	install(TARGETS ${strTargetName} LIBRARY DESTINATION addons/sourcejs/bin RUNTIME DESTINATION addons/sourcejs/bin)
 
 	install(FILES packaging/sourcejs.vdf DESTINATION addons)
+	install(FILES LICENSE DESTINATION addons/sourcejs)
 	install(FILES "${strPackageManifestPath}" DESTINATION addons/sourcejs)
-	install(DIRECTORY docs/ DESTINATION addons/sourcejs/docs/sourcejs)
+	install(DIRECTORY docs/ DESTINATION addons/sourcejs/docs/sourcejs
+		PATTERN "mcp-implementation-plan.md" EXCLUDE
+		PATTERN "implementation-roadmap.md" EXCLUDE
+	)
 	install(DIRECTORY packages/sourcejs/ DESTINATION addons/sourcejs/packages/sourcejs)
 	install(DIRECTORY examples/plugins/ DESTINATION addons/sourcejs/plugins)
 	install(DIRECTORY packaging/runtime/addons/sourcejs/extensions/ DESTINATION addons/sourcejs/extensions)
@@ -998,8 +1057,8 @@ function(SourceJSInstallPackage strTargetName)
 		PATTERN "sm-tf2.games.txt" EXCLUDE
 	)
 	install(DIRECTORY packaging/runtime/addons/sourcejs/data/ DESTINATION addons/sourcejs/data)
-	install(DIRECTORY packaging/runtime/cfg/sourcejs/ DESTINATION cfg/sourcejs)
-	install(DIRECTORY packaging/runtime/logs/sourcejs/ DESTINATION logs/sourcejs)
-	install(DIRECTORY packaging/runtime/resource/sourcejs/ DESTINATION resource/sourcejs)
-	install(DIRECTORY packaging/runtime/sound/sourcejs/ DESTINATION sound/sourcejs)
+	install(DIRECTORY packaging/runtime/addons/sourcejs/configs/ DESTINATION addons/sourcejs/configs)
+	# The package needs an empty log directory, not logs left by a local test server.
+	install(FILES packaging/runtime/addons/sourcejs/logs/.keep DESTINATION addons/sourcejs/logs)
+	install(DIRECTORY packaging/runtime/addons/sourcejs/translations/ DESTINATION addons/sourcejs/translations)
 endfunction()

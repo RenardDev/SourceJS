@@ -124,7 +124,8 @@ function CheckContracts(strSource) {
 
 		// The local setter returns checked status to its owning V8 boundary, rather than rethrowing independently.
 		const strProtectedBody = strDefinition.slice(nFrame).replace(/^\t{3}auto const (?:DefineString|DefineFunction) = [^\n]+\{\n[\s\S]*?^\t{3}\};/gm, "");
-		for (const vecGuardMatch of strProtectedBody.matchAll(/^(\t{3,})if \([^\n]+\) \{\n((?:\1\t[^\n]*\n)+)\1\}/gm)) {
+		const GuardPattern = /^(\t{3,})if \([^\n]+(?:\n\1\t(?:&&|\|\|) [^\n]+)*\) \{\n((?:\1\t[^\n]*\n)+)\1\}/gm;
+		for (const vecGuardMatch of strProtectedBody.matchAll(GuardPattern)) {
 			if (/return(?: \{\}| false)?;/.test(vecGuardMatch[0])) {
 				if (Boundary.Name === "HasPhraseCallback") {
 					const Sentinel = g_vecHasPhraseSentinels.find(Entry => vecGuardMatch[0].includes("if (" + Entry.Condition + ")"));

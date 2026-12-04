@@ -46,12 +46,14 @@ namespace Fixture {
 		std::size_t m_unAllocatorOwners;
 		std::size_t m_unScopeDepth;
 		std::size_t m_unGlobalHandles;
+		std::size_t m_unIsolateShutdownNotifications;
 		std::size_t m_unPlatformDisposals;
 		std::size_t m_unV8Disposals;
 		std::size_t m_unV8Initializations;
 		bool m_bPlatformRegistered;
 		bool m_bV8Live;
 		bool m_bIsolateLive;
+		bool m_bIsolateShutdownNotified;
 		bool m_bBadOrder;
 		bool m_bRejectDisposal;
 		bool m_bThrowDuringShutdown;
@@ -237,12 +239,13 @@ namespace v8 {
 		}
 
 		Fixture::g_State.m_bIsolateLive = true;
+		Fixture::g_State.m_bIsolateShutdownNotified = false;
 
 		return &g_Isolate;
 	}
 
 	void Isolate::Dispose() noexcept {
-		Fixture::g_State.m_bBadOrder |= !Fixture::g_State.m_bIsolateLive || (Fixture::g_State.m_unScopeDepth != 0) || (Fixture::g_State.m_unGlobalHandles != 0);
+		Fixture::g_State.m_bBadOrder |= !Fixture::g_State.m_bIsolateLive || !Fixture::g_State.m_bIsolateShutdownNotified || (Fixture::g_State.m_unScopeDepth != 0) || (Fixture::g_State.m_unGlobalHandles != 0);
 		Fixture::g_State.m_bIsolateLive = false;
 	}
 
@@ -325,6 +328,13 @@ namespace v8 {
 			}
 
 			return std::make_unique<Platform>();
+		}
+
+		void NotifyIsolateShutdown(Platform* const pPlatform, Isolate* const pIsolate) {
+			Fixture::State& State = Fixture::g_State;
+			State.m_bBadOrder |= !pPlatform || (pIsolate != &g_Isolate) || !State.m_bPlatformRegistered || !State.m_bV8Live || !State.m_bIsolateLive || State.m_bIsolateShutdownNotified || (State.m_unScopeDepth != 0) || (State.m_unGlobalHandles != 0);
+			State.m_bIsolateShutdownNotified = true;
+			++State.m_unIsolateShutdownNotifications;
 		}
 	} // namespace platform
 } // namespace v8
@@ -420,6 +430,7 @@ namespace SourceJS {
 	void V8Runtime::ReleaseForFixture() {
 		m_V8Context.Reset();
 		m_SourceJSObject.Reset();
+		v8::platform::NotifyIsolateShutdown(m_pPlatform.get(), m_pIsolate);
 		m_pIsolate->Dispose();
 		m_pIsolate = nullptr;
 		Fixture::Require(v8::V8::Dispose(), "fixture V8 disposal");
@@ -475,6 +486,8 @@ namespace Fixture {
 
 		const std::size_t unExpectedPlatformDisposals = (FailureStage > Stage::RegisterPlatform) ? 1 : 0;
 		const std::size_t unExpectedV8Disposals = (FailureStage > Stage::V8) ? 1 : 0;
+		const std::size_t unExpectedIsolateShutdownNotifications = (FailureStage > Stage::Isolate) ? 1 : 0;
+		Require(g_State.m_unIsolateShutdownNotifications == unExpectedIsolateShutdownNotifications, "only acquired isolates notify the live platform before disposal");
 		Require(g_State.m_unPlatformDisposals == unExpectedPlatformDisposals, "only successfully registered platform is disposed");
 		Require(g_State.m_unV8Disposals == unExpectedV8Disposals, "only successfully initialized V8 is disposed");
 

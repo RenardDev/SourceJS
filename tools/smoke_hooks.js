@@ -1972,6 +1972,10 @@ function VerifyExceptionDocumentationCleanupFailures(vecExamples) {
 							vecCollections.push(this);
 						}
 
+						includes(Callback) {
+							return this.Callbacks.includes(Callback);
+						}
+
 						get length() {
 							return this.Callbacks.length;
 						}

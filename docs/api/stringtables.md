@@ -1,14 +1,15 @@
 # `require("stringtables")`
 
-> Warning: this reference is intentionally detailed. Use the contents list to open only the table or
-> download-ownership workflow needed for the current task.
+Use the contents to find the native table, string access or download tracking
+workflow.
 
-`stringtables` exposes the engine's current `INetworkStringTableContainer`, live native table descriptors, string
-access and downloadables restoration. Its `Downloadables` sets coordinate shared paths within this package instance
-in one plugin context. The native restoration collection is shared and does not reference-count owners across plugins.
+`stringtables` exposes the engine's current `INetworkStringTableContainer`,
+live table records, and operations for table strings and downloadable paths.
+Its `Downloadables` sets coordinate path ownership within one plugin context.
+All plugin contexts share the native restore list.
 
-String-table entries generally cannot be removed while a table is running. Download untracking changes SourceJS
-restoration ownership; it does not erase the already-networked string from the current table.
+Untracking a download changes which paths SourceJS restores. The entry stays
+in the current engine table until the engine recreates it.
 
 ## Contents
 
@@ -38,23 +39,23 @@ const {
 	STRING_TABLES,
 	StringTable,
 	StringTableContainer,
-	AddString,
 	AddDownloadable,
 	AddDownloadableDirectory,
-	HasDownloadable,
+	AddString,
+	Find,
+	GetAll,
 	GetDownloadableIndex,
 	GetDownloadablesList,
-	RestoreDownloadables,
 	GetDownloadablesTable,
-	GetTrackedDownloadables,
-	UntrackDownloadable,
-	UntrackDownloadableDirectory,
-	Find,
 	GetRequiredString,
 	GetString,
 	GetStringUserData,
+	GetTrackedDownloadables,
+	HasDownloadable,
+	RestoreDownloadables,
 	SetStringUserData,
-	GetAll,
+	UntrackDownloadable,
+	UntrackDownloadableDirectory,
 } = require("stringtables");
 ```
 
@@ -62,109 +63,129 @@ const {
 
 | Export | Kind | Purpose |
 | --- | --- | --- |
-| `INVALID_STRING_TABLE` | Number | Missing table sentinel, `-1`. |
-| `INVALID_STRING_INDEX` | Number | Missing string sentinel, `-1`. |
-| `DOWNLOADABLES_TABLE_NAME` | String | Native downloadables table name, `"downloadables"`. |
+| `INVALID_STRING_TABLE` | `number` | Missing table sentinel, `-1`. |
+| `INVALID_STRING_INDEX` | `number` | Missing string sentinel, `-1`. |
+| `DOWNLOADABLES_TABLE_NAME` | `string` | Native downloadables table name, `"downloadables"`. |
 | `STRING_TABLES` | `StringTableContainer` | Shared high-level table container. |
 | `DOWNLOADABLES` | `Downloadables` | Shared package-owned path set for this plugin context. |
 | [`StringTable`](#stringtable) | Class | Live wrapper around one native table descriptor. |
 | [`StringTableContainer`](#stringtablecontainer) | Class | Stateless table discovery and forwarding facade. |
 | [`Downloadables`](#downloadables) | Class | Set-compatible plugin path owner with restoration. |
-| `GetAll()` | Function | Returns a fresh array of current native descriptors. |
+| `GetAll()` | Function | Returns a copied array of records that borrow the current native tables. |
 | `Find(strTableName)` | Function | Returns the current native descriptor or `null`. |
 | `GetString(TableValue, nStringIndex)` | Function | Returns the current string or `null`. |
 | `GetRequiredString(TableValue, unStringIndex)` | Function | Returns the required string or throws. |
-| `AddString(TableValue, strStringValue)` | Function | Adds/finds a string and returns its index or `-1`. |
+| `AddString(TableValue, strStringValue)` | Function | Finds or adds a string and returns its index or `-1`. |
 | `GetStringUserData(TableValue, nStringIndex)` | Function | Copies the entry's binary user data into a new `Uint8Array`, or returns `null`. |
 | `SetStringUserData(TableValue, nStringIndex, arrBytes)` | Function | Replaces existing binary user data with an equal-length `Uint8Array`; returns whether the write was performed. |
-| `GetDownloadablesTable()` | Function | Returns the current native downloadables descriptor. |
-| `GetDownloadablesList()` | Function | Returns a fresh current table-entry array. |
-| `GetTrackedDownloadables()` | Function | Returns a fresh SourceJS restoration array. |
+| `GetDownloadablesTable()` | Function | Returns a record that borrows the current native downloadables table. |
+| `GetDownloadablesList()` | Function | Returns a copied array of the current table strings. |
+| `GetTrackedDownloadables()` | Function | Returns a copied array of paths tracked for restoration. |
 | `GetDownloadableIndex(strPath)` | Function | Returns the normalized current table index or `-1`. |
 | `HasDownloadable(strPath)` | Function | Tests normalized current table membership. |
-| `AddDownloadable(strPath)` | Function | Adds and tracks one normalized path; returns its index. |
-| `AddDownloadableDirectory(strPath, bRecursive = true)` | Function | Adds physical files and returns their normalized paths. |
+| `AddDownloadable(strPath)` | Function | Finds or adds a normalized path and tracks it. Returns its index or `-1`. |
+| `AddDownloadableDirectory(strPath, bRecursive = true)` | Function | Adds paths for enumerated files and returns the normalized paths successfully tracked. |
 | `UntrackDownloadable(strPath)` | Function | Stops restoring one path; returns whether it was tracked. |
-| `UntrackDownloadableDirectory(strPath)` | Function | Stops restoring matching directory paths; returns a count. |
-| `RestoreDownloadables()` | Function | Re-adds tracked paths and returns the restored count. |
+| `UntrackDownloadableDirectory(strPath)` | Function | Removes matching restore entries and returns the number removed. |
+| `RestoreDownloadables()` | Function | Returns the number of tracked paths successfully found or added in the current table. |
 
 ## Native Table Records
 
-`GetAll()`, `Find(strTableName)` and `GetDownloadablesTable()` return native JavaScript objects with native data properties
-backed by V8 getter callbacks over the particular borrowed `INetworkStringTable`. These objects are neither field snapshots
-nor lookups that retarget to a replacement table. Reflection returns data descriptors with `value`/`writable`, not `get`/`set`.
-Obtaining a property descriptor invokes the native getter; its captured `value` is a snapshot.
+`GetAll()`, `Find(strTableName)` and `GetDownloadablesTable()` expose table
+records backed by V8 getter callbacks. Each record reads the current fields of
+the specific engine-owned `INetworkStringTable` it borrowed at creation. Its
+properties are enumerable, read-only and non-configurable. Reflection invokes
+the native getter and returns a data descriptor with `writable: false` and a
+copy of the current property value.
 
-These enumerable properties are read-only and cannot be deleted. A descriptor borrows its engine-owned table;
-neither the descriptor nor a `StringTable` wrapper keeps that table alive. Discard descriptors and wrappers before
-the engine destroys or recreates its string tables, and reacquire them afterward. Do not read their properties,
-including `Valid`, after teardown: the native getter has no table-generation or stale-address check.
+Discard records and `StringTable` wrappers before the engine destroys or
+recreates its tables. Resolve the current tables again afterward. The native
+fields and wrapper properties, including `Valid`, can access expired native
+storage after teardown.
 
 | Field | Type | Purpose |
 | --- | --- | --- |
 | `Address` | `bigint` | Exact address of the borrowed native table. |
-| `Name` | String | Borrowed table name. |
-| `ID` | Number | Borrowed table's container ID. |
-| `StringCount` | Number | Current number of strings. |
-| `MaximumStringCount` | Number | Current table capacity. |
+| `Name` | `string` | Borrowed table name. |
+| `ID` | `number` | Borrowed table's container ID. |
+| `StringCount` | `number` | Current number of strings. |
+| `MaximumStringCount` | `number` | Current table capacity. |
 
-The `TableValue` argument accepted by root get/add functions may be a non-empty table-name string, a `StringTable`, or an
-object with a string `Name` field. Each operation reads that name once and passes the checked value to the native call;
-an accessor exception propagates unchanged without performing the native operation. Native validation still rejects an empty name.
+Root table operations accept `TableValue` as a non-empty table name,
+`StringTable`, or object with a string `Name` field. They read the name once
+and forward it to the native call. A throwing accessor stops the call and its
+exception propagates unchanged. The native operation requires a non-empty
+name.
 
 ## Root Table Operations
 
-Both user-data operations run on the game thread and accept an int32 string index. Missing tables,
-missing entries and entries without user data return `null` on read and `false` on write.
-The SDK does not expose fixed-width table schemas, so the setter also returns `false` for a different
-length. It does not create or clear a payload. It rejects invalid arguments, detached buffers and
-shared buffers. It copies only the supplied view, including embedded zero bytes. Mutating the input
-after a write, or mutating the result of a read, does not modify the table. Only write data for which
-you know the table's binary format; changes can replicate to clients.
+Both user-data operations run on the game thread and accept an int32 string
+index. A missing table, entry or payload returns `null` on read and `false` on
+write. The SDK lacks fixed-width table schema information. The setter replaces
+an existing payload only when the view has the same length. It rejects invalid
+arguments, detached buffers and shared buffers. It copies only the supplied
+view, including embedded zero bytes. The view and any array returned by a read
+are independent of table storage. Write only data whose layout your plugin
+owns. Changes can replicate to clients.
 
-Use the named imports from `stringtables` below. `Table` is a live table returned by `Find(strTableName)`; continue only if the table exists. The write example is for a plugin-owned entry whose first byte is a flag.
+This example assumes the caller owns the entry and its first byte is a flag.
+It returns `false` when the table or payload is unavailable, or when the
+native setter declines the write.
 
-| Use | Example |
-| --- | --- |
-| Exclude the SDK's invalid table-ID sentinel. | `const bValidTableID = (Table.ID !== INVALID_STRING_TABLE);` |
-| Read a detached copy of the entry at verified index `nStringIndex`. | `const arrBytes = GetStringUserData(Table, nStringIndex);` |
-| Set the flag only when the entry has a nonempty payload. | `const bWritten = (arrBytes?.length > 0) && SetStringUserData(Table, nStringIndex, arrBytes.map((unValue, unByteIndex) => (unByteIndex === 0) ? 1 : unValue));` |
-
-Adding a string is normally permanent for the current table lifetime.
-Use a caller-owned value that the plugin really intends to network:
+Adding a string is normally permanent for the current table lifetime. Pass a
+caller-owned value that the plugin intends to network.
 
 ```js
 const {
 	INVALID_STRING_INDEX,
+	INVALID_STRING_TABLE,
 	AddString,
 	Find,
+	GetAll,
 	GetRequiredString,
 	GetString,
-	GetAll,
+	GetStringUserData,
+	SetStringUserData,
 } = require("stringtables");
 
-function InspectAndAddString(strTableName, strValue) {
+function SetOwnedEntryFlag(strTableName, nStringIndex) {
+	const Table = Find(strTableName);
+	if ((Table === null) || (Table.ID === INVALID_STRING_TABLE)) {
+		return false;
+	}
+
+	const arrBytes = GetStringUserData(Table, nStringIndex);
+	if ((arrBytes === null) || (arrBytes.length === 0)) {
+		return false;
+	}
+
+	arrBytes[0] = 0x01;
+
+	return SetStringUserData(Table, nStringIndex, arrBytes);
+}
+
+function InspectAndAddString(strTableName, strStringValue) {
 	const vecTables = GetAll();
 	const Table = Find(strTableName);
 	if (Table === null) {
 		throw new Error(`String table is unavailable: ${strTableName}`);
 	}
 
-	const nIndex = AddString(Table, strValue);
-	if (nIndex === INVALID_STRING_INDEX) {
-		throw new Error(`String could not be added to ${strTableName}: ${strValue}`);
+	const nStringIndex = AddString(Table, strStringValue);
+	if (nStringIndex === INVALID_STRING_INDEX) {
+		throw new Error(`String could not be added to ${strTableName}: ${strStringValue}`);
 	}
 
 	const vecTableNames = [];
-	for (const Entry of vecTables) {
-		vecTableNames.push(Entry.Name);
+	for (const TableRecord of vecTables) {
+		vecTableNames.push(TableRecord.Name);
 	}
 
 	return {
-		Index: nIndex,
+		Index: nStringIndex,
 		Table,
-		RequiredValue: GetRequiredString(strTableName, nIndex),
-		Value: GetString(Table, nIndex),
+		RequiredValue: GetRequiredString(strTableName, nStringIndex),
+		Value: GetString(Table, nStringIndex),
 		TableNames: vecTableNames,
 	};
 }
@@ -172,14 +193,14 @@ function InspectAndAddString(strTableName, strValue) {
 module.exports = { InspectAndAddString };
 ```
 
-`GetString(TableValue, nStringIndex)` accepts only a signed 32-bit integral Number, without coercion. It returns `null`
+`GetString(TableValue, nStringIndex)` accepts only a signed 32-bit integral `number`, without coercion. It returns `null`
 for a missing table, a negative index or an index outside the table; malformed arguments and unavailable native support throw.
 `GetRequiredString(TableValue, unStringIndex)` is appropriate when absence is a plugin error and forwards the native exception.
 
 The native `GetString`, `GetRequiredString` and `AddString` operations reject table names that
 cannot be encoded as UTF-8 or contain embedded NUL. `AddString` applies the same
 check to the value before changing the engine table; an empty value remains
-permitted. Required reads accept only a finite, nonnegative integral Number
+permitted. Required reads accept only a finite, nonnegative integral `number`
 within the native signed `int` range, without numeric coercion. Missing tables,
 out-of-range indices, and null or empty native entries throw for a required read.
 Conversion and result-construction failures preserve an existing JavaScript
@@ -193,36 +214,37 @@ exception rather than replacing it with an absence result.
 new StringTable(StringTableValue)
 ```
 
-A name is resolved immediately and must exist.
-A descriptor must be an object with a positive `bigint` `Address`; construction reads that address once, but does not
-validate the remaining descriptor fields or acquire native ownership. Subsequent property reads still reach the descriptor.
-Constructing from another `StringTable` shares its underlying live native descriptor.
+A string argument must name an existing table. Construction resolves the
+name immediately. For an object argument it reads `Address` once and requires
+a positive `bigint`. The remaining fields are read when accessed. Constructing
+from another `StringTable` reuses its record. All wrappers share the native
+lifetime of the borrowed table.
 
 ### Properties
 
 | Property | Purpose |
 | --- | --- |
-| `Address` | Current exact native `bigint` address. |
+| `Address` | Borrowed native table address as a `bigint`. |
 | `Name` | Current native table name. |
 | `ID` | Current table ID. |
 | `StringCount` | Current string count. |
 | `MaximumStringCount` | Current capacity. |
 | `Length` | Current `StringCount`. |
-| `Valid` | Tests only `Address !== 0n` and `ID !== INVALID_STRING_TABLE`; not a lifetime, schema or native-capability check. |
+| `Valid` | Checks the address and ID sentinels. Read it only while the native table is alive. |
 
 ### Methods And Iterators
 
 | Method | Result |
 | --- | --- |
 | `Get(nStringIndex)` | Current string or `null`, using the table's `Name`. |
-| `Add(strStringValue)` | Added or existing index, using the table's `Name`. |
+| `Add(strStringValue)` | Adds or finds a string by the table's `Name`. Returns the index or `INVALID_STRING_INDEX`. |
 | `GetStringUserData(nStringIndex)` | Copies the entry's binary user data, or returns `null`. |
-| `SetStringUserData(nStringIndex, arrBytes)` | Replaces an existing payload with an equal-length byte view. |
+| `SetStringUserData(nStringIndex, arrBytes)` | Returns whether the setter replaced the existing equal-length payload. |
 | `IndexOf(strStringValue)` | First exact string match or `INVALID_STRING_INDEX`; rejects non-string values. |
 | `Has(strStringValue)` | Whether the table currently contains the string. |
-| `GetKeys()` | Generator of nonnegative indexes; reads `Length` again at each iteration, not a length snapshot. |
+| `GetKeys()` | Generator of nonnegative indexes. Reads `Length` again at each iteration. |
 | `GetValues()` | Generator of non-null current strings. |
-| `GetEntries()` | Generator of current `[unStringIndex, strStringValue]` pairs; `strStringValue` may be `null`, unlike `GetValues()`. |
+| `GetEntries()` | Generator of current `[unStringIndex, strStringValue]` pairs. `strStringValue` can be `null`. |
 | `[Symbol.iterator]()` | Same iterator as `GetValues()`. |
 
 ```js
@@ -237,24 +259,24 @@ function CollectValues(Iterable) {
 	return vecCollectedValues;
 }
 
-function InspectWrappedTable(strTableName, strValue) {
+function InspectWrappedTable(strTableName, strStringValue) {
 	const Table = new StringTable(strTableName);
 	const SharedWrapper = new StringTable(Table);
 	const unInitialLength = Table.Length;
-	const nIndex = Table.Add(strValue);
+	const nStringIndex = Table.Add(strStringValue);
 
 	return {
-		HasValue: Table.Has(strValue),
+		HasValue: Table.Has(strStringValue),
 		LengthChanged: Table.Length >= unInitialLength,
 		Valid: Table.Valid,
-		Index: nIndex,
-		IndexOfValue: Table.IndexOf(strValue),
+		Index: nStringIndex,
+		IndexOfValue: Table.IndexOf(strStringValue),
 		Address: Table.Address,
 		SharedAddress: SharedWrapper.Address,
 		Name: Table.Name,
 		Length: Table.Length,
 		MaximumStringCount: Table.MaximumStringCount,
-		Value: Table.Get(nIndex),
+		Value: Table.Get(nStringIndex),
 		Entries: CollectValues(Table.GetEntries()),
 		IteratedValues: CollectValues(Table),
 		Keys: CollectValues(Table.GetKeys()),
@@ -265,29 +287,33 @@ function InspectWrappedTable(strTableName, strValue) {
 module.exports = { InspectWrappedTable };
 ```
 
-Every property read reaches the retained descriptor. `Get` and `Add` instead resolve the current table by that descriptor's
-`Name`, not its `Address`. An add is visible through existing wrappers while their borrowed table remains alive; this is not
-permission to reuse a wrapper after table recreation. Discard and reacquire wrappers as described above.
+The result's `LengthChanged` field checks whether the length stayed the same
+or increased. Use `Index` to check whether the add succeeded.
+
+Properties read the retained record. Entry operations first read its `Name`
+and resolve the table by that name. Consume the iterators while the borrowed
+native table remains alive.
 
 ## `StringTableContainer`
 
-`new StringTableContainer()` creates a stateless facade. `STRING_TABLES` is the shared instance.
+`new StringTableContainer()` creates a stateless wrapper for table discovery
+and access. `STRING_TABLES` is the shared instance.
 
 | Member | Result |
 | --- | --- |
 | `Length` | Current count obtained by allocating a fresh native-descriptor array and reading its length. |
-| `GetAll()` | Fresh `StringTable` wrappers. |
-| `GetNames()` | Fresh table-name array. |
+| `GetAll()` | New array of `StringTable` wrappers. |
+| `GetNames()` | New array of table names. |
 | `Find(strTableName)` | `StringTable` or `null`. |
-| `FindByID(nTableID)` | Requires a safe-integer Number; returns `StringTable` or `null`, including for an unmatched negative ID. |
+| `FindByID(nTableID)` | Requires a safe-integer `number`. Returns a `StringTable` for the first exact ID match or `null`. |
 | `Has(strTableName)` | Current table membership. |
-| `GetString(TableValue, nStringIndex)` | Root optional-get forwarding. |
-| `GetRequiredString(TableValue, unStringIndex)` | Root required-get forwarding. |
-| `AddString(TableValue, strStringValue)` | Root add forwarding. |
-| `GetStringUserData(TableValue, nStringIndex)` | Root binary read forwarding. |
-| `SetStringUserData(TableValue, nStringIndex, arrBytes)` | Root binary write forwarding. |
+| `GetString(TableValue, nStringIndex)` | Current string or `null`, via root `GetString()`. |
+| `GetRequiredString(TableValue, unStringIndex)` | Required string or exception, via root `GetRequiredString()`. |
+| `AddString(TableValue, strStringValue)` | Index or `INVALID_STRING_INDEX`, via root `AddString()`. |
+| `GetStringUserData(TableValue, nStringIndex)` | Copied binary payload or `null`. |
+| `SetStringUserData(TableValue, nStringIndex, arrBytes)` | Whether the existing binary payload was replaced. |
 | `GetDownloadables` | Property getter that allocates a current wrapper for `DOWNLOADABLES_TABLE_NAME`, or returns `null`. |
-| `[Symbol.iterator]()` | Iterator over a fresh wrapper list. |
+| `[Symbol.iterator]()` | Iterator over a new array of wrappers. |
 
 ```js
 const {
@@ -296,14 +322,14 @@ const {
 	StringTableContainer,
 } = require("stringtables");
 
-function InspectStringTableContainer(strValue) {
+function InspectStringTableContainer(strStringValue) {
 	const Container = new StringTableContainer();
 	const Downloadables = Container.Find(DOWNLOADABLES_TABLE_NAME);
 	if (Downloadables === null) {
 		throw new Error("The downloadables string table is unavailable.");
 	}
 
-	const nIndex = Container.AddString(Downloadables, strValue);
+	const nStringIndex = Container.AddString(Downloadables, strStringValue);
 	const vecIteratedTables = [];
 	for (const Table of Container) {
 		vecIteratedTables.push(Table);
@@ -317,9 +343,9 @@ function InspectStringTableContainer(strValue) {
 		FoundByID: Container.FindByID(Downloadables.ID),
 		SharedDownloads: STRING_TABLES.GetDownloadables,
 		Length: Container.Length,
-		Index: nIndex,
-		RequiredValue: Container.GetRequiredString(Downloadables, nIndex),
-		Value: Container.GetString(Downloadables, nIndex),
+		Index: nStringIndex,
+		RequiredValue: Container.GetRequiredString(Downloadables, nStringIndex),
+		Value: Container.GetString(Downloadables, nStringIndex),
 		IteratedTables: vecIteratedTables,
 	};
 }
@@ -327,33 +353,38 @@ function InspectStringTableContainer(strValue) {
 module.exports = { InspectStringTableContainer };
 ```
 
-Wrapper arrays are fresh, but each wrapper borrows its own native descriptor. The container iterator snapshots the wrapper
-list, not table fields. The allocating `Length` and `GetDownloadables` getters retain their established public API names;
-do not treat them as allocation-free queries or as lifetime-safe caches.
+The example returns wrappers that borrow engine-owned tables. Read them
+within the current table lifetime. The iterator captures a new array of
+wrappers, whose properties continue reading live fields. `Length` enumerates
+the tables and `GetDownloadables` constructs a wrapper when the table exists.
 
 ## Downloadable Path Normalization
 
-The JavaScript facade first requires a string, applies Unicode `trim()`, replaces backslashes with `/`, collapses repeated
-slashes and removes the case-insensitive `GAME_ROOT` prefix captured when the module loads, followed by `/`. Leading `./`
-and `/` segments are then removed. A usual result is `"materials/sourcejs/logo.vmt"`; trailing slashes and `..` segments are not resolved or rejected.
+The JavaScript wrapper requires a string, applies Unicode `trim()`, replaces
+backslashes with `/` and collapses repeated slashes. It removes the normalized
+`GAME_ROOT` prefix followed by `/` using a case-insensitive comparison. It
+then strips leading `./` segments and leading `/` separators. Pass a canonical
+engine-relative path such as `materials/sourcejs/logo.vmt`. Trailing slashes
+and parent segments can remain.
 
-After this JavaScript normalization, the native path normalizer rejects embedded NUL before its own trimming or filesystem
-operations. `GetDownloadableIndex` checks the complete UTF-8 path before lookup;
-encoding/NUL failures throw instead of looking up a truncated path.
+The native bridge checks the complete UTF-8 path before lookup or enumeration
+and throws on embedded NUL or a failed conversion. It decodes physical paths
+as UTF-8. Filesystem-relative results and enumerated names use UTF-8 with `/`
+separators.
 
-Native physical-path operations decode UTF-8 independently of the Windows narrow code page. Filesystem-relative results
-and enumerated filenames are encoded back to UTF-8; engine-relative paths use `/` separators.
-
-Normalization does not verify that a single file exists or enforce filesystem containment. `AddDownloadableDirectory(strPath, bRecursive = true)`
-enumerates physical regular files synchronously on the game thread after facade normalization. Relative directories resolve from the
-game root; traversal and symlink paths are not a sandbox. `false` excludes nested files; omission or explicit `undefined` selects the
-JavaScript default `true`, while other non-booleans throw. An absent or non-directory path returns an empty array.
+Normalization is a spelling conversion. The caller must choose a trusted
+path and account for filesystem resolution. `AddDownloadableDirectory(strPath, bRecursive = true)`
+enumerates regular files synchronously on the game thread. Relative directories
+use the game root as their base. Pass `false` for direct children only. Omit
+`bRecursive` or pass `undefined` for the default `true`. Other non-boolean
+values throw. An absent or non-directory path returns an empty array.
 
 ## Direct Download Tracking
 
-Direct functions use one native SourceJS tracking collection without per-plugin ownership or reference counts. The controllers below
-are suitable only when their paths are exclusively managed: untracking a shared path can remove another plugin's restoration tracking.
-For multiple owners within this package instance, use `Downloadables`; it cannot coordinate direct calls or other plugin contexts.
+Direct tracking uses a process-wide native list. Use these controllers only
+for paths they manage exclusively. Untracking also removes entries created by
+other plugins. `Downloadables` coordinates cooperating sets within one plugin
+context. Direct calls still affect the shared list.
 
 ```js
 const {
@@ -370,28 +401,28 @@ const {
 	UntrackDownloadableDirectory,
 } = require("stringtables");
 
-function TrackDownloadFile(strPath) {
-	const nIndex = AddDownloadable(strPath);
-	if (nIndex === INVALID_STRING_INDEX) {
-		throw new Error(`Downloadable could not be added: ${strPath}`);
+function TrackDownloadFile(strDownloadableFilePath) {
+	const nAddedDownloadableIndex = AddDownloadable(strDownloadableFilePath);
+	if (nAddedDownloadableIndex === INVALID_STRING_INDEX) {
+		throw new Error(`Downloadable could not be added: ${strDownloadableFilePath}`);
 	}
 
 	return {
-		Index: nIndex,
+		Index: nAddedDownloadableIndex,
 		Inspect() {
-			const nCurrentIndex = GetDownloadableIndex(strPath);
-			const vecCurrentPaths = GetDownloadablesList();
-			const vecTrackedPaths = GetTrackedDownloadables();
-			let strNormalizedPath = null;
+			const nCurrentDownloadableIndex = GetDownloadableIndex(strDownloadableFilePath);
+			const vecCurrentDownloadableFilePaths = GetDownloadablesList();
+			const vecTrackedDownloadableFilePaths = GetTrackedDownloadables();
+			let strStoredDownloadableFilePath = null;
 			let bTracked = false;
 
-			if ((nCurrentIndex !== INVALID_STRING_INDEX) && (nCurrentIndex < vecCurrentPaths.length)) {
-				strNormalizedPath = vecCurrentPaths[nCurrentIndex];
+			if ((nCurrentDownloadableIndex !== INVALID_STRING_INDEX) && (nCurrentDownloadableIndex < vecCurrentDownloadableFilePaths.length)) {
+				strStoredDownloadableFilePath = vecCurrentDownloadableFilePaths[nCurrentDownloadableIndex];
 			}
 
-			if (strNormalizedPath !== null) {
-				for (const strTrackedPath of vecTrackedPaths) {
-					if (strTrackedPath === strNormalizedPath) {
+			if (strStoredDownloadableFilePath !== null) {
+				for (const strTrackedDownloadableFilePath of vecTrackedDownloadableFilePaths) {
+					if (strTrackedDownloadableFilePath === strStoredDownloadableFilePath) {
 						bTracked = true;
 						break;
 					}
@@ -399,10 +430,10 @@ function TrackDownloadFile(strPath) {
 			}
 
 			return {
-				HasPath: HasDownloadable(strPath),
-				Index: nCurrentIndex,
-				Listed: strNormalizedPath !== null,
-				Path: strNormalizedPath,
+				HasPath: HasDownloadable(strDownloadableFilePath),
+				Index: nCurrentDownloadableIndex,
+				Listed: strStoredDownloadableFilePath !== null,
+				Path: strStoredDownloadableFilePath,
 				Table: GetDownloadablesTable(),
 				Tracked: bTracked,
 			};
@@ -411,18 +442,18 @@ function TrackDownloadFile(strPath) {
 			return RestoreDownloadables();
 		},
 		Dispose() {
-			return UntrackDownloadable(strPath);
+			return UntrackDownloadable(strDownloadableFilePath);
 		},
 	};
 }
 
-function TrackDownloadDirectory(strDirectory, bRecursive = true) {
-	const vecPaths = AddDownloadableDirectory(strDirectory, bRecursive);
+function TrackDownloadDirectory(strDownloadableDirectoryPath, bRecursiveTraversal = true) {
+	const vecDownloadableFilePaths = AddDownloadableDirectory(strDownloadableDirectoryPath, bRecursiveTraversal);
 
 	return {
-		Paths: vecPaths,
+		Paths: vecDownloadableFilePaths,
 		Dispose() {
-			return UntrackDownloadableDirectory(strDirectory);
+			return UntrackDownloadableDirectory(strDownloadableDirectoryPath);
 		},
 	};
 }
@@ -433,15 +464,17 @@ module.exports = {
 };
 ```
 
-Untracking does not remove a path from `GetDownloadablesList()` during the current map.
-It only removes SourceJS's direct restore ownership.
-Avoid untracking a directory that another subsystem expects the direct native tracker to restore.
+`Path` shows the exact spelling from the engine table, and `Tracked` checks
+that spelling against current restore entries. The inspection also returns a
+borrowed `Table`. Use it while the current table remains alive. `Dispose()`
+updates the restore list and leaves current table strings intact.
 
 ## `Downloadables`
 
-`Downloadables` extends `Set`. Its values are normalized path strings; native tracking is coordinated across registered
-instances in this package instance and isolated plugin context, not across other plugins or direct native-tracker users.
-Use `Add`, not inherited `Set.add()` or direct `Set.prototype` mutations: those bypass normalization, native tracking and ownership cleanup.
+`Downloadables` extends `Set` with native tracking for normalized path strings.
+Registered sets coordinate ownership within one plugin context. Use `Add()`
+and the class's cleanup methods to maintain that coordination. Direct
+`Set.prototype` mutations bypass normalization, tracking and cleanup.
 
 ### Constructor
 
@@ -449,56 +482,60 @@ Use `Add`, not inherited `Set.add()` or direct `Set.prototype` mutations: those 
 new Downloadables(vecValues = [])
 ```
 
-`vecValues` must be an array of strings that remain non-empty after normalization. All paths are normalized before the
-first native add. Successful construction registers the owner after all additions; an add failure attempts shared-owner
-cleanup and rethrows the original exception if cleanup succeeds. If cleanup also fails, it throws `AggregateError` with
-`errors` in construction/cleanup order and `UnreleasedDownloadables` containing the partial owner. That owner remains
-registered to protect shared tracking; retain it and retry `Dispose()` after addressing the cleanup failure. No constructor
-rollback removes strings already inserted in the engine table, and later native failures can leave partial native effects.
+`vecValues` must be an array of strings that remain non-empty after
+normalization. The constructor normalizes every path before the first native
+add and registers the owner after the last successful add.
+
+If an add throws, the constructor attempts cleanup and rethrows the original
+exception. If cleanup also throws, the constructor raises `AggregateError`
+with `errors` in construction and cleanup order. `UnreleasedDownloadables`
+contains the partial owner, which stays registered to protect shared paths.
+Retain it and retry `Dispose()` after addressing the cleanup failure. Strings
+already inserted into the current engine table remain there.
 
 ### Methods
 
 | Method | Result |
 | --- | --- |
-| `Add(strPath)` | Adds/tracks once and returns this set; an already-owned path does not replay native tracking. |
-| `delete(strPath)` | Removes local ownership; untracks only when no other registered local set owns the path. A native exception retains the local path for recovery. |
+| `Add(strPath)` | Tracks the normalized path and returns this set. An already-owned path returns the set without a native call. |
+| `delete(strPath)` | Returns whether local ownership was removed. Untracks a path when no other registered local set owns it. A native exception retains the local path for recovery. |
 | `has(strPath)` | Tests normalized local ownership. |
-| `AddDirectory(strPath, bRecursive = true)` | Adds returned physical files and returns the newly owned count; synchronous and non-transactional. |
-| `RemoveDirectory(strPath)` | Removes an exact normalized path or its `/`-bounded descendants; trailing `/` is not stripped. Returns a count on success. |
-| `clear()` | Deletes local paths with shared-owner rules; returns `undefined`. Stops on the first exception, retaining failed/unprocessed paths. |
-| `Restore()` | Replays local paths and returns this set only if each add returns a nonnegative safe-integer index; failure throws, retaining paths. |
+| `AddDirectory(strPath, bRecursive = true)` | Synchronously tracks returned file paths and counts the paths newly added to this set. |
+| `RemoveDirectory(strPath)` | Removes exact and descendant matches. Returns the number removed on success. |
+| `clear()` | Deletes local paths with shared-owner rules and returns `undefined`. On the first exception, the failed path and remaining paths stay in the set. |
+| `Restore()` | Replays local paths and returns this set if every add returns a nonnegative safe-integer index. A failure throws and retains local paths. |
 | `Dispose()` | Clears paths, then unregisters the owner and reports whether it was registered. Cleanup failure leaves it registered for retry. |
 
 ```js
 const { Downloadables } = require("stringtables");
 
-function CreateDownloadOwner(vecInitialPaths = []) {
-	const setDownloads = new Downloadables(vecInitialPaths);
+function CreateDownloadOwner(vecInitialDownloadableFilePaths = []) {
+	const setDownloadableFilePaths = new Downloadables(vecInitialDownloadableFilePaths);
 
 	return {
-		Downloads: setDownloads,
-		Add(strPath) {
-			setDownloads.Add(strPath);
+		Downloads: setDownloadableFilePaths,
+		Add(strDownloadableFilePath) {
+			setDownloadableFilePaths.Add(strDownloadableFilePath);
 
-			return setDownloads.has(strPath);
+			return setDownloadableFilePaths.has(strDownloadableFilePath);
 		},
-		AddDirectory(strDirectory, bRecursive = true) {
-			return setDownloads.AddDirectory(strDirectory, bRecursive);
+		AddDirectory(strDownloadableDirectoryPath, bRecursiveTraversal = true) {
+			return setDownloadableFilePaths.AddDirectory(strDownloadableDirectoryPath, bRecursiveTraversal);
 		},
-		Remove(strPath) {
-			return setDownloads.delete(strPath);
+		Remove(strDownloadableFilePath) {
+			return setDownloadableFilePaths.delete(strDownloadableFilePath);
 		},
-		RemoveDirectory(strDirectory) {
-			return setDownloads.RemoveDirectory(strDirectory);
+		RemoveDirectory(strDownloadableDirectoryPath) {
+			return setDownloadableFilePaths.RemoveDirectory(strDownloadableDirectoryPath);
 		},
 		Restore() {
-			return setDownloads.Restore();
+			return setDownloadableFilePaths.Restore();
 		},
 		Clear() {
-			return setDownloads.clear();
+			return setDownloadableFilePaths.clear();
 		},
 		Dispose() {
-			return setDownloads.Dispose();
+			return setDownloadableFilePaths.Dispose();
 		},
 	};
 }
@@ -506,18 +543,21 @@ function CreateDownloadOwner(vecInitialPaths = []) {
 module.exports = { CreateDownloadOwner };
 ```
 
-Use `clear()` to remove all local ownership.
-`RemoveDirectory("")` throws deliberately instead of treating an empty path as every entry.
-For descendant removal, pass the directory without a trailing `/`; `"materials/"` is not equivalent to `"materials"`.
-`clear()` keeps the owner registered; successful `Dispose()` is terminal for its ownership contract. `Add()`, `AddDirectory()`
-and `Restore()` throw before native work on a disposed instance; create a new one instead. Repeated `Dispose()` still returns
-`false`. Bulk removal and restoration are not transactional: earlier successful
-operations remain committed when a later operation throws. Retained paths permit explicit recovery, not automatic replay or rollback.
+Use `clear()` to remove all local paths and keep the owner registered.
+`RemoveDirectory()` requires a non-empty path after normalization. Pass it
+without a trailing `/` to match descendants.
+
+After successful `Dispose()`, `Add()`, `AddDirectory()` and `Restore()` throw
+before native work. Create a new owner to add paths again. Repeating
+`Dispose()` returns `false`. A failure partway through bulk removal or
+restoration leaves earlier successful operations applied. Inspect the remaining
+paths before retrying cleanup or restoration.
 
 ## Shared Ownership
 
-Two registered sets in this package instance may own the same path. Native tracking is removed only after the last local set
-releases it; this protection does not extend across plugins or to direct-tracking users:
+Two registered sets in one plugin context may own the same path. Cleanup
+removes native tracking after the last local set releases it. Coordinate
+ownership separately with other plugins and direct-tracking callers.
 
 ```js
 const {
@@ -525,10 +565,10 @@ const {
 	GetTrackedDownloadables,
 } = require("stringtables");
 
-function IsDownloadTracked(strPath) {
-	const vecTrackedPaths = GetTrackedDownloadables();
-	for (const strTrackedPath of vecTrackedPaths) {
-		if (strTrackedPath === strPath) {
+function IsDownloadTracked(strDownloadableFilePath) {
+	const vecTrackedDownloadableFilePaths = GetTrackedDownloadables();
+	for (const strTrackedDownloadableFilePath of vecTrackedDownloadableFilePaths) {
+		if (strTrackedDownloadableFilePath === strDownloadableFilePath) {
 			return true;
 		}
 	}
@@ -536,7 +576,7 @@ function IsDownloadTracked(strPath) {
 	return false;
 }
 
-function ExerciseSharedDownloadOwnership(strPath) {
+function ExerciseSharedDownloadOwnership(strDownloadableFilePath) {
 	const vecOwners = [];
 	let Result;
 	let bOperationFailed = false;
@@ -547,20 +587,20 @@ function ExerciseSharedDownloadOwnership(strPath) {
 		vecOwners.push(setFirstOwner);
 		const setSecondOwner = new Downloadables();
 		vecOwners.push(setSecondOwner);
-		setFirstOwner.Add(strPath);
-		setSecondOwner.Add(strPath);
+		setFirstOwner.Add(strDownloadableFilePath);
+		setSecondOwner.Add(strDownloadableFilePath);
 
-		const strNormalizedPath = setFirstOwner.values().next().value;
-		if (typeof strNormalizedPath !== "string") {
+		const strNormalizedDownloadableFilePath = setFirstOwner.values().next().value;
+		if (typeof strNormalizedDownloadableFilePath !== "string") {
 			throw new Error("The normalized download path is unavailable.");
 		}
 
-		const bFirstRemoved = setFirstOwner.delete(strPath);
-		const bTrackedAfterFirst = IsDownloadTracked(strNormalizedPath);
-		const bSecondStillOwns = setSecondOwner.has(strPath);
+		const bFirstRemoved = setFirstOwner.delete(strDownloadableFilePath);
+		const bTrackedAfterFirst = IsDownloadTracked(strNormalizedDownloadableFilePath);
+		const bSecondStillOwns = setSecondOwner.has(strDownloadableFilePath);
 		const bRestored = setSecondOwner.Restore() === setSecondOwner;
-		const bSecondRemoved = setSecondOwner.delete(strPath);
-		const bTrackedAfterSecond = IsDownloadTracked(strNormalizedPath);
+		const bSecondRemoved = setSecondOwner.delete(strDownloadableFilePath);
+		const bTrackedAfterSecond = IsDownloadTracked(strNormalizedDownloadableFilePath);
 		Result = {
 			FirstRemoved: bFirstRemoved,
 			Restored: bRestored,
@@ -602,23 +642,31 @@ function ExerciseSharedDownloadOwnership(strPath) {
 module.exports = { ExerciseSharedDownloadOwnership };
 ```
 
-This workflow attempts every acquired owner's cleanup even when another `Dispose()` throws. Successful cleanup preserves any original
-operation exception unchanged, including a falsy value. Failed cleanup reports `AggregateError.errors` with the operation error first
-when present, followed by cleanup errors in owner order; retain `UnreleasedDownloadOwners` and explicitly retry those owners' `Dispose()`.
-An original constructor-cleanup error can additionally carry its own `UnreleasedDownloadables` owner; that nested ownership also needs recovery.
+The workflow attempts each acquired owner's cleanup even if another
+`Dispose()` throws. When all cleanup calls succeed, it rethrows the original
+operation exception unchanged, including a falsy thrown value. If cleanup
+fails, `AggregateError.errors` contains the original operation error when
+present, followed by cleanup errors in owner order. Retain the owners in
+`UnreleasedDownloadOwners` and retry `Dispose()` after addressing the errors.
+A constructor cleanup error may also carry an `UnreleasedDownloadables`
+owner. Keep that owner for recovery as well.
 
 ## Restore And Shared Singleton
 
-The first call that reaches download-add setup registers one package-level `server_spawn` listener before the native add.
-`AddDownloadable` normalizes its path first; `AddDownloadableDirectory` checks `bRecursive` first but registers before path
-normalization. An argument failure before registration does not install a listener. Once registered, it remains even if
-later normalization or the native add fails; disposing owners does not unregister it.
-On each spawn, the package callback restores the shared native tracking collection first, then replays its registered
-`Downloadables` sets. An exception stops that callback before later sets are replayed; it does not roll back earlier additions.
+The first add that reaches listener setup registers one `server_spawn`
+listener for the package instance. `AddDownloadable()` normalizes the path
+before setup. `AddDownloadableDirectory()` checks `bRecursive`, sets up the
+listener, then normalizes the path. A later failure or owner disposal leaves
+the registered listener in place.
 
-`DOWNLOADABLES` is the shared package-owned set. Do not dispose it. Add only exclusively managed plugin paths and delete those
-exact paths during unload. Multiple controllers using the same singleton path do not have separate ownership counts; use separate
-`Downloadables` instances when independently releasing shared paths:
+On `server_spawn`, the package restores the native list first, then replays
+its registered sets. An exception stops that invocation. Earlier successful
+adds remain applied.
+
+`DOWNLOADABLES` is the package-owned set. Add only paths your plugin
+exclusively manages and delete those paths during unload. Keep the singleton
+registered. Use a separate `Downloadables` instance for each owner that must
+release a shared path independently.
 
 ```js
 const {
@@ -626,21 +674,21 @@ const {
 	RestoreDownloadables,
 } = require("stringtables");
 
-function CreateSharedDownloadController(strPath) {
-	DOWNLOADABLES.Add(strPath);
+function CreateSharedDownloadController(strDownloadableFilePath) {
+	DOWNLOADABLES.Add(strDownloadableFilePath);
 
 	return {
 		Inspect() {
-			return DOWNLOADABLES.has(strPath);
+			return DOWNLOADABLES.has(strDownloadableFilePath);
 		},
 		Restore() {
-			const unNativeCount = RestoreDownloadables();
+			const unRestoredDownloadableFilePathCount = RestoreDownloadables();
 			const bOwnerRestored = DOWNLOADABLES.Restore() === DOWNLOADABLES;
 
-			return { OwnerRestored: bOwnerRestored, NativeCount: unNativeCount };
+			return { OwnerRestored: bOwnerRestored, NativeCount: unRestoredDownloadableFilePathCount };
 		},
 		Dispose() {
-			return DOWNLOADABLES.delete(strPath);
+			return DOWNLOADABLES.delete(strDownloadableFilePath);
 		},
 	};
 }
@@ -648,60 +696,49 @@ function CreateSharedDownloadController(strPath) {
 module.exports = { CreateSharedDownloadController };
 ```
 
-`RestoreDownloadables()` and `Downloadables.Restore()` add strings back when a table was recreated.
-Neither operation removes stale strings or verifies that the referenced file still exists.
+`RestoreDownloadables()` and `Downloadables.Restore()` restore strings to the
+current engine table. The caller remains responsible for ensuring the files
+exist and releasing paths it no longer tracks.
 
 ## Errors And Lifecycle
 
-- Call iterator methods such as `GetEntries()`; they are methods, not snapshot properties.
-- Pass strings to table add/search methods, signed 32-bit Number indices to optional reads, nonnegative native-int Number indices to required reads, and safe-integer Number IDs to `FindByID`.
-- Native descriptors borrow one table without stale-address checks; reacquire them and their wrappers after teardown instead of querying `Valid` on expired memory.
-- Do not expect untracking or `Dispose()` to erase a current table entry.
-- Dispose every plugin-created `Downloadables` owner during unload, even after `clear()`.
-- Do not dispose the shared `DOWNLOADABLES` singleton.
-- Retain and explicitly clean up the `UnreleasedDownloadables` owner attached to a constructor-cleanup `AggregateError`.
-- Use `clear()` explicitly instead of an empty `RemoveDirectory()` path.
-- Register downloadable paths early enough for clients to receive them before use.
+Use these engine operations on the game thread while the native table
+container and its tables remain alive. Register downloadable paths early
+enough for clients to receive them before use. On unload, dispose each owner
+your plugin created and delete its paths from the shared singleton.
 
-Native table capacity and engine failures propagate as JavaScript exceptions or the documented `-1`
-sentinel; directory enumeration uses the best-effort rules below. An add can therefore be visible in the engine table even if later plugin setup fails; design initialization
-with that irreversible effect in mind.
+`Find(strTableName)` and `GetString(TableValue, nStringIndex)` reject table
+names with embedded NUL. `GetAll()`, `Find()` and `GetString()` raise an
+exception for failed UTF-8 conversion, allocation or result construction.
+Missing tables and out-of-range optional string indices return `null`.
+When the engine returns a null string address at an otherwise valid index,
+`GetString()` returns an empty string.
 
-`Find(strTableName)` and `GetString(TableValue, nStringIndex)` reject a table name containing embedded NUL instead of looking up its
-truncated prefix. For `GetAll()`, `Find(strTableName)` and `GetString(TableValue, nStringIndex)`, failed UTF-8 conversion, result allocation
-or descriptor/array construction is an error, not a missing table or string. Genuine missing tables and out-of-range
-`GetString` indexes still return `null`; a native null string address at an otherwise valid index retains the existing
-empty-string result. Use these synchronous engine operations
-on the game thread while the current table container and its tables remain alive.
+Download queries also propagate conversion and result-construction failures.
+The download path array builders define their own indexed data properties, so
+inherited array setters cannot intercept construction. A failed result build
+throws before returning an array to the caller.
 
-`GetDownloadablesTable()`, `GetDownloadablesList()`, `GetTrackedDownloadables()`
-and `GetDownloadableIndex(strPath)` preserve native/JavaScript conversion and
-construction errors instead of returning an absence sentinel. Downloadable-list
-and tracked-path results use own indexed data properties, so inherited array
-setters do not intercept their creation; a failed build never returns a partial
-array as a successful result.
+The native download operations validate complete UTF-8 input before
+normalization or mutation. Table capacity can produce the documented `-1`
+sentinel. A later exception can leave earlier insertions or tracking changes
+applied. Inspect the table and restore list before retrying.
 
-The native `HasDownloadable`, `AddDownloadable`, `UntrackDownloadable`,
-`UntrackDownloadableDirectory` and `AddDownloadableDirectory` boundaries check
-the complete UTF-8 path and reject embedded NUL before normalization or mutation.
-Native exceptions and result-allocation failures propagate as errors, not false,
-`-1` or an empty success array. Directory addition retains best-effort enumeration:
-permission-denied traversal is skipped, entry inspection/relative-path failures
-skip that entry, and iterator failures stop that traversal while retaining the
-candidates already collected. An absent/non-directory input returns an empty
-array when the runtime paths and downloadables table are available. Successful
-candidates are sorted and deduplicated before insertion; this is not an all-or-
-nothing filesystem snapshot or a transactional engine-table update.
+Directory enumeration skips permission-denied traversal and entries whose
+inspection or conversion to a relative path fails. An iterator error can end
+the scan early. The package can return paths from the candidates collected
+before that error. The runtime paths and downloadables table must be
+available, including when a missing directory yields an empty array.
 
-`UntrackDownloadableDirectory` and `RestoreDownloadables` reject a tracking list
-larger than the native signed-int maximum before changing tracking state or
-restoring entries, so their Number counts cannot overflow. Restoration does not
-append to its own tracking list. These engine calls and directory traversal remain
-synchronous game-thread operations; asynchronous external-library request options
-do not apply to them.
+`UntrackDownloadableDirectory()` and `RestoreDownloadables()` reject a
+tracking list larger than the native signed-int maximum before mutating
+tracking state or restoring entries. Restoration leaves the tracked list
+size unchanged.
 
 ## Related Modules
 
+- [`stringtables/downloads`](stringtables-downloads.md) exposes the raw native
+  table and restore operations.
 - [`paths`](paths.md) exposes the game root used during download-path normalization.
 - [`filesystem`](filesystem.md) provides plugin-side physical file operations.
 - [`events`](events.md) documents the `server_spawn` lifecycle used for restoration.

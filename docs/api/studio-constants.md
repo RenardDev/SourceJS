@@ -1,15 +1,13 @@
 # `require("studio/constants")`
 
-> Warning: this page is a complete reference for a small native module. Use the table of contents to locate a
-> constant family or workflow without rereading the whole file.
+Use the contents to find model types, flag masks or invalid index values.
 
-`studio/constants` exposes the model-type values, studio-render flags, and invalid studio indexes compiled from the
-selected HL2SDK branch. Use the module when code must interpret `model_t`, build model/render masks, or report the result
-of a bone or attachment search without reproducing SDK numbers in JavaScript.
+`studio/constants` exposes the selected HL2SDK branch's values for model
+types, studio flags and missing indexes. Use the exports when interpreting
+`model_t`, building a mask or checking for a missing bone or attachment.
 
-The package file is `packages/sourcejs/studio/constants.js`. It returns the plugin context's native
-`sourcejs["studio/constants"]` object by identity. It does not connect to `IMDLCache`, acquire model references, or
-provide compatibility aliases.
+The package exports the plugin context's native `sourcejs["studio/constants"]`
+object directly. Loading it acquires no model references.
 
 ## Contents
 
@@ -25,7 +23,7 @@ provide compatibility aliases.
 
 ## Import
 
-Import only the constants needed by the current module:
+Use named imports for the constant families your plugin reads.
 
 ```js
 const {
@@ -36,9 +34,10 @@ const {
 } = require("studio/constants");
 ```
 
-All four exports, including both namespace objects, are created separately in every isolated plugin context as checked
-own data properties. Namespace members are also own data properties; installation does not invoke inherited setters.
-Treat them as constants even though ordinary JavaScript property reflection is available.
+Each isolated plugin context gets its own exports and namespace objects.
+SourceJS installs them and their members as own data properties without
+invoking inherited setters. Leave their values unchanged so other consumers
+in the same context continue to see the SDK constants.
 
 ## Exports
 
@@ -49,7 +48,7 @@ Treat them as constants even though ordinary JavaScript property reflection is a
 | `ModelType` | `object` | Exact selected-SDK `modtype_t` values. |
 | `StudioFlags` | `object` | Exact selected-SDK `STUDIO_*` values exposed by SourceJS. |
 
-There is no generic lookup function, `default` export or fallback namespace. Missing SDK constants are absent properties.
+SDK-dependent constants appear only on branches that define them.
 
 ## Model Types
 
@@ -62,8 +61,8 @@ There is no generic lookup function, `default` export or fallback namespace. Mis
 | `Sprite` | `2` | `mod_sprite` | Sprite model. |
 | `Studio` | `3` | `mod_studio` | Studio `.mdl` model. |
 
-Use the namespace when an extension, native call, or memory view supplies a model type. This classifier handles every
-defined value and rejects an unexpected ABI value instead of silently treating it as `ModelType.Bad`:
+Use the namespace when an extension or native record supplies a model type.
+The classifier distinguishes `ModelType.Bad` from unexpected values.
 
 ```js
 const { ModelType } = require("studio/constants");
@@ -88,13 +87,14 @@ function DescribeModelType(nModelType) {
 }
 ```
 
-For example, `DescribeModelType(ModelType.Studio)` returns `"studio"`. Passing `27` throws because `27` is not a
-selected-SDK model type.
+`DescribeModelType(ModelType.Studio)` returns `"studio"`. Passing `27` throws
+`RangeError`.
 
 ## Studio Flags
 
-`StudioFlags` maps the exposed `STUDIO_*` model/render macros to JavaScript Numbers. These are not the
-`STUDIOHDR_FLAGS_*` metadata bits stored in `studiohdr_t.flags` and exposed as `Header.Flags`:
+`StudioFlags` maps the SDK's `STUDIO_*` model and render macros to JavaScript
+`number` values. `Header.Flags` uses the separate `STUDIOHDR_FLAGS_*` family
+from `studiohdr_t.flags`.
 
 | Member | Value | SDK value | Availability |
 | --- | ---: | --- | --- |
@@ -107,12 +107,13 @@ selected-SDK model type.
 | `Wireframe` | `0x00000020` | `STUDIO_WIREFRAME` | Every supported SDK. |
 | `ItemBlink` | `0x00000040` | `STUDIO_ITEM_BLINK` | Every supported SDK. |
 | `NoShadows` | `0x00000080` | `STUDIO_NOSHADOWS` | Every supported SDK. |
-| `WireframePhysicsCollision` | `0x00000100` | `STUDIO_WIREFRAME_VCOLLIDE` | Absent from old-console SDK headers. |
-| `ShadowDepthTexture` | `0x40000000` | `STUDIO_SHADOWDEPTHTEXTURE` | Absent from old-console SDK headers. |
+| `WireframePhysicsCollision` | `0x00000100` | `STUDIO_WIREFRAME_VCOLLIDE` | Omitted with `SOURCEJS_OLD_CONSOLE_API`. |
+| `ShadowDepthTexture` | `0x40000000` | `STUDIO_SHADOWDEPTHTEXTURE` | Omitted with `SOURCEJS_OLD_CONSOLE_API`. |
 | `Transparency` | `0x80000000` | `STUDIO_TRANSPARENCY` | Every supported SDK. |
 
-JavaScript bitwise operators use signed 32-bit operands. Normalize a combined mask with `>>> 0` when the code must
-preserve the unsigned Number representation of `Transparency` as `2147483648`:
+JavaScript's `|` and `&` yield signed 32-bit results. Use `>>> 0` to express a
+combined mask as an unsigned `number` when it includes the high bit, such as
+`StudioFlags.Transparency` (`2147483648`).
 
 ```js
 const { StudioFlags } = require("studio/constants");
@@ -133,7 +134,8 @@ function CreateStudioFlagSet(...vecFlags) {
 }
 
 function HasStudioFlag(unFlags, unFlag) {
-	if (!Number.isInteger(unFlags) || (unFlags < 0) || (unFlags > g_unMaximumStudioFlagMask) || !Number.isInteger(unFlag) || (unFlag < 0) || (unFlag > g_unMaximumStudioFlagMask)) {
+	if (!Number.isInteger(unFlags) || (unFlags < 0) || (unFlags > g_unMaximumStudioFlagMask)
+		|| !Number.isInteger(unFlag) || (unFlag < 0) || (unFlag > g_unMaximumStudioFlagMask)) {
 		throw new TypeError("Flags must be unsigned 32-bit integer masks.");
 	}
 
@@ -145,22 +147,25 @@ function GetStudioFlagCapabilities() {
 }
 ```
 
-`CreateStudioFlagSet(StudioFlags.Render, StudioFlags.Transparency)` returns `2147483649`. Test SDK-conditioned members
-with `Object.hasOwn()` before reading or combining them; their absence is the actual old-console SDK contract.
-Both mask helpers reject non-integer or out-of-range values rather than coercing an absent flag to zero.
+`CreateStudioFlagSet(StudioFlags.Render, StudioFlags.Transparency)` returns
+`2147483649`. `HasStudioFlag(unFlags, unFlag)` tests for any shared bit. A zero
+`unFlag` always returns `false`. Both helpers require unsigned 32-bit integer
+masks. Check SDK-dependent members with `Object.hasOwn()` before combining
+flags.
 
 ## Editing Header Flags
 
-`Header.Flags` is separate, signed 32-bit model metadata. Do not write `StudioFlags` values into it: for example,
-`StudioFlags.Render` shares bit zero with `STUDIOHDR_FLAGS_AUTOGENERATED_HITBOX`, not a header rendering switch.
-This module does not export header-flag constants. Obtain `STUDIOHDR_FLAGS_*` masks from an SDK-aware integration;
-never translate a model/render flag into a header flag merely because their numbers match.
+`Header.Flags` holds signed 32-bit model metadata. Use `STUDIOHDR_FLAGS_*`
+masks from an integration that matches the selected SDK. Bit zero, for
+example, means `STUDIOHDR_FLAGS_AUTOGENERATED_HITBOX` in a header and
+`StudioFlags.Render` in a render mask.
 
-The helper below is only for integrations that establish that editing the selected header metadata bit is valid for that
-cached model. Such edits change shared memory, not a draw-call option or the model file, and can violate SDK invariants.
-`FindModelHandle(strModelPath)` acquires one reference. The helper validates a signed header mask, attempts to restore the
-original metadata, and attempts release even when the callback or a setter throws. No unsigned `>>> 0` conversion belongs
-in a `Header.Flags` write.
+Use this helper only when the selected SDK and model permit the metadata edit
+and the caller can restore the original value safely. The write affects the
+shared cached header. `FindModelHandle(strModelPath)` transfers one native
+reference for a valid result. The helper validates the signed mask, then
+attempts both restoration and release even if the callback or a setter
+throws.
 
 ```js
 const {
@@ -199,6 +204,7 @@ function WithTemporaryHeaderFlags(strModelPath, nAdditionalHeaderFlags, Callback
 		nOriginalFlags = Header.Flags;
 		bOriginalFlagsRead = true;
 		Header.Flags = nOriginalFlags | nAdditionalHeaderFlags;
+
 		Result = Callback(Header);
 	} catch (CaughtError) {
 		bOperationFailed = true;
@@ -207,6 +213,7 @@ function WithTemporaryHeaderFlags(strModelPath, nAdditionalHeaderFlags, Callback
 
 	const vecCleanupErrors = [];
 	let bFlagsRestoreOutcomeUnknown = false;
+
 	if (bOriginalFlagsRead) {
 		try {
 			Header.Flags = nOriginalFlags;
@@ -241,24 +248,28 @@ function WithTemporaryHeaderFlags(strModelPath, nAdditionalHeaderFlags, Callback
 }
 ```
 
-A caller with a valid SDK-specific header mask can inspect the temporary metadata with
-`WithTemporaryHeaderFlags(strModelPath, nHeaderMask, Header => Header.Flags)`. The returned signed Number is safe to
-retain, but it is not a `StudioFlags` mask. The borrowed `Header` object is invalid after the cache reference is released.
-The callback must finish synchronously, retain no borrowed views, and neither release nor transfer the handle.
+`WithTemporaryHeaderFlags(strModelPath, nAdditionalHeaderFlags, Header => Header.Flags)`
+returns a detached signed `number`. The callback borrows `Header` only for
+its synchronous invocation. Finish all reads in the callback and leave
+reference management to the helper. The helper returns the callback value
+as-is and completes cleanup before any asynchronous continuation.
 
-On cleanup failure the workflow reports `AggregateError.errors` in operation/restore/release order, plus `ModelHandle`,
-`FlagsRestoreOutcomeUnknown` and `UnconfirmedReleaseCount`. It preserves falsy thrown values. A failed setter or release
-may already have mutated native state: these fields describe unknown outcomes, not permission to retry against possibly
-freed storage. When cleanup succeeds, the original operation exception or callback result is preserved exactly.
+On cleanup failure, `AggregateError.errors` lists the original operation
+exception, when present, followed by restore and release failures in attempt
+order. The error also carries `ModelHandle`, `FlagsRestoreOutcomeUnknown` and
+`UnconfirmedReleaseCount`. A failed setter or release can already have changed
+native state. Resolve that outcome before attempting further native calls.
+After successful cleanup, the original thrown value or callback result is
+preserved unchanged.
 
 ## Invalid Indexes
 
-Both exported studio sentinels use `-1`, matching the conventional no-match result of a JavaScript index search. The
-constants make the expected domain explicit and prevent a negative index from reaching native methods that require a
-valid range.
+Both exported sentinels equal `-1`. Check the appropriate sentinel before
+passing a search result to a native method that requires a valid index.
 
-This workflow acquires one model reference, searches live bone and attachment views, returns only owning JavaScript
-values, and releases the reference:
+This workflow acquires one model reference, searches the live bone and
+attachment records, then releases the reference. The result holds only
+copied numbers and booleans.
 
 ```js
 const {
@@ -302,7 +313,12 @@ function InspectStudioIndexes(strModelPath, strAttachmentName) {
 			}
 		}
 
-		Result = { HasAttachment: nAttachmentIndex !== INVALID_ATTACHMENT_INDEX, HasRootBone: nRootBoneIndex !== INVALID_BONE_INDEX, AttachmentIndex: nAttachmentIndex, RootBoneIndex: nRootBoneIndex };
+		Result = {
+			HasAttachment: nAttachmentIndex !== INVALID_ATTACHMENT_INDEX,
+			HasRootBone: nRootBoneIndex !== INVALID_BONE_INDEX,
+			AttachmentIndex: nAttachmentIndex,
+			RootBoneIndex: nRootBoneIndex,
+		};
 	} catch (CaughtError) {
 		bOperationFailed = true;
 		OperationError = CaughtError;
@@ -326,40 +342,39 @@ function InspectStudioIndexes(strModelPath, strAttachmentName) {
 }
 ```
 
-For a model with a root bone at index `0` and an `eyes` attachment at index `0`,
-`InspectStudioIndexes(strModelPath, "eyes")` returns both indexes and sets both presence fields to `true`. A missing
-attachment returns `INVALID_ATTACHMENT_INDEX` and `HasAttachment: false`.
-The result contains no native views. Operation and release failures use the same error-preservation and unknown-release
-contract as the temporary-flags workflow; no failed release is automatically replayed.
+For a model with a root bone and an `eyes` attachment both at index `0`,
+`InspectStudioIndexes(strModelPath, "eyes")` returns both zero indexes and
+sets both presence fields to `true`. A missing attachment produces
+`AttachmentIndex: INVALID_ATTACHMENT_INDEX` and `HasAttachment: false`.
+On release failure, `AggregateError.errors` includes any operation failure
+first, followed by the release error. The helper flags the unconfirmed
+release and leaves further recovery to the caller.
 
 ## Errors and Lifetime
 
-- Requiring the module without the SourceJS native runtime throws; there is no JavaScript fallback.
-- Native constant installation checks property creation and preserves an existing V8 exception or termination. Native
-  C++ exceptions are translated at the installation boundary; a failed installation is not reported as successful.
-- An unknown `ModelType` value should be handled explicitly or rejected, as in `DescribeModelType()`.
-- Reading an SDK-conditioned old-console flag without a capability check produces `undefined`; combining that value
-  without validation would hide an SDK mismatch.
-- `FindModelHandle(strModelPath)` can return `INVALID_MODEL_HANDLE`; do not call `Release(hModelHandle)` for that sentinel.
-- `RequireModelHeader()` can throw after a valid handle was acquired. Release the handle on that path.
-- A model header, bone or attachment is a borrowed live native view. Do not retain it after releasing the owning cache reference.
-- Writing `Header.Flags` changes shared cached model memory immediately. Restore temporary edits before releasing the reference.
-- `Header.Flags` is signed int32 header metadata from the separate `STUDIOHDR_FLAGS_*` family. Do not write
-  `StudioFlags.Transparency`, `StudioFlags.Render` or another model/render mask into it.
-- Cache workflows are synchronous game-thread operations requiring a live SDK cache. A reference does not protect views
-  against explicit cache invalidation, model reload or map transitions; discard them before those events and plugin unload.
-- Do not blindly replay failed cleanup: a native write or release may already have taken effect. Preserve all errors and
-  investigate unknown outcomes without probing a potentially freed handle.
+Loading the module requires the SourceJS native runtime. Installation checks
+each property definition, preserves pending V8 exceptions or termination
+and translates C++ exceptions at the JavaScript boundary.
+
+Run cache operations synchronously on the game thread while the SDK cache is
+available. Release only confirmed references. For example, a valid handle
+from `FindModelHandle()` still needs cleanup if `RequireModelHeader()` throws.
+A borrowed header, bone or attachment remains subject to cache invalidation
+even while the caller owns a reference. Discard these records before release,
+cache invalidation, model reload, a map transition or plugin unload.
+
+Restore temporary metadata before release. If a native setter or release
+throws, record the error and establish which effects occurred before
+attempting recovery. A possibly freed handle is unsafe to query.
 
 ## Common Mistakes
 
-- Do not copy numeric `STUDIO_*` or `modtype_t` values into plugin source.
-- Do not use `if (StudioFlags.ShadowDepthTexture)` as a capability test. Use `Object.hasOwn()` so a valid zero-valued
-  constant is not confused with absence.
-- Do not compare a `Transparency` mask to a signed bitwise intermediate without normalizing with `>>> 0`.
-- Do not confuse `STUDIO_*` model/render flags with `STUDIOHDR_FLAGS_*` header metadata; equal bit values do not make them interchangeable.
-- Do not pass either `-1` sentinel to `GetBone()`, `GetAttachment()` or another range-checked native accessor.
-- Do not mutate the namespace objects. They are the plugin context's shared constant registry, not plugin configuration.
+- Prefer named SDK constants to numeric literals in plugin source.
+- Test availability with `Object.hasOwn()`. A truthiness check treats a valid
+  zero-valued constant as absent.
+- Convert a signed bitwise result with `>>> 0` before comparing it to the
+  unsigned `Transparency` value.
+- Check the search sentinel before calling `GetBone()` or `GetAttachment()`.
 
 ## Related Modules
 

@@ -200,14 +200,14 @@ function CheckMonotonicTickClocks(TickModule) {
 					g_nNowMilliseconds = flWallStart * 1000;
 					flMonotonicTime = flOrigin;
 					let unCalls = 0;
-					const Delay = new TickModule.TickDelay(5, () => {
+					const Delay = new TickModule.Delay(5, () => {
 						++unCalls;
 					});
 					vecDelays.push(Delay);
 					g_Assert.equal(Delay.StartTimeSeconds, flWallStart);
 					g_Assert.equal(Delay.ExecutionTimeSeconds, flWallStart + 5);
 					g_nNowMilliseconds += flWallJump * 1000;
-					g_Assert.equal(Delay.TimeRemainingSeconds, 5, "TickDelay deadlines must ignore wall-clock jumps.");
+					g_Assert.equal(Delay.TimeRemainingSeconds, 5, "Delay deadlines must ignore wall-clock jumps.");
 					g_Assert.equal(Delay.TimeElapsedSeconds, 0);
 					TickModule.EmitTickEvent();
 					g_Assert.equal(unCalls, 0);
@@ -235,28 +235,28 @@ function CheckMonotonicTickClocks(TickModule) {
 					g_nNowMilliseconds = flWallStart * 1000;
 					flMonotonicTime = flOrigin;
 					let unCalls = 0;
-					const Task = new TickModule.RepeatingTickTask(() => {
+					const Task = new TickModule.Repeat(() => {
 						++unCalls;
 					});
 					vecTasks.push(Task);
-					Task.StartRepeatingTickTask(5, 3);
+					Task.StartRepeat(5, 3);
 					flMonotonicTime += 2;
 					g_nNowMilliseconds += flWallJump * 1000;
 					g_Assert.equal(Task.CurrentDelayTimeRemainingSeconds, 3);
 					g_Assert.equal(Task.TotalTimeElapsedSeconds, 2);
 					g_Assert.equal(Task.OriginalStartTimeSeconds, flWallStart);
-					Task.PauseRepeatingTickTask();
+					Task.PauseRepeat();
 					g_Assert.equal(Task.PausedDelaySeconds, 3);
 					flMonotonicTime += 10;
 					g_nNowMilliseconds -= 2 * flWallJump * 1000;
 					g_Assert.equal(Task.TotalTimeElapsedSeconds, 12);
-					Task.ResumeRepeatingTickTask();
+					Task.ResumeRepeat();
 					g_Assert.equal(Task.CurrentDelayTimeRemainingSeconds, 3);
 					flMonotonicTime += 3;
 					TickModule.EmitTickEvent();
 					g_Assert.equal(unCalls, 1);
 					g_Assert.equal(Task.LoopsRemaining, 2);
-					Task.StopRepeatingTickTask();
+					Task.StopRepeat();
 					flMonotonicTime += 1;
 					g_Assert.equal(Task.TotalTimeElapsedSeconds, 16);
 					g_Assert.equal(Object.keys(Task).some(strName => strName.startsWith("m_")), false);
@@ -268,37 +268,115 @@ function CheckMonotonicTickClocks(TickModule) {
 		flMonotonicTime = 100;
 		g_nNowMilliseconds = 1000;
 		const vecOrder = [];
-		vecDelays.push(new TickModule.TickDelay(1, () => {
+		vecDelays.push(new TickModule.Delay(1, () => {
 			vecOrder.push("First");
-			vecDelays.push(new TickModule.TickDelay(0, () => vecOrder.push("Nested")));
+			vecDelays.push(new TickModule.Delay(0, () => vecOrder.push("Nested")));
 		}));
 		g_nNowMilliseconds -= 1_000_000_000;
-		vecDelays.push(new TickModule.TickDelay(1, () => vecOrder.push("Second")));
+		vecDelays.push(new TickModule.Delay(1, () => vecOrder.push("Second")));
 		flMonotonicTime += 1;
 		TickModule.EmitTickEvent();
 		g_Assert.deepEqual(vecOrder, ["First", "Second", "Nested"], "Equal monotonic deadlines keep insertion order, including zero-delay reentrancy.");
 		++unScenarioCount;
 
-		const CancelledDelay = new TickModule.TickDelay(1, () => g_Assert.fail("Level-cancelled delay ran."), [], true);
-		const PersistentDelay = new TickModule.TickDelay(1, () => undefined);
-		const CancelledTask = new TickModule.RepeatingTickTask(() => g_Assert.fail("Level-cancelled task ran."), [], true);
-		const PersistentTask = new TickModule.RepeatingTickTask(() => undefined);
+		const CancelledDelay = new TickModule.Delay(1, () => g_Assert.fail("Level-cancelled delay ran."), [], true);
+		const PersistentDelay = new TickModule.Delay(1, () => undefined);
+		const CancelledTask = new TickModule.Repeat(() => g_Assert.fail("Level-cancelled task ran."), [], true);
+		const PersistentTask = new TickModule.Repeat(() => undefined);
 		vecDelays.push(CancelledDelay, PersistentDelay);
 		vecTasks.push(CancelledTask, PersistentTask);
-		CancelledTask.StartRepeatingTickTask(1, 2);
-		PersistentTask.StartRepeatingTickTask(1, 2);
+		CancelledTask.StartRepeat(1, 2);
+		PersistentTask.StartRepeat(1, 2);
 		TickModule.CancelScheduledTickTasksOnLevelEnd();
 		g_Assert.equal(CancelledDelay.Running, false);
-		g_Assert.equal(CancelledTask.RepeatingTickTaskStatus, TickModule.RepeatingTickTaskStatus.STOPPED);
+		g_Assert.equal(CancelledTask.RepeatStatus, TickModule.RepeatStatus.STOPPED);
 		g_Assert.equal(PersistentDelay.Running, true);
-		g_Assert.equal(PersistentTask.RepeatingTickTaskStatus, TickModule.RepeatingTickTaskStatus.RUNNING);
-		PersistentDelay.CancelTickDelay();
-		PersistentTask.StopRepeatingTickTask();
+		g_Assert.equal(PersistentTask.RepeatStatus, TickModule.RepeatStatus.RUNNING);
+		PersistentDelay.CancelDelay();
+		PersistentTask.StopRepeat();
+		++unScenarioCount;
+
+		const FirstCancelledDelay = new TickModule.Delay(1, () => g_Assert.fail("Co-cancelled delay ran."), [], true);
+		const SecondCancelledDelay = new TickModule.Delay(2, () => g_Assert.fail("Level-cancelled delay ran."), [], true);
+		const CancelSecondDelay = SecondCancelledDelay.CancelDelay;
+		SecondCancelledDelay.CancelDelay = function CancelBothDelays() {
+			FirstCancelledDelay.CancelDelay();
+
+			return CancelSecondDelay.call(this);
+		};
+		vecDelays.push(FirstCancelledDelay, SecondCancelledDelay);
+		TickModule.CancelScheduledTickTasksOnLevelEnd();
+		g_Assert.equal(FirstCancelledDelay.Running, false);
+		g_Assert.equal(SecondCancelledDelay.Running, false);
+		++unScenarioCount;
+
+		const vecReentrantOrder = [];
+		let CancelledDueDelay = null;
+		vecDelays.push(new TickModule.Delay(0, () => {
+			vecReentrantOrder.push("First");
+			CancelledDueDelay.CancelDelay();
+			TickModule.CancelScheduledTickTasksOnLevelEnd();
+			vecDelays.push(new TickModule.Delay(0, () => vecReentrantOrder.push("Nested")));
+			TickModule.EmitTickEvent();
+			vecReentrantOrder.push("Returned");
+		}));
+		CancelledDueDelay = new TickModule.Delay(0, () => vecReentrantOrder.push("Unexpected"));
+		vecDelays.push(CancelledDueDelay, new TickModule.Delay(0, () => vecReentrantOrder.push("Second")));
+		const vecLevelDelays = [
+			{ Name: "Three", DelaySeconds: 3 },
+			{ Name: "FirstSeven", DelaySeconds: 7 },
+			{ Name: "Five", DelaySeconds: 5 },
+			{ Name: "SecondSeven", DelaySeconds: 7 },
+		];
+		for (const LevelDelay of vecLevelDelays) {
+			const Delay = new TickModule.Delay(LevelDelay.DelaySeconds, () => vecReentrantOrder.push("Unexpected"), [], true);
+			const OriginalCancel = Delay.CancelDelay;
+			Delay.CancelDelay = function RecordLevelCancellation() {
+				vecReentrantOrder.push(LevelDelay.Name);
+
+				return OriginalCancel.call(this);
+			};
+			vecDelays.push(Delay);
+		}
+
+		const PersistentFutureDelay = new TickModule.Delay(10, () => vecReentrantOrder.push("Persistent"));
+		vecDelays.push(PersistentFutureDelay);
+		TickModule.EmitTickEvent();
+		g_Assert.deepEqual(vecReentrantOrder, ["First", "SecondSeven", "FirstSeven", "Five", "Three", "Second", "Nested", "Returned"]);
+		g_Assert.equal(CancelledDueDelay.Running, false);
+		g_Assert.equal(PersistentFutureDelay.Running, true);
+		flMonotonicTime += 10;
+		TickModule.EmitTickEvent();
+		g_Assert.equal(vecReentrantOrder.length, 9);
+		g_Assert.equal(vecReentrantOrder.at(-1), "Persistent");
+		++unScenarioCount;
+
+		const vecBatchOrder = [];
+		const vecExpectedBatchOrder = [];
+		const unBatchSize = 257;
+		for (let unIndex = 0; unIndex < unBatchSize; ++unIndex) {
+			const unDelaySeconds = (unIndex * 37) % 19;
+			const Delay = new TickModule.Delay(unDelaySeconds, () => vecBatchOrder.push(unIndex));
+			vecDelays.push(Delay);
+			if ((unIndex % 5) === 0) {
+				Delay.CancelDelay();
+			} else {
+				vecExpectedBatchOrder.push({ Index: unIndex, DelaySeconds: unDelaySeconds });
+			}
+		}
+
+		vecExpectedBatchOrder.sort((Left, Right) => (Left.DelaySeconds - Right.DelaySeconds) || (Left.Index - Right.Index));
+		for (let unSecond = 0; unSecond < 19; ++unSecond) {
+			TickModule.EmitTickEvent();
+			++flMonotonicTime;
+		}
+
+		g_Assert.deepEqual(vecBatchOrder, vecExpectedBatchOrder.map(Record => Record.Index));
 		++unScenarioCount;
 
 		for (const Value of [undefined, null, NaN, Infinity, "clock"]) {
 			g_GetMonotonicTimeSeconds = () => Value;
-			g_Assert.throws(() => new TickModule.TickDelay(1, () => undefined), /monotonic time must be a finite number/);
+			g_Assert.throws(() => new TickModule.Delay(1, () => undefined), /monotonic time must be a finite number/);
 			++unScenarioCount;
 		}
 
@@ -307,11 +385,11 @@ function CheckMonotonicTickClocks(TickModule) {
 		++unScenarioCount;
 	} finally {
 		for (const Task of vecTasks) {
-			Task.StopRepeatingTickTask();
+			Task.StopRepeat();
 		}
 
 		for (const Delay of vecDelays) {
-			Delay.DisposeTickDelay();
+			Delay.DisposeDelay();
 		}
 
 		TickModule.DisposeTickListeners();
@@ -319,8 +397,8 @@ function CheckMonotonicTickClocks(TickModule) {
 		g_nNowMilliseconds = nPreviousWallTime;
 	}
 
-	g_Assert.equal(unScenarioCount, 32);
-	console.log("[  OK  ] tick monotonic clock: 32 independent clock/storage/lifecycle scenarios passed");
+	g_Assert.equal(unScenarioCount, 35);
+	console.log(`[  OK  ] tick monotonic clock: ${unScenarioCount} independent clock/storage/lifecycle scenarios passed`);
 }
 
 function CheckReadOnlyGetters(Constructor, vecPropertyNames) {
@@ -409,93 +487,93 @@ async function CheckRepeatingStartFailure(TickModule) {
 		"InitialLoopCount",
 		"ElapsedLoopCount",
 		"StoredLoopCountAdjustment",
-		"StoredRepeatingTickTaskStatus",
-		"CurrentTickDelay",
+		"StoredRepeatStatus",
+		"CurrentDelay",
 		"PausedDelaySeconds",
 		"OriginalStartTimeSeconds",
 	];
 
 	for (const bPaused of [false, true]) {
-		const Task = new TickModule.RepeatingTickTask(() => undefined);
+		const Task = new TickModule.Repeat(() => undefined);
 		if (bPaused) {
-			Task.StartRepeatingTickTask(5, 3);
-			Task.PauseRepeatingTickTask();
+			Task.StartRepeat(5, 3);
+			Task.PauseRepeat();
 			TickModule.DisposeTickListeners();
 		}
 
 		const StateBeforeFailure = Object.fromEntries(vecStateProperties.map(strPropertyName => [strPropertyName, Task[strPropertyName]]));
 		g_strRejectedRootEvent = "Tick";
-		g_Assert.throws(() => Task.StartRepeatingTickTask(2, 7), /Tick scheduler bridge registration was rejected/);
+		g_Assert.throws(() => Task.StartRepeat(2, 7), /Tick scheduler bridge registration was rejected/);
 
 		const StateAfterFailure = Object.fromEntries(vecStateProperties.map(strPropertyName => [strPropertyName, Task[strPropertyName]]));
 		g_Assert.deepEqual(StateAfterFailure, StateBeforeFailure, "rejected bridge setup must preserve stopped/paused repeating-task state");
 
 		if (bPaused) {
-			g_Assert.equal(Task.ResumeRepeatingTickTask(), true);
+			g_Assert.equal(Task.ResumeRepeat(), true);
 
 		} else {
-			g_Assert.equal(Task.StartRepeatingTickTask(2, 7), true);
+			g_Assert.equal(Task.StartRepeat(2, 7), true);
 		}
 
-		g_Assert.equal(Task.StopRepeatingTickTask(), true);
+		g_Assert.equal(Task.StopRepeat(), true);
 		g_Assert.equal(TickModule.DisposeTickListeners(), true);
 	}
 
 	const CallbackError = new Error("Injected immediate repeating callback failure.");
-	const ThrowingTask = new TickModule.RepeatingTickTask(() => {
+	const ThrowingTask = new TickModule.Repeat(() => {
 		throw CallbackError;
 	});
-	g_Assert.throws(() => ThrowingTask.StartRepeatingTickTask(1, 1, true), ErrorValue => ErrorValue === CallbackError);
-	g_Assert.equal(ThrowingTask.RepeatingTickTaskStatus, TickModule.RepeatingTickTaskStatus.RUNNING, "a callback failure occurs after successful scheduling");
-	g_Assert.equal(ThrowingTask.CurrentTickDelay.Running, true);
-	g_Assert.equal(ThrowingTask.StopRepeatingTickTask(), true);
+	g_Assert.throws(() => ThrowingTask.StartRepeat(1, 1, true), ErrorValue => ErrorValue === CallbackError);
+	g_Assert.equal(ThrowingTask.RepeatStatus, TickModule.RepeatStatus.RUNNING, "a callback failure occurs after successful scheduling");
+	g_Assert.equal(ThrowingTask.CurrentDelay.Running, true);
+	g_Assert.equal(ThrowingTask.StopRepeat(), true);
 	g_Assert.equal(TickModule.DisposeTickListeners(), true);
 }
 
 function CheckRepeatingLoopPrecision(TickModule) {
 	// Loop counts use the JavaScript scheduler's Number domain, not a native address or 64-bit value.
-	const Task = new TickModule.RepeatingTickTask(() => undefined);
-	for (const strMethodName of ["ExtendRepeatingTickTask", "ReduceRepeatingTickTask"]) {
+	const Task = new TickModule.Repeat(() => undefined);
+	for (const strMethodName of ["ExtendRepeat", "ReduceRepeat"]) {
 		for (const InvalidAdjustment of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "1", 1n, undefined, null, true]) {
 			g_Assert.throws(() => Task[strMethodName](InvalidAdjustment), TypeError);
 			g_Assert.equal(Task.TotalLoopCount, Infinity);
 			g_Assert.equal(Task.AdjustedLoopCount, 0);
-			g_Assert.equal(Task.RepeatingTickTaskStatus, TickModule.RepeatingTickTaskStatus.STOPPED);
-			g_Assert.equal(Task.CurrentTickDelay, null);
+			g_Assert.equal(Task.RepeatStatus, TickModule.RepeatStatus.STOPPED);
+			g_Assert.equal(Task.CurrentDelay, null);
 		}
 	}
 
-	Task.StartRepeatingTickTask(1, Number.MAX_SAFE_INTEGER);
-	g_Assert.throws(() => Task.ExtendRepeatingTickTask(1), RangeError);
+	Task.StartRepeat(1, Number.MAX_SAFE_INTEGER);
+	g_Assert.throws(() => Task.ExtendRepeat(1), RangeError);
 	g_Assert.equal(Task.TotalLoopCount, Number.MAX_SAFE_INTEGER);
 	g_Assert.equal(Task.AdjustedLoopCount, 0);
-	Task.StopRepeatingTickTask();
+	Task.StopRepeat();
 	TickModule.DisposeTickListeners();
 
-	const ReducedTask = new TickModule.RepeatingTickTask(() => undefined);
-	ReducedTask.StartRepeatingTickTask(1, 0);
-	g_Assert.equal(ReducedTask.ReduceRepeatingTickTask(Number.MAX_SAFE_INTEGER), true);
-	g_Assert.throws(() => ReducedTask.ReduceRepeatingTickTask(1), RangeError);
+	const ReducedTask = new TickModule.Repeat(() => undefined);
+	ReducedTask.StartRepeat(1, 0);
+	g_Assert.equal(ReducedTask.ReduceRepeat(Number.MAX_SAFE_INTEGER), true);
+	g_Assert.throws(() => ReducedTask.ReduceRepeat(1), RangeError);
 	g_Assert.equal(ReducedTask.AdjustedLoopCount, -Number.MAX_SAFE_INTEGER);
 }
 
 function CheckRepeatingRescheduleFailure(TickModule) {
 	let unCallbackCalls = 0;
-	const Task = new TickModule.RepeatingTickTask(() => {
+	const Task = new TickModule.Repeat(() => {
 		unCallbackCalls += 1;
 	});
-	Task.StartRepeatingTickTask(1, 2);
-	const PreviousDelay = Task.CurrentTickDelay;
+	Task.StartRepeat(1, 2);
+	const PreviousDelay = Task.CurrentDelay;
 	TickModule.DisposeTickListeners();
 	g_strRejectedRootEvent = "Tick";
-	g_Assert.throws(() => Task.ExecuteRepeatingTickTask(), /Tick scheduler bridge registration was rejected/);
-	g_Assert.equal(Task.RepeatingTickTaskStatus, TickModule.RepeatingTickTaskStatus.STOPPED, "failed rescheduling must not leave a running task without a usable bridge");
-	g_Assert.equal(Task.CurrentTickDelay, null);
+	g_Assert.throws(() => Task.ExecuteRepeat(), /Tick scheduler bridge registration was rejected/);
+	g_Assert.equal(Task.RepeatStatus, TickModule.RepeatStatus.STOPPED, "failed rescheduling must not leave a running task without a usable bridge");
+	g_Assert.equal(Task.CurrentDelay, null);
 	g_Assert.equal(PreviousDelay.Running, false);
 	g_Assert.equal(Task.LoopsElapsed, 1);
 	g_Assert.equal(unCallbackCalls, 0);
-	g_Assert.equal(Task.StartRepeatingTickTask(1, 1), true);
-	g_Assert.equal(Task.StopRepeatingTickTask(), true);
+	g_Assert.equal(Task.StartRepeat(1, 1), true);
+	g_Assert.equal(Task.StopRepeat(), true);
 	g_Assert.equal(TickModule.DisposeTickListeners(), true);
 }
 
@@ -558,7 +636,7 @@ function RunTickDocumentationResourceScenario(TickModule, strSource, Scenario) {
 	g_Assert.equal(g_mapRootCallbacks.size, 0, "Resource scenarios require an isolated scheduler fixture.");
 
 	let unForeignCalls = 0;
-	const ForeignDelay = new TickModule.TickDelay(60, () => {
+	const ForeignDelay = new TickModule.Delay(60, () => {
 		++unForeignCalls;
 	});
 	const mapBefore = new Map([...g_mapRootCallbacks].map(([strName, vecCallbacks]) => [strName, [...vecCallbacks]]));
@@ -570,19 +648,19 @@ function RunTickDocumentationResourceScenario(TickModule, strSource, Scenario) {
 	let unLogCount = 0;
 	let unEmitCount = 0;
 
-	function CreateControlledTickDelay(...vecArguments) {
+	function CreateControlledDelay(...vecArguments) {
 		++unConstructorCount;
 
 		if ((Scenario.Phase === "CONSTRUCT_SECOND") && (unConstructorCount === 2)) {
 			throw Scenario.PrimaryFailure;
 		}
 
-		const Delay = new TickModule.TickDelay(...vecArguments);
+		const Delay = new TickModule.Delay(...vecArguments);
 		vecCapturedDelays.push(Delay);
 
 		const unOrdinal = unConstructorCount;
-		const OriginalDispose = Delay.DisposeTickDelay;
-		Delay.DisposeTickDelay = function DisposeControlledDelay() {
+		const OriginalDispose = Delay.DisposeDelay;
+		Delay.DisposeDelay = function DisposeControlledDelay() {
 			vecCleanupAttempts.push(unOrdinal);
 			// Release commits in the real JS controller before this controlled reporting failure.
 			const bDisposed = Reflect.apply(OriginalDispose, this, []);
@@ -594,8 +672,8 @@ function RunTickDocumentationResourceScenario(TickModule, strSource, Scenario) {
 		};
 
 		if ((Scenario.Kind === "COMPARE") && (unOrdinal === 1)) {
-			const OriginalExecute = Delay.ExecuteTickDelayCallback;
-			Delay.ExecuteTickDelayCallback = function ExecuteControlledDelay() {
+			const OriginalExecute = Delay.ExecuteDelayCallback;
+			Delay.ExecuteDelayCallback = function ExecuteControlledDelay() {
 				if (Scenario.PrimaryActive && (Scenario.Phase === "DIRECT")) {
 					throw Scenario.PrimaryFailure;
 				}
@@ -607,8 +685,8 @@ function RunTickDocumentationResourceScenario(TickModule, strSource, Scenario) {
 		}
 
 		if ((Scenario.Kind === "COMPARE") && (unOrdinal === 2)) {
-			const OriginalInvoke = Delay.InvokeTickDelayCallback;
-			Delay.InvokeTickDelayCallback = function InvokeControlledDelay() {
+			const OriginalInvoke = Delay.InvokeDelayCallback;
+			Delay.InvokeDelayCallback = function InvokeControlledDelay() {
 				const strResult = Reflect.apply(OriginalInvoke, this, []);
 				if (Scenario.PrimaryActive && (Scenario.Phase === "INVOKE")) {
 					throw Scenario.PrimaryFailure;
@@ -623,7 +701,7 @@ function RunTickDocumentationResourceScenario(TickModule, strSource, Scenario) {
 
 	const TickFacade = {
 		...TickModule,
-		TickDelay: CreateControlledTickDelay,
+		Delay: CreateControlledDelay,
 		RegisterTickListener(Callback) {
 			if (Scenario.Phase === "REGISTER_FALSE") {
 				return false;
@@ -688,7 +766,7 @@ function RunTickDocumentationResourceScenario(TickModule, strSource, Scenario) {
 	try {
 		try {
 			EvaluateTickDocumentation(strSource, mapModules, Exports);
-			Exports.exports.UnloadPlugin?.();
+			Exports.exports.Unload?.();
 		} catch (Failure) {
 			ObservedFailure = Failure;
 			bThrew = true;
@@ -717,7 +795,7 @@ function RunTickDocumentationResourceScenario(TickModule, strSource, Scenario) {
 		}
 
 		for (const Delay of [...vecCapturedDelays, ForeignDelay]) {
-			TickModule.TickDelay.prototype.DisposeTickDelay.call(Delay);
+			TickModule.Delay.prototype.DisposeDelay.call(Delay);
 		}
 
 		TickModule.DisposeTickListeners();
@@ -738,7 +816,7 @@ function CheckTickDocumentationResources(TickModule, vecExamples) {
 		++unCaseCount;
 	};
 
-	for (const strMarker of ["const g_TickCallback =", "const g_RunRawTickDiagnostic ="]) {
+	for (const strMarker of ["const TickCallback =", "const RunRawTickDiagnostic ="]) {
 		const strSource = FindTickDocumentation(vecExamples, strMarker);
 		for (const PrimaryCase of vecPrimaryCases) {
 			for (const strMode of vecModes) {
@@ -754,8 +832,8 @@ function CheckTickDocumentationResources(TickModule, vecExamples) {
 	}
 
 	for (const Scenario of [
-		{ Kind: "WELCOME", Marker: "const g_WelcomeTickDelay =", CleanupMessage: "Welcome tick delay cleanup failed." },
-		{ Kind: "PENDING", Marker: "const g_RunPendingRestartInspection =", CleanupMessage: "Pending restart cancellation failed." },
+		{ Kind: "WELCOME", Marker: "const WelcomeDelay =", CleanupMessage: "Welcome tick delay cleanup failed." },
+		{ Kind: "PENDING", Marker: "const RunPendingRestartInspection =", CleanupMessage: "Pending restart cancellation failed." },
 	]) {
 		const strSource = FindTickDocumentation(vecExamples, Scenario.Marker);
 		for (const PrimaryCase of vecPrimaryCases) {
@@ -765,7 +843,7 @@ function CheckTickDocumentationResources(TickModule, vecExamples) {
 		}
 	}
 
-	const strComparison = FindTickDocumentation(vecExamples, "const g_CompareTickDelayExecution =");
+	const strComparison = FindTickDocumentation(vecExamples, "const CompareDelayExecution =");
 	RunScenario(strComparison, { Kind: "COMPARE", Phase: "NORMAL", CleanupMode: "NONE" });
 
 	for (const PrimaryCase of vecPrimaryCases.filter(Case => Case.PrimaryActive)) {
@@ -781,10 +859,10 @@ function CheckTickDocumentationResources(TickModule, vecExamples) {
 	}
 
 	for (const strMode of vecModes) {
-		RunScenario(strComparison, { Kind: "COMPARE", Phase: "INVALID_DIRECT", CleanupMode: strMode, PrimaryMessage: "ExecuteTickDelayCallback() did not preserve the queued operation.", CleanupMessage: "Tick delay comparison cleanup failed." });
+		RunScenario(strComparison, { Kind: "COMPARE", Phase: "INVALID_DIRECT", CleanupMode: strMode, PrimaryMessage: "ExecuteDelayCallback() did not preserve the queued operation.", CleanupMessage: "Tick delay comparison cleanup failed." });
 	}
 
-	const strWelcome = FindTickDocumentation(vecExamples, "const g_WelcomeTickDelay =");
+	const strWelcome = FindTickDocumentation(vecExamples, "const WelcomeDelay =");
 	RunScenario(strWelcome, { Kind: "WELCOME", Phase: "NO_PLAYERS", CleanupMode: "NONE", PrimaryMessage: "Welcome-delay example requires a connected player." });
 
 	for (const PrimaryCase of vecPrimaryCases.filter(Case => Case.PrimaryActive)) {
@@ -797,7 +875,7 @@ function CheckTickDocumentationResources(TickModule, vecExamples) {
 async function RunTickDocumentationPromiseScenario(TickModule, strSource, Scenario) {
 	g_Assert.equal(g_mapRootCallbacks.size, 0);
 
-	const ForeignDelay = new TickModule.TickDelay(60, () => undefined);
+	const ForeignDelay = new TickModule.Delay(60, () => undefined);
 	const vecTasks = [];
 	const vecWarningMessages = [];
 	const unExceptionCount = g_vecExceptionRecords.length;
@@ -884,7 +962,7 @@ async function RunTickDocumentationPromiseScenario(TickModule, strSource, Scenar
 			}
 		}
 
-		ForeignDelay.DisposeTickDelay();
+		ForeignDelay.DisposeDelay();
 		TickModule.DisposeTickListeners();
 		g_vecExceptionRecords.splice(unExceptionCount);
 	}
@@ -893,7 +971,7 @@ async function RunTickDocumentationPromiseScenario(TickModule, strSource, Scenar
 }
 
 async function CheckTickDocumentationPromises(TickModule, vecExamples) {
-	const strSource = FindTickDocumentation(vecExamples, "const g_RunPlayerLookupTask =");
+	const strSource = FindTickDocumentation(vecExamples, "const RunPlayerLookupTask =");
 	const vecFailures = [new Error("Controlled lookup or logging failed."), null, undefined, 0];
 	let unCaseCount = 0;
 	const RunScenario = async Scenario => {
@@ -926,7 +1004,7 @@ async function CheckTickDocumentationPromises(TickModule, vecExamples) {
 function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) {
 	g_Assert.equal(g_mapRootCallbacks.size, 0);
 
-	const ForeignDelay = (Scenario.Kind === "TEARDOWN") ? null : new TickModule.TickDelay(60, () => undefined);
+	const ForeignDelay = (Scenario.Kind === "TEARDOWN") ? null : new TickModule.Delay(60, () => undefined);
 	const mapBefore = new Map([...g_mapRootCallbacks].map(([strName, vecCallbacks]) => [strName, [...vecCallbacks]]));
 	const vecTasks = [];
 	const vecDelays = [];
@@ -961,9 +1039,9 @@ function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) 
 
 	const CaptureDelay = Delay => {
 		vecDelays.push(Delay);
-		const Dispose = Delay.DisposeTickDelay;
+		const Dispose = Delay.DisposeDelay;
 		const strMessage = (Scenario.Kind === "CONTROLLED") ? "Manual tick delay cleanup failed." : (Scenario.Kind === "TEARDOWN") ? "Owned tick delay cleanup failed; scheduler remains attached." : "Level example tick delay cleanup failed.";
-		Delay.DisposeTickDelay = () => RunCleanup(Delay, Dispose, strMessage);
+		Delay.DisposeDelay = () => RunCleanup(Delay, Dispose, strMessage);
 
 		return Delay;
 	};
@@ -975,23 +1053,23 @@ function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) 
 			FailOperation("DELAY_SECOND");
 		}
 
-		return CaptureDelay(new TickModule.TickDelay(...vecArguments));
+		return CaptureDelay(new TickModule.Delay(...vecArguments));
 	}
 
 	function CreateControlledTask(...vecArguments) {
 		FailOperation("REPEAT_CONSTRUCT");
 
-		const Task = new TickModule.RepeatingTickTask(...vecArguments);
+		const Task = new TickModule.Repeat(...vecArguments);
 		vecTasks.push(Task);
 
 		for (const strMethod of [
-			"StartRepeatingTickTask",
-			"PauseRepeatingTickTask",
-			"ResumeRepeatingTickTask",
-			"RestartRepeatingTickTask",
-			"ExtendRepeatingTickTask",
-			"ReduceRepeatingTickTask",
-			"InvokeRepeatingTickTaskCallback",
+			"StartRepeat",
+			"PauseRepeat",
+			"ResumeRepeat",
+			"RestartRepeat",
+			"ExtendRepeat",
+			"ReduceRepeat",
+			"InvokeRepeatCallback",
 		]) {
 			const Original = Task[strMethod];
 			Task[strMethod] = function RunControlledMethod(...vecValues) {
@@ -1002,8 +1080,8 @@ function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) 
 			};
 		}
 
-		const CreateDelay = Task.CreateRepeatingTickTaskDelay;
-		Task.CreateRepeatingTickTaskDelay = function CreateControlledRepeatingDelay(flSeconds) {
+		const CreateDelay = Task.CreateRepeatDelay;
+		Task.CreateRepeatDelay = function CreateControlledRepeatingDelay(flSeconds) {
 			if (flSeconds === 0) {
 				FailOperation("CREATE_MANUAL");
 				return CaptureDelay(Reflect.apply(CreateDelay, this, [flSeconds]));
@@ -1012,8 +1090,8 @@ function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) 
 			return Reflect.apply(CreateDelay, this, [flSeconds]);
 		};
 
-		const Dispose = Task.DisposeRepeatingTickTask;
-		const Stop = Task.StopRepeatingTickTask;
+		const Dispose = Task.DisposeRepeat;
+		const Stop = Task.StopRepeat;
 		const strMessage = {
 			COUNTDOWN: "Countdown cleanup failed.",
 			HEARTBEAT: "Heartbeat cleanup failed.",
@@ -1021,10 +1099,10 @@ function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) 
 			CONTROLLED: "Controlled repeating tick task cleanup failed.",
 			LEVEL: "Map repeating tick task cleanup failed.",
 		}[Scenario.Kind];
-		Task.DisposeRepeatingTickTask = () => RunCleanup(Task, Dispose, strMessage);
+		Task.DisposeRepeat = () => RunCleanup(Task, Dispose, strMessage);
 
 		if (Scenario.Kind === "VOTE") {
-			Task.StopRepeatingTickTask = () => RunCleanup(Task, Stop, strMessage);
+			Task.StopRepeat = () => RunCleanup(Task, Stop, strMessage);
 		}
 
 		return Task;
@@ -1032,8 +1110,8 @@ function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) 
 
 	const TickFacade = {
 		...TickModule,
-		TickDelay: CreateControlledDelay,
-		RepeatingTickTask: CreateControlledTask,
+		Delay: CreateControlledDelay,
+		Repeat: CreateControlledTask,
 		EmitTickEvent(...vecArguments) {
 			FailOperation("EMIT");
 
@@ -1067,7 +1145,7 @@ function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) 
 	try {
 		try {
 			EvaluateTickDocumentation(strSource, mapModules, Exports);
-			Exports.exports.UnloadPlugin?.();
+			Exports.exports.Unload?.();
 		} catch (Failure) {
 			ObservedFailure = Failure;
 			bThrew = true;
@@ -1095,7 +1173,7 @@ function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) 
 			}
 		}
 
-		g_Assert.ok(vecTasks.every(Task => Task.RepeatingTickTaskStatus === TickModule.RepeatingTickTaskStatus.STOPPED), "Release every acquired task, including a paused task, before fixture teardown.");
+		g_Assert.ok(vecTasks.every(Task => Task.RepeatStatus === TickModule.RepeatStatus.STOPPED), "Release every acquired task, including a paused task, before fixture teardown.");
 		g_Assert.ok(vecDelays.every(Delay => !Delay.Running), "Release every acquired or manually scheduled delay before fixture teardown.");
 
 		if (ForeignDelay !== null) {
@@ -1109,12 +1187,12 @@ function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) 
 		}
 	} finally {
 		for (const Task of vecTasks) {
-			TickModule.RepeatingTickTask.prototype.StopRepeatingTickTask.call(Task);
+			TickModule.Repeat.prototype.StopRepeat.call(Task);
 		}
 
 		for (const Delay of [...vecDelays, ForeignDelay]) {
 			if (Delay !== null) {
-				TickModule.TickDelay.prototype.DisposeTickDelay.call(Delay);
+				TickModule.Delay.prototype.DisposeDelay.call(Delay);
 			}
 		}
 
@@ -1126,12 +1204,12 @@ function RunRepeatingTickDocumentationScenario(TickModule, strSource, Scenario) 
 
 function CheckRepeatingTickDocumentation(TickModule, vecExamples) {
 	const vecCases = [
-		{ Kind: "COUNTDOWN", Marker: "const g_CountdownState =", Phases: ["LOG_1", "StartRepeatingTickTask"] },
-		{ Kind: "HEARTBEAT", Marker: "const g_HeartbeatRepeatingTickTask =", Phases: ["StartRepeatingTickTask", "PauseRepeatingTickTask", "LOG_1", "ResumeRepeatingTickTask", "RestartRepeatingTickTask"] },
-		{ Kind: "VOTE", Marker: "const g_VotePollRepeatingTickTask =", Phases: ["StartRepeatingTickTask", "ExtendRepeatingTickTask", "ReduceRepeatingTickTask", "LOG_1", "LOG_2"] },
-		{ Kind: "CONTROLLED", Marker: "const g_ControlledRepeatingTickTask =", Phases: ["StartRepeatingTickTask", "InvokeRepeatingTickTaskCallback", "CREATE_MANUAL", "EMIT", "LOG_1"] },
-		{ Kind: "LEVEL", Marker: "const g_PersistentTickDelay =", Phases: ["DELAY_SECOND", "REPEAT_CONSTRUCT", "StartRepeatingTickTask", "PauseRepeatingTickTask", "LEVEL"] },
-		{ Kind: "TEARDOWN", Marker: "const g_OwnedTickDelay =", Phases: [] },
+		{ Kind: "COUNTDOWN", Marker: "const CountdownState =", Phases: ["LOG_1", "StartRepeat"] },
+		{ Kind: "HEARTBEAT", Marker: "const HeartbeatRepeat =", Phases: ["StartRepeat", "PauseRepeat", "LOG_1", "ResumeRepeat", "RestartRepeat"] },
+		{ Kind: "VOTE", Marker: "const VotePollRepeat =", Phases: ["StartRepeat", "ExtendRepeat", "ReduceRepeat", "LOG_1", "LOG_2"] },
+		{ Kind: "CONTROLLED", Marker: "const ControlledRepeat =", Phases: ["StartRepeat", "InvokeRepeatCallback", "CREATE_MANUAL", "EMIT", "LOG_1"] },
+		{ Kind: "LEVEL", Marker: "const PersistentDelay =", Phases: ["DELAY_SECOND", "REPEAT_CONSTRUCT", "StartRepeat", "PauseRepeat", "LEVEL"] },
+		{ Kind: "TEARDOWN", Marker: "const OwnedDelay =", Phases: [] },
 	];
 	let unCaseCount = 0;
 	for (const Case of vecCases) {
@@ -1154,7 +1232,7 @@ function CheckRepeatingTickDocumentation(TickModule, vecExamples) {
 
 async function CheckDocumentationExamples(TickModule, strDocumentation) {
 	const vecExamples = [...strDocumentation.matchAll(/```js\r?\n([\s\S]*?)\r?\n```/g)];
-	g_Assert.equal(vecExamples.length, 13, "tick documentation must contain thirteen executable examples");
+	g_Assert.equal(vecExamples.length, 15, "tick documentation must contain fifteen executable examples");
 	CheckTickDocumentationResources(TickModule, vecExamples.map(vecMatch => vecMatch[1]));
 	await CheckTickDocumentationPromises(TickModule, vecExamples.map(vecMatch => vecMatch[1]));
 	CheckRepeatingTickDocumentation(TickModule, vecExamples.map(vecMatch => vecMatch[1]));
@@ -1191,7 +1269,7 @@ async function CheckDocumentationExamples(TickModule, strDocumentation) {
 				await Promise.resolve();
 			}
 		} finally {
-			Exports.exports.UnloadPlugin?.();
+			Exports.exports.Unload?.();
 			TickModule.CancelScheduledTickTasksOnLevelEnd();
 			TickModule.DisposeTickListeners();
 		}
@@ -1271,12 +1349,14 @@ async function RunSmoke() {
 			"EmitTickEvent",
 			"GameThreadTask",
 			"RegisterTickListener",
-			"RepeatingTickTask",
-			"RepeatingTickTaskStatus",
-			"TickDelay",
+			"Repeat",
+			"RepeatTicks",
+			"RepeatStatus",
+			"Delay",
+			"DelayTicks",
 			"UnregisterTickListener",
 		].sort());
-		g_Assert.deepEqual(TickModule.RepeatingTickTaskStatus, { STOPPED: 1, RUNNING: 2, PAUSED: 3 });
+		g_Assert.deepEqual(TickModule.RepeatStatus, { STOPPED: 1, RUNNING: 2, PAUSED: 3 });
 		g_Assert.equal(typeof TickModule.RegisterTickListener, "function");
 		g_Assert.equal(typeof TickModule.UnregisterTickListener, "function");
 		g_Assert.strictEqual(TickModule.RegisterTickListener, g_NativeTick.AddListener);
@@ -1299,20 +1379,31 @@ async function RunSmoke() {
 		g_Assert.throws(() => TickModule.RegisterTickListener(null), TypeError);
 		g_Assert.throws(() => TickModule.UnregisterTickListener(null), TypeError);
 
-		CheckReadOnlyGetters(TickModule.TickDelay, [
+		CheckReadOnlyGetters(TickModule.Delay, [
 			"DelaySeconds",
 			"CallbackArguments",
 			"CancelOnLevelEnd",
 			"StartTimeSeconds",
 			"ExecutionTimeSeconds",
 			"Callback",
-			"RepeatingTickTask",
+			"Repeat",
 			"Running",
 			"TimeRemainingSeconds",
 			"TimeElapsedSeconds",
 		]);
+		CheckReadOnlyGetters(TickModule.DelayTicks, [
+			"DelayTicks",
+			"CallbackArguments",
+			"CancelOnLevelEnd",
+			"Callback",
+			"TicksRemaining",
+			"StartTick",
+			"ExecutionTick",
+			"RepeatTicks",
+			"Running",
+		]);
 		CheckReadOnlyGetters(TickModule.GameThreadTask, ["Name", "Identifier", "Running"]);
-		CheckReadOnlyGetters(TickModule.RepeatingTickTask, [
+		CheckReadOnlyGetters(TickModule.Repeat, [
 			"Callback",
 			"CallbackArguments",
 			"CancelOnLevelEnd",
@@ -1321,8 +1412,8 @@ async function RunSmoke() {
 			"InitialLoopCount",
 			"ElapsedLoopCount",
 			"StoredLoopCountAdjustment",
-			"StoredRepeatingTickTaskStatus",
-			"CurrentTickDelay",
+			"StoredRepeatStatus",
+			"CurrentDelay",
 			"PausedDelaySeconds",
 			"OriginalStartTimeSeconds",
 			"IntervalSeconds",
@@ -1336,25 +1427,50 @@ async function RunSmoke() {
 			"TotalTimeSeconds",
 			"CurrentDelayTimeRemainingSeconds",
 			"CurrentDelayTimeElapsedSeconds",
-			"RepeatingTickTaskStatus",
+			"RepeatStatus",
+		]);
+		CheckReadOnlyGetters(TickModule.RepeatTicks, [
+			"Callback",
+			"CallbackArguments",
+			"CancelOnLevelEnd",
+			"StoredIntervalTicks",
+			"StoredOriginalLoopCount",
+			"InitialLoopCount",
+			"ElapsedLoopCount",
+			"StoredLoopCountAdjustment",
+			"StoredRepeatStatus",
+			"CurrentDelayTicks",
+			"PausedDelayTicks",
+			"OriginalStartTick",
+			"IntervalTicks",
+			"AdjustedLoopCount",
+			"LoopsRemaining",
+			"LoopsElapsed",
+			"TotalLoopCount",
+			"OriginalLoopCount",
+			"TotalTicksRemaining",
+			"TotalTicksElapsed",
+			"TotalTicks",
+			"CurrentDelayTicksRemaining",
+			"RepeatStatus",
 		]);
 
 		let unDelayCalls = 0;
 		const RecordDelayExecution = () => ++unDelayCalls;
 		g_strRejectedRootEvent = "Tick";
-		g_Assert.throws(() => new TickModule.TickDelay(0, RecordDelayExecution), /Tick scheduler bridge registration was rejected/);
+		g_Assert.throws(() => new TickModule.Delay(0, RecordDelayExecution), /Tick scheduler bridge registration was rejected/);
 		g_Assert.equal(g_mapRootCallbacks.size, 0);
 		g_Assert.equal(unDelayCalls, 0);
 
 		g_strRejectedRootEvent = "LevelEnd";
-		g_Assert.throws(() => new TickModule.TickDelay(0, RecordDelayExecution), /LevelEnd scheduler bridge registration was rejected/);
+		g_Assert.throws(() => new TickModule.Delay(0, RecordDelayExecution), /LevelEnd scheduler bridge registration was rejected/);
 		g_Assert.equal(g_mapRootCallbacks.size, 0, "a rejected LevelEnd bridge must roll back the registered Tick bridge");
 		g_Assert.equal(unDelayCalls, 0);
 
 		g_strRejectedRootEvent = "LevelEnd";
 		g_strFailedRootRemovalEvent = "Tick";
 		g_RootRemovalFailure = new Error("Injected scheduler bridge rollback failure.");
-		g_Assert.throws(() => new TickModule.TickDelay(0, RecordDelayExecution), (ErrorValue) => {
+		g_Assert.throws(() => new TickModule.Delay(0, RecordDelayExecution), (ErrorValue) => {
 			g_Assert.equal(ErrorValue instanceof AggregateError, true);
 			g_Assert.equal(ErrorValue.errors.length, 2);
 			g_Assert.match(ErrorValue.errors[0].message, /LevelEnd scheduler bridge registration was rejected/);
@@ -1365,83 +1481,109 @@ async function RunSmoke() {
 		g_Assert.equal(g_mapRootCallbacks.get("Tick").length, 1);
 		g_Assert.equal(g_mapRootCallbacks.has("LevelEnd"), false);
 
-		const TickDelay = new TickModule.TickDelay(1, () => ++unDelayCalls);
+		const Delay = new TickModule.Delay(1, () => ++unDelayCalls);
 		g_Assert.equal(g_mapRootCallbacks.size, 2, "failed scheduler setup remains retryable");
 		g_Assert.equal(g_mapRootCallbacks.get("Tick").length, 1, "retry reuses an installed bridge after rollback failure");
-		g_Assert.equal(TickDelay.Running, true);
-		g_Assert.equal(TickDelay.ExecuteTickDelayCallback(), 1);
-		g_Assert.equal(TickDelay.Running, true);
-		g_Assert.equal(TickDelay.CancelTickDelay(), true);
-		g_Assert.equal(TickDelay.DisposeTickDelay(), false);
+		g_Assert.equal(Delay.Running, true);
+		g_Assert.equal(Delay.ExecuteDelayCallback(), 1);
+		g_Assert.equal(Delay.Running, true);
+		g_Assert.equal(Delay.CancelDelay(), true);
+		g_Assert.equal(Delay.DisposeDelay(), false);
 
 		g_nNowMilliseconds += 1_000;
-		const ExecutedDelay = new TickModule.TickDelay(0, () => ++unDelayCalls);
+		const ExecutedDelay = new TickModule.Delay(0, () => ++unDelayCalls);
 		TickModule.EmitTickEvent("");
 		g_Assert.equal(ExecutedDelay.Running, false);
 		g_Assert.equal(unDelayCalls, 2);
 
 		const vecLiveDelayArguments = ["First"];
 		const vecLiveDelayResults = [];
-		const LiveArgumentDelay = new TickModule.TickDelay(0, Value => vecLiveDelayResults.push(Value), vecLiveDelayArguments);
+		const LiveArgumentDelay = new TickModule.Delay(0, Value => vecLiveDelayResults.push(Value), vecLiveDelayArguments);
 		g_Assert.strictEqual(LiveArgumentDelay.CallbackArguments, vecLiveDelayArguments);
 		vecLiveDelayArguments[0] = "Changed";
 		TickModule.EmitTickEvent();
 		g_Assert.deepEqual(vecLiveDelayResults, ["Changed"]);
 		g_Assert.equal(LiveArgumentDelay.Running, false);
-		LiveArgumentDelay.ExecuteTickDelayCallback();
+		LiveArgumentDelay.ExecuteDelayCallback();
 		g_Assert.deepEqual(vecLiveDelayResults, ["Changed", "Changed"], "direct execution is allowed after scheduled completion");
-		g_Assert.throws(() => LiveArgumentDelay.InvokeTickDelayCallback(), /not running/);
+		g_Assert.throws(() => LiveArgumentDelay.InvokeDelayCallback(), /not running/);
 
 		const vecSamePassCalls = [];
-		new TickModule.TickDelay(0, () => {
+		new TickModule.Delay(0, () => {
 			vecSamePassCalls.push("First");
-			new TickModule.TickDelay(0, () => vecSamePassCalls.push("Second"));
+			new TickModule.Delay(0, () => vecSamePassCalls.push("Second"));
 		});
 		TickModule.EmitTickEvent();
 		g_Assert.deepEqual(vecSamePassCalls, ["First", "Second"], "zero-delay scheduling can run during the current pass");
+
+		const vecNextTickCalls = [];
+		g_Assert.throws(() => new TickModule.DelayTicks(Number.MAX_SAFE_INTEGER, () => undefined), /exceeds safe integer precision/);
+		const NextTickDelay = new TickModule.DelayTicks(0, () => vecNextTickCalls.push("First"));
+		g_Assert.equal(NextTickDelay.TicksRemaining, 1);
+		TickModule.EmitTickEvent();
+		g_Assert.deepEqual(vecNextTickCalls, ["First"]);
+		g_Assert.equal(NextTickDelay.Running, false);
+
+		const vecNestedTickCalls = [];
+		new TickModule.DelayTicks(0, () => {
+			vecNestedTickCalls.push("First");
+			new TickModule.DelayTicks(0, () => vecNestedTickCalls.push("Second"));
+		});
+		TickModule.EmitTickEvent();
+		g_Assert.deepEqual(vecNestedTickCalls, ["First"], "zero-tick scheduling must defer nested work");
+		TickModule.EmitTickEvent();
+		g_Assert.deepEqual(vecNestedTickCalls, ["First", "Second"]);
+
+		let unRepeatTicksCalls = 0;
+		const RepeatTicks = new TickModule.RepeatTicks(() => ++unRepeatTicksCalls);
+		g_Assert.equal(RepeatTicks.StartRepeatTicks(0, 2), true);
+		TickModule.EmitTickEvent();
+		TickModule.EmitTickEvent();
+		g_Assert.equal(unRepeatTicksCalls, 2);
+		g_Assert.equal(RepeatTicks.RepeatStatus, TickModule.RepeatStatus.STOPPED);
 
 		const nTimeBeforeAdjustment = g_nNowMilliseconds;
 		const PreviousMonotonicClock = g_GetMonotonicTimeSeconds;
 		const flTimeBeforeAdjustment = PreviousMonotonicClock();
 		g_GetMonotonicTimeSeconds = () => flTimeBeforeAdjustment;
-		const ClockDelay = new TickModule.TickDelay(2, () => undefined);
-		const ClockTask = new TickModule.RepeatingTickTask(() => undefined);
+		const ClockDelay = new TickModule.Delay(2, () => undefined);
+		const ClockTask = new TickModule.Repeat(() => undefined);
 
 		try {
-			ClockTask.StartRepeatingTickTask(2, 1);
+			ClockTask.StartRepeat(2, 1);
 			g_nNowMilliseconds -= 1_000;
 			g_Assert.equal(ClockDelay.TimeElapsedSeconds, 0);
 			g_Assert.equal(ClockDelay.TimeRemainingSeconds, 2);
 			g_Assert.equal(ClockTask.TotalTimeElapsedSeconds, 0);
 		} finally {
-			ClockDelay.DisposeTickDelay();
-			ClockTask.StopRepeatingTickTask();
+			ClockDelay.DisposeDelay();
+			ClockTask.StopRepeat();
 			g_nNowMilliseconds = nTimeBeforeAdjustment;
 			g_GetMonotonicTimeSeconds = PreviousMonotonicClock;
 		}
 
 		let unLoopCalls = 0;
-		const RepeatingTickTask = new TickModule.RepeatingTickTask(() => ++unLoopCalls);
-		g_Assert.equal(RepeatingTickTask.StartRepeatingTickTask(1, 2), true);
+		const Repeat = new TickModule.Repeat(() => ++unLoopCalls);
+		g_Assert.equal(Repeat.StartRepeat(1, 2), true);
 		g_nNowMilliseconds += 1_000;
 		TickModule.EmitTickEvent("");
 		g_nNowMilliseconds += 1_000;
 		TickModule.EmitTickEvent("");
 		g_Assert.equal(unLoopCalls, 2);
-		g_Assert.equal(RepeatingTickTask.RepeatingTickTaskStatus, TickModule.RepeatingTickTaskStatus.STOPPED);
+		g_Assert.equal(Repeat.RepeatStatus, TickModule.RepeatStatus.STOPPED);
 
-		const ZeroLimitTask = new TickModule.RepeatingTickTask(() => ++unLoopCalls, [], true);
-		g_Assert.equal(ZeroLimitTask.StartRepeatingTickTask(1), true);
-		g_Assert.equal(ZeroLimitTask.PauseRepeatingTickTask(), true);
-		const StopZeroLimitTask = ZeroLimitTask.StopRepeatingTickTask.bind(ZeroLimitTask);
+		const ZeroLimitTask = new TickModule.Repeat(() => ++unLoopCalls, [], true);
+		g_Assert.equal(ZeroLimitTask.StartRepeat(1), true);
+		g_Assert.equal(ZeroLimitTask.PauseRepeat(), true);
+		const StopZeroLimitTask = ZeroLimitTask.StopRepeat.bind(ZeroLimitTask);
 		let unZeroLimitStopCalls = 0;
-		ZeroLimitTask.StopRepeatingTickTask = () => {
+		ZeroLimitTask.StopRepeat = () => {
 			unZeroLimitStopCalls += 1;
 
 			return StopZeroLimitTask();
 		};
-		g_Assert.equal(ZeroLimitTask.StartRepeatingTickTask(1, 0), true);
-		g_Assert.equal(ZeroLimitTask.RepeatingTickTaskStatus, TickModule.RepeatingTickTaskStatus.STOPPED);
+		g_Assert.equal(ZeroLimitTask.StartRepeat(1, 0), true);
+		g_Assert.equal(ZeroLimitTask.RepeatStatus, TickModule.RepeatStatus.STOPPED);
 		TickModule.CancelScheduledTickTasksOnLevelEnd();
 		g_Assert.equal(unZeroLimitStopCalls, 0, "a zero-limit restart must remove a paused task from the active-task registry");
 		g_Assert.equal(unLoopCalls, 2);
@@ -1467,8 +1609,8 @@ async function RunSmoke() {
 		g_Assert.equal(TickModule.DisposeTickListeners(), false);
 		g_Assert.equal(g_mapRootCallbacks.size, 0);
 
-		const MissingBridgeDelay = new TickModule.TickDelay(1, RecordDelayExecution);
-		g_Assert.equal(MissingBridgeDelay.CancelTickDelay(), true);
+		const MissingBridgeDelay = new TickModule.Delay(1, RecordDelayExecution);
+		g_Assert.equal(MissingBridgeDelay.CancelDelay(), true);
 		g_mapRootCallbacks.delete("Tick");
 		g_Assert.throws(() => TickModule.DisposeTickListeners(), /Tick scheduler bridge could not be disposed/);
 		g_Assert.equal(TickModule.DisposeTickListeners(), true, "retry disposes the remaining bridge after an absent Tick registration");
@@ -1482,10 +1624,12 @@ async function RunSmoke() {
 
 		const strDocumentation = g_FileSystem.readFileSync(g_Path.join(g_strRootPath, "docs", "api", "listeners-tick.md"), "utf8");
 		for (const strCanonicalName of [
-			"TickDelay",
+			"Delay",
+			"DelayTicks",
 			"GameThreadTask",
-			"RepeatingTickTask",
-			"RepeatingTickTaskStatus",
+			"Repeat",
+			"RepeatTicks",
+			"RepeatStatus",
 			"CancelScheduledTickTasksOnLevelEnd",
 			"DisposeTickListeners",
 		]) {
@@ -1494,8 +1638,8 @@ async function RunSmoke() {
 
 		await CheckDocumentationExamples(TickModule, strDocumentation);
 
-		g_Assert.equal(strDocumentation.includes("new Delay"), false);
-		g_Assert.equal(strDocumentation.includes("class Repeat"), false);
+		g_Assert.equal(strDocumentation.includes("new TickDelay"), false);
+		g_Assert.equal(strDocumentation.includes("class RepeatingTickTask"), false);
 		g_Assert.equal(g_vecExceptionRecords.length, 0);
 	} finally {
 		g_strRejectedRootEvent = null;

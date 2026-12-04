@@ -1,16 +1,13 @@
-> AI processing note: this document is long; read it by section and use the contents links to navigate.
-
 # `require("weapons/engines")`
 
-> Warning: this module is a direct native selected-SDK facade. Its objects and sendprop views refer to live engine
-> memory, its scans are not atomic, and setters and remove operations act synchronously on the server thread.
+Use the contents to find inventory, sendprop or SDK-specific operations.
+`weapons/engines` exports the compiled branch's native
+`sourcejs["weapons/engines"]` object directly. It exposes current weapon and
+active-weapon lookup, reserve ammo, sendprops and removal.
 
-`weapons/engines` exposes the exact V8 object installed for the compiled HL2SDK branch. It provides current
-weapon-edict discovery, active-weapon lookup, reserve ammo, generic sendprops, typed sendprops and immediate removal
-without the JavaScript decoration added by `require("weapons")`.
-
-The package file is `packages/sourcejs/weapons/engines.js`. It performs no adaptation: requiring it returns
-`sourcejs["weapons/engines"]` by identity.
+Records and views refer to live engine state. Use them on the server thread
+while the matching weapon remains valid. Scans read entries independently.
+Setters and removal act synchronously.
 
 ## Contents
 
@@ -29,6 +26,7 @@ The package file is `packages/sourcejs/weapons/engines.js`. It performs no adapt
 - [Errors and Lifetime](#errors-and-lifetime)
 - [Common Mistakes](#common-mistakes)
 - [Related Modules](#related-modules)
+- [SDK-specific operations](#sdk-specific-operations)
 
 ## Import
 
@@ -60,21 +58,22 @@ const {
 } = require("weapons/engines");
 ```
 
-There are no JavaScript wrappers, public compatibility aliases, fallback functions or aggregate game-specific members.
+These exports are shared across branches. Builds with `ENGINE_CSGO` add
+three constants and four functions. [CS:GO](#csgo)
 
 ## Export Reference
 
 | Export | Return or effect |
 | --- | --- |
 | `BRANCH` | Compile-time `SOURCEJS_SDK_BRANCH` string. |
-| `GetAllWeapons()` | Fresh array of current native weapon objects. |
-| `GetWeapon(WeaponReference)` | Fresh native weapon object for a valid current weapon, otherwise `null`. |
+| `GetAllWeapons()` | New array of current native weapon objects. |
+| `GetWeapon(WeaponReference)` | New native object for a valid current weapon, otherwise `null`. |
 | `GetWeaponsByClassName(strWeaponClassName)` | Fresh exact-class match array. |
 | `GetWeaponsByName(strWeaponName)` | Fresh normalized short-name match array. |
 | `GetClassName(WeaponReference)` | Current entity class name, or `""` when unresolved. |
 | `GetName(WeaponReference)` | Current short weapon name, or `""` when unresolved. |
 | `GetCurrentWeapon(PlayerReference)` | Player's current active native weapon, or `null`. |
-| `Remove(WeaponReference)` | Immediately remove a valid weapon entity and return the native boolean result. |
+| `Remove(WeaponReference)` | Removes a valid weapon entity synchronously and returns the native boolean result. |
 | `GetAmmo(WeaponReference)` | Read primary reserve ammo through the selected branch's supported path. |
 | `SetAmmo(WeaponReference, nAmmo)` | Write primary reserve ammo and return `true`. |
 | `GetProperty(WeaponReference, strPropertyName, strPropertyType?)` | Read an inferred or explicit canonical sendprop type. |
@@ -87,15 +86,16 @@ There are no JavaScript wrappers, public compatibility aliases, fallback functio
 | `SetPropertyEntity(WeaponReference, strPropertyName, EntityReference)` | Write a valid entity handle, index or indexed object and return `true`. |
 | `GetPropertyString(WeaponReference, strPropertyName)` | Read a reflected fixed character array as a string. |
 | `SetPropertyString(WeaponReference, strPropertyName, strPropertyValue)` | Write a reflected fixed character array and return `true`. |
-| `GetPropertyStringArray(WeaponReference, strPropertyName)` | Read through the explicit fixed-array export. |
-| `SetPropertyStringArray(WeaponReference, strPropertyName, strPropertyValue)` | Write through the explicit fixed-array export and return `true`. |
+| `GetPropertyStringArray(WeaponReference, strPropertyName)` | Reads a reflected fixed character array through the same callback as `GetPropertyString()`. |
+| `SetPropertyStringArray(WeaponReference, strPropertyName, strPropertyValue)` | Uses the same callback as `SetPropertyString()` and returns `true` on success. |
 
-Weapon and player arguments accept non-negative int32 entity indexes or indexed objects at the native boundary. Discovery
-and lookup objects are native live wrappers, not decorated `Weapon` objects.
+Weapon and player arguments accept nonnegative signed 32-bit entity indexes
+or indexed objects. Discovery and lookup return live native wrappers.
 
 ## Inspecting Current Inventory
 
-Use caller-supplied selectors rather than mutating an arbitrary `GetAllWeapons()[0]` result:
+Use the caller's weapon index, class name and short name to inspect current
+inventory.
 
 ```js
 const {
@@ -119,8 +119,8 @@ function InspectWeaponInventory(unWeaponIndex, strWeaponClassNameQuery, strWeapo
 		vecClassMatchIndexes.push(MatchingWeapon.Index);
 	}
 
-	for (const CurrentWeapon of GetAllWeapons()) {
-		vecWeaponInventory.push({ ClassName: GetClassName(CurrentWeapon), Index: CurrentWeapon.Index, Name: GetName(CurrentWeapon) });
+	for (const Weapon of GetAllWeapons()) {
+		vecWeaponInventory.push({ ClassName: GetClassName(Weapon), Index: Weapon.Index, Name: GetName(Weapon) });
 	}
 
 	for (const MatchingWeapon of GetWeaponsByName(strWeaponNameQuery)) {
@@ -131,18 +131,26 @@ function InspectWeaponInventory(unWeaponIndex, strWeaponClassNameQuery, strWeapo
 		SelectedWeaponDetails = { ClassName: GetClassName(SelectedWeapon), Index: SelectedWeapon.Index, Name: GetName(SelectedWeapon) };
 	}
 
-	return { Branch: BRANCH, ClassMatchIndexes: vecClassMatchIndexes, WeaponInventory: vecWeaponInventory, NameMatchIndexes: vecNameMatchIndexes, SelectedWeaponDetails };
+	return {
+		Branch: BRANCH,
+		ClassMatchIndexes: vecClassMatchIndexes,
+		WeaponInventory: vecWeaponInventory,
+		NameMatchIndexes: vecNameMatchIndexes,
+		SelectedWeaponDetails,
+	};
 }
 ```
 
-Each lookup is an independent current-edict operation. Entity creation or removal between calls can produce different
-memberships. Returned arrays own their membership, while native weapon objects remain tied to engine lifetime.
+Each lookup reads current edicts independently. Entity creation or removal
+between calls can change membership. The result contains copied indexes and
+names. Use native weapon wrappers only while their matching edicts are valid.
 
 ## Reading an Active Weapon
 
-`GetCurrentWeapon(PlayerReference)` resolves the player's live active-weapon handle. It returns `null` when the handle
-is invalid or resolves to no live edict. A live edict is wrapped without separately checking its weapon class; use the
-result's live `IsWeapon` property when that distinction matters.
+`GetCurrentWeapon(PlayerReference)` resolves the player's active-weapon
+handle. An invalid handle or a missing live edict returns `null`. The function
+wraps the resolved edict. Check its live `IsWeapon` property if you need to
+confirm the class.
 
 ```js
 const {
@@ -160,13 +168,14 @@ function InspectActiveWeapon(PlayerReference) {
 }
 ```
 
-The caller chooses and validates the player. The returned `Weapon` is still live; copy scalar fields before retaining
-or serializing the report.
+Supply a current player reference. Keep the returned `Weapon` only while
+its edict is valid. The `Index` and `Name` in the report are copied values.
 
 ## Editing Reserve Ammo
 
-The selected SDK branch implements reserve ammo through either its direct field or the weapon owner and primary
-ammo-type sendprops. Unsupported owner, type or property state throws; no branch-independent value is invented.
+The selected SDK reads and writes reserve ammo through a direct field or
+through the weapon owner and primary ammo-type sendprops. Unavailable
+required owner, type or property state raises an error.
 
 ```js
 const {
@@ -191,15 +200,17 @@ function WithTemporaryWeaponAmmo(WeaponReference, nTemporaryAmmo, AmmoCallback) 
 }
 ```
 
-Choose `nTemporaryAmmo` within the signed int32 range and game rules. Restoration is attempted only after the initial
-write succeeds and can itself fail if the weapon or owner disappears during the callback. Its error replaces any
-callback error or result. Keep the weapon, owner and ammo-type selection stable; avoid asynchronous work inside this
-workflow. Returning a promise does not delay restoration.
+Choose a signed 32-bit `nTemporaryAmmo` consistent with the game rules. The
+helper attempts restoration only after the initial write succeeds. Keep the
+weapon, owner and ammo-type selection stable throughout `AmmoCallback`. A
+restoration error replaces the callback's result or exception. Returning a promise does not delay restoration.
 
 ## Generic Sendprops
 
-`GetProperty(WeaponReference, strPropertyName, strPropertyType?)` and `SetProperty(WeaponReference, strPropertyName, PropertyValue, strPropertyType?)` resolve a nested sendprop path against the current weapon's server class. With an
-explicit `strPropertyType`, the canonical strings are:
+`GetProperty(WeaponReference, strPropertyName, strPropertyType?)` and
+`SetProperty(WeaponReference, strPropertyName, PropertyValue, strPropertyType?)`
+resolve a nested sendprop path against the current entity's server class.
+Use these canonical strings when specifying `strPropertyType`.
 
 | Type | Read result | Accepted write value |
 | --- | --- | --- |
@@ -211,35 +222,31 @@ explicit `strPropertyType`, the canonical strings are:
 | `long`, `ulong` | number for at most 32-bit native `long`, otherwise `bigint` | In-range integer `number` or `bigint` for 32-bit storage; `bigint` only for 64-bit storage. |
 | `longlong`, `ulonglong` | `bigint` | In-range `bigint` only. |
 | `float`, `double` | number | Finite number. |
-| `stringaddress` | string | String retained in SourceJS-owned stable native storage. |
-| `stringarray` | string | String truncated to reflected fixed-array capacity. |
+| `stringaddress` | `string` | `string` retained in SourceJS-owned stable native storage. |
+| `stringarray` | `string` | `string` truncated to reflected fixed-array capacity. |
 | `address` | `bigint` | Non-negative `bigint` within the platform pointer width. |
 | `vector` | Live write-through `{ X, Y, Z }` view | Vector-compatible value. |
 | `vectorxy` | Live write-through `{ X, Y }` view | Vector-compatible value; only `X`/`Y` are written. |
 | `entity` | Live entity object or `null` | Valid entity handle, index or indexed object. |
 
-When `strPropertyType` is omitted, `undefined` or `null`, SourceJS infers float, vector or vectorxy, fixed string,
-datatable address as `bigint`, or native integer storage. For integers, standard native proxies determine signedness
-and the 8-, 16-, 32- or 64-bit storage width, not the property's network bit count or flags. Reads up to 32 bits return
-`number`; 64-bit reads return `bigint`. Unknown or unavailable standard integer proxies throw instead of guessing a
-four-byte field. An inferred datatable address is read-only;
-`SetProperty(WeaponReference, strPropertyName, PropertyValue, strPropertyType?)` throws instead of guessing writable storage.
+Omit `strPropertyType` or pass `undefined` or `null` to infer floats, vectors,
+fixed strings, datatables or integers from reflection. Standard integer proxies determine signedness and
+8-, 16-, 32- or 64-bit storage width. Unknown or unavailable integer proxies
+raise an error. Reads up to 32 bits return `number`. Reads at 64 bits and
+inferred datatable addresses return `bigint`. An inferred datatable write
+raises an error.
 
-Integer writes validate the selected storage type's numeric range; explicit types must match the actual native layout.
-64-bit integer reads and writes and native addresses use `bigint`; explicit
-address writes require a non-negative value representable by the platform's `uintptr_t`. Vector component assignment
-writes directly to engine memory.
+Integer writes check the selected type's numeric range. Use explicit types
+that match the actual native layout. Vector component assignments update
+engine memory immediately.
 
 ## Editing a Generic Sendprop
 
-Copy vector components before setting a temporary value. This controller is intended for scalar, vector, string and
-address properties; use the dedicated entity-handle controller below for entity lifetime handling.
+Copy vector components before setting a temporary value. Use the dedicated
+entity-handle example below when the property stores an entity handle.
 
 ```js
-const {
-	GetProperty,
-	SetProperty,
-} = require("weapons/engines");
+const { GetProperty, SetProperty } = require("weapons/engines");
 
 function CopyWeaponPropertyValue(PropertyValue) {
 	if ((PropertyValue === null) || (typeof PropertyValue !== "object") || (typeof PropertyValue.X !== "number") || (typeof PropertyValue.Y !== "number")) {
@@ -275,17 +282,22 @@ function WithTemporaryWeaponProperty(WeaponReference, strPropertyName, strProper
 }
 ```
 
-The callback must stay synchronous and the weapon and property selection must remain stable through restoration.
-Returning its live vector view beyond restoration would expose the restored engine field, not a detached copy.
-The copy helper detaches `X`/`Y` and optional `Z` only; it does not deep-clone arbitrary objects. Initial setter failure
-prevents the callback and restoration; cleanup failure replaces a callback error or result. No atomic rollback is guaranteed.
+Keep the weapon and property selection stable during the synchronous
+callback and restoration. To retain the temporary values, return copied
+components from the callback. A returned live vector can observe the
+restored field.
+
+The copy helper detaches `X`/`Y` and optional `Z` only; it does not deep-clone arbitrary objects.
+If the initial setter throws, the helper exits before the callback or
+restoration. A restoration error replaces the callback's result or exception.
 
 ## Typed Integer and Float Sendprops
 
-The dedicated pairs avoid a type string while retaining property existence and native range validation. The integer
-pair explicitly selects signed C++ `int` storage (32-bit on the supported SDK targets); it does not infer a narrower
-field or different signedness from the native proxy. Use generic `GetProperty()`/`SetProperty()` without
-`strPropertyType` when proxy-based inference is required. Every typed access must match the actual field layout:
+The typed functions validate the property and use a fixed native type.
+`GetPropertyInteger()` and `SetPropertyInteger()` use signed C++ `int`
+storage, which is 32 bits on the supported SDK targets. Match the typed
+function to the field layout. For proxy-based inference, omit the type in
+`GetProperty()` or `SetProperty()`.
 
 ```js
 const {
@@ -307,7 +319,10 @@ function WithTemporaryWeaponScalars(WeaponReference, strIntegerPropertyName, nTe
 		SetPropertyInteger(WeaponReference, strIntegerPropertyName, nTemporaryIntegerPropertyValue);
 		SetPropertyFloat(WeaponReference, strFloatPropertyName, flTemporaryFloatPropertyValue);
 
-		return WeaponScalarsCallback({ FloatPropertyValue: GetPropertyFloat(WeaponReference, strFloatPropertyName), IntegerPropertyValue: GetPropertyInteger(WeaponReference, strIntegerPropertyName) });
+		return WeaponScalarsCallback({
+			FloatPropertyValue: GetPropertyFloat(WeaponReference, strFloatPropertyName),
+			IntegerPropertyValue: GetPropertyInteger(WeaponReference, strIntegerPropertyName),
+		});
 	} finally {
 		try {
 			SetPropertyFloat(WeaponReference, strFloatPropertyName, flOriginalFloatPropertyValue);
@@ -318,21 +333,22 @@ function WithTemporaryWeaponScalars(WeaponReference, strIntegerPropertyName, nTe
 }
 ```
 
-Resolve branch-specific and class-specific property names through [`entities/props`](entities-props.md) before using
-this workflow. Both originals are read before the writes. Cleanup attempts float restoration first and integer
-restoration even if the first attempt throws, including after an initial setter failure. The last throwing cleanup
-action replaces any earlier error or callback result; this is not an atomic two-property transaction.
+Resolve the property names for the current branch and entity class before
+using this workflow. [`entities/props`](entities-props.md)
+
+The helper reads both originals before writing. Its `finally` blocks attempt
+float restoration first and integer restoration even if the first attempt throws,
+including after an initial setter failure. The last restoration error takes
+precedence over any earlier error or callback result.
 
 ## Entity-Handle Sendprops
 
-`GetPropertyEntity(WeaponReference, strPropertyName)` returns a live entity wrapper or `null`. `SetPropertyEntity(WeaponReference, strPropertyName, EntityReference)` requires a valid entity handle,
-index or indexed object; this API does not use `null` as a portable clear-handle value.
+`GetPropertyEntity(WeaponReference, strPropertyName)` returns a live entity
+wrapper or `null`. `SetPropertyEntity(WeaponReference, strPropertyName, EntityReference)`
+requires a valid entity handle, index or indexed object.
 
 ```js
-const {
-	GetPropertyEntity,
-	SetPropertyEntity,
-} = require("weapons/engines");
+const { GetPropertyEntity, SetPropertyEntity } = require("weapons/engines");
 
 function WithTemporaryWeaponEntity(WeaponReference, strPropertyName, TemporaryEntityReference, WeaponEntityCallback) {
 	if (typeof WeaponEntityCallback !== "function") {
@@ -354,15 +370,17 @@ function WithTemporaryWeaponEntity(WeaponReference, strPropertyName, TemporaryEn
 }
 ```
 
-The weapon and original entity must remain valid until restoration finishes. Use a valid temporary entity and keep
-the weapon index and property selection stable. Initial setter failure prevents the callback and restoration; a
-restoration error replaces any callback error or result. No entity ownership is transferred by this workflow.
+The helper requires a live original entity so it can restore a valid handle.
+It borrows the entities. Keep the weapon and original entity valid until
+restoration finishes. If the initial setter throws, the helper exits before
+the callback or restoration. A restoration error replaces the callback's
+result or exception.
 
 ## Character-Array Sendprops
 
-`GetPropertyString(WeaponReference, strPropertyName)` and `GetPropertyStringArray(WeaponReference, strPropertyName)` are separate native exports backed by the same
-fixed character-array reader. Their setters follow the same contract; the package does not add JavaScript compatibility
-exports.
+`GetPropertyString(WeaponReference, strPropertyName)` and
+`GetPropertyStringArray(WeaponReference, strPropertyName)` share one fixed
+character-array reader. Their setters share the corresponding writer.
 
 ```js
 const {
@@ -389,7 +407,10 @@ function WithTemporaryWeaponString(WeaponReference, strPropertyName, strTemporar
 		const strCurrentStringArrayPropertyValue = GetPropertyStringArray(WeaponReference, strPropertyName);
 		SetPropertyStringArray(WeaponReference, strPropertyName, strCurrentStringArrayPropertyValue);
 
-		return WeaponStringCallback({ StringArrayPropertyValue: strCurrentStringArrayPropertyValue, StringPropertyValue: GetPropertyString(WeaponReference, strPropertyName) });
+		return WeaponStringCallback({
+			StringArrayPropertyValue: strCurrentStringArrayPropertyValue,
+			StringPropertyValue: GetPropertyString(WeaponReference, strPropertyName),
+		});
 	} finally {
 		SetPropertyStringArray(WeaponReference, strPropertyName, strOriginalStringPropertyValue);
 	}
@@ -402,14 +423,15 @@ actual field size: select verified character-array storage through [`entities/pr
 
 The readers require valid NUL-terminated native storage; they do not bound the read by reflected capacity. Embedded
 NUL ends the visible string, and byte truncation can split a UTF-8 sequence. Read the value back when truncation matters.
-Keep the weapon and property selection stable and the callback synchronous. Initial setter failure prevents the
-callback and restoration; restoration is attempted after a successful write and its error replaces any callback
-error or result. A returned promise does not defer cleanup.
+Keep the weapon and property selection stable during the synchronous
+callback. The helper enters cleanup only after a successful initial write.
+If restoration throws, its error replaces the callback's result or exception.
+A returned promise does not defer cleanup.
 
 ## Removing a Caller-Owned Weapon
 
-`Remove()` acts immediately and invalidates live wrappers for that entity. Keep creation and ownership policy outside
-this facade:
+`Remove(WeaponReference)` runs synchronously. A successful removal ends the
+weapon's lifetime. Discard its live wrappers.
 
 ```js
 const { Remove } = require("weapons/engines");
@@ -423,53 +445,255 @@ function RemoveCallerOwnedWeapon(WeaponReference) {
 }
 ```
 
-Pass only an entity created and owned by the calling operation. Never select an arbitrary live weapon from `GetAllWeapons()`
-for deletion.
+Pass the weapon created and owned by the calling operation. The helper
+returns the native removal result.
 
 ## Selected-SDK Surface
 
-`BRANCH` reports the compile-time SDK selection. Treat its reflected JavaScript value as read-only; changing it does
-not change the compiled native implementation or install another branch's capabilities. The common facade has the
-exact 23 exports listed above.
-
-Game-specific modules are separate capabilities. On Source 1 CS:GO builds,
-[`weapons/engines/csgo`](weapons-engines-csgo.md) adds item-definition and primary-reserve fields. That module
-property is absent on every other branch and is never aggregated here.
+`BRANCH` reports the compiled SDK. Leave the property unchanged so it remains
+an accurate capability check. The module has 23 shared exports and seven
+additional exports on Source 1 CS:GO builds. [CS:GO](#csgo)
 
 ## Errors and Lifetime
 
-- Requiring the module without the SourceJS native runtime throws; there is no fallback.
-- `GetWeapon()` requires a non-negative int32 index or indexed object; class/name scans require non-empty strings.
-- `GetClassName()` and `GetName()` return `""` for missing or unresolvable references; exceptions from an `Index` getter still propagate.
-- Valid lookup inputs can return empty arrays, `""` or `null` when no current weapon resolves.
-- Ammo and property operations throw for unresolved entities, missing properties, incompatible types, out-of-range values and
-  unavailable branch state.
-- Every property path is resolved against the supplied entity's current server class.
-- The shared entity-property callbacks do not enforce a weapon class. Validate the supplied entity's weapon identity before
-  using this facade's property helpers.
-- Native objects, entity results and vector views are borrowed live state. Entity deletion and index reuse invalidate
-  assumptions.
-- Run discovery, lookup, reads, writes, removal and temporary workflows on the game thread, not a worker thread.
-- Setters and removal act synchronously. Keep temporary workflows synchronous and short; no atomic rollback is promised.
-- Restoration errors can replace a callback error or result. Avoid workflows whose entity lifetime is not controlled by the
-  caller.
+- The module requires the SourceJS native runtime. `GetWeapon()` requires a
+  nonnegative signed 32-bit index or indexed object. Class and name scans
+  require non-empty strings.
+- `GetClassName()` and `GetName()` return `""` for missing or unresolved
+  references. Exceptions from an `Index` getter propagate.
+- Ammo and property operations throw for unresolved entities, missing
+  properties, incompatible types, out-of-range values or unavailable branch
+  state. Property paths resolve against the current server class.
+- The shared entity-property callbacks do not enforce a weapon class. Check
+  the entity's weapon identity before using these property helpers.
+- Run the operations on the game thread. Native wrappers and vector views
+  borrow live state. Discard them when the entity is removed because the
+  engine can reuse its index.
+- Keep temporary workflows synchronous and limit them to entities whose
+  lifetime you control. A restoration error can replace a callback result
+  or exception.
 
 ## Common Mistakes
 
-- Do not assume several inventory scans observe one atomic engine state.
-- Do not expect direct native weapon objects to contain decorated clip, ammo or drop methods.
-- Do not hard-code a property because it exists on one game or weapon class.
-- Do not retain a live vector when a detached `{ X, Y, Z }` copy is required.
-- Do not convert `BigInt` property values to `Number` without an explicit range decision.
-- Do not pass address strings; address values use `bigint`.
-- Do not try to clear entity handles by passing `null` to `SetPropertyEntity()`.
-- Do not remove a weapon whose ownership was not established by the caller.
-- Do not add compatibility aliases, synthetic capability helpers, defaults, module metadata or aggregate properties.
+- Use [`weapons`](weapons.md) for decorated weapon methods such as drop and
+  clip operations.
+- Resolve properties against the current SDK and entity class. Copy vector
+  components before retaining values beyond the entity's lifetime.
+- Keep native addresses and 64-bit integer values in `bigint` form. Check the
+  range before converting an integer to `number`.
+- Pass a valid entity reference to `SetPropertyEntity()`. A `null` input
+  raises an error.
 
 ## Related Modules
 
 - [`weapons`](weapons.md) documents the decorated common facade and collection helpers.
 - [`weapons/entity`](weapons-entity.md) documents the decorated `Weapon` factory.
-- [`weapons/engines/csgo`](weapons-engines-csgo.md) documents the conditional CS:GO capability.
+- The additional Source 1 CS:GO exports are listed under [CS:GO](#csgo).
 - [`entities/props`](entities-props.md) documents reflection, canonical types and live memory views.
 - [`players/entity`](players-entity.md) documents player objects accepted by `GetCurrentWeapon()`.
+
+## SDK-specific operations
+
+### CS:GO
+
+Source 1 CS:GO builds with `ENGINE_CSGO` extend `weapons/engines` with three
+sendprop constants and four integer-property helpers for item definitions and
+primary reserve ammo. Setters update live weapon state synchronously.
+
+Check the branch before calling the conditional exports and review the
+lifetime requirements before a temporary edit.
+[Capability and Constants](#csgo-capability-and-constants) · [Errors and Lifetime](#csgo-errors-and-lifetime)
+
+#### CS:GO: Contents
+
+- [Import](#csgo-import)
+- [Export Reference](#csgo-export-reference)
+- [Capability and Constants](#csgo-capability-and-constants)
+- [Inspecting CS:GO Property Metadata](#csgo-inspecting-csgo-property-metadata)
+- [Editing the Item Definition](#csgo-editing-the-item-definition)
+- [Editing Primary Reserve Ammo](#csgo-editing-primary-reserve-ammo)
+- [Errors and Lifetime](#csgo-errors-and-lifetime)
+- [Common Mistakes](#csgo-common-mistakes)
+- [Related Modules](#csgo-related-modules)
+
+#### CS:GO: Import
+
+```js
+const {
+	CLIP_PROPERTY,
+	ITEM_DEFINITION_PROPERTY,
+	PRIMARY_AMMO_PROPERTY,
+	GetWeaponAmmo,
+	GetWeaponItemDefinitionIndex,
+	SetWeaponAmmo,
+	SetWeaponItemDefinitionIndex,
+} = require("weapons/engines");
+```
+
+Check that the required function exists before calling it from code that runs
+on several SDKs.
+
+#### CS:GO: Export Reference
+
+| Export | Exact value or behavior |
+| --- | --- |
+| `CLIP_PROPERTY` | `"m_iClip1"`. |
+| `ITEM_DEFINITION_PROPERTY` | `"m_AttributeManager.m_Item.m_iItemDefinitionIndex"`. |
+| `PRIMARY_AMMO_PROPERTY` | `"m_iPrimaryReserveAmmoCount"`. |
+| `GetWeaponItemDefinitionIndex(Entity)` | Read `ITEM_DEFINITION_PROPERTY` using its inferred native integer storage. |
+| `SetWeaponItemDefinitionIndex(Entity, nValue)` | Writes `ITEM_DEFINITION_PROPERTY` using inferred integer storage and returns `true` on success. |
+| `GetWeaponAmmo(Weapon)` | Read `PRIMARY_AMMO_PROPERTY` using its inferred native integer storage. |
+| `SetWeaponAmmo(Weapon, nValue)` | Writes `PRIMARY_AMMO_PROPERTY` using inferred integer storage and returns `true` on success. |
+
+Arguments accept a nonnegative signed 32-bit entity index or indexed object.
+As in `GetEntityProperty()` and `SetEntityProperty()`, the native proxy
+supplies the integer width and signedness. Through 32 bits, reads return
+`number` and writes accept an in-range integer `number` or `bigint`. At 64
+bits, reads and writes use `bigint`. An unknown or unavailable proxy raises
+an error. [Integer inference](entities-props.md)
+
+For clip access, pass `CLIP_PROPERTY` to the generic property functions.
+[`entities/props`](entities-props.md) · [Shared property functions](#generic-sendprops)
+
+#### CS:GO: Capability and Constants
+
+Keep the path constants unchanged. The native helpers use property paths
+compiled into C++.
+
+- `CLIP_PROPERTY` names the primary clip count.
+- `ITEM_DEFINITION_PROPERTY` names the item definition index.
+- `PRIMARY_AMMO_PROPERTY` names the direct reserve-ammo count.
+
+Each helper accesses one sendprop. Changing the item definition field leaves
+weapon creation, other economy attributes and the item schema outside that
+operation.
+
+#### CS:GO: Inspecting CS:GO Property Metadata
+
+Resolve metadata against the current weapon before using a property path.
+
+```js
+const {
+	CLIP_PROPERTY,
+	ITEM_DEFINITION_PROPERTY,
+	PRIMARY_AMMO_PROPERTY,
+} = require("weapons/engines");
+const { GetEntitySendProperty } = require("entities/props");
+
+function InspectCSGOWeaponProperties(WeaponReference) {
+	const vecPropertyNames = [
+		CLIP_PROPERTY,
+		ITEM_DEFINITION_PROPERTY,
+		PRIMARY_AMMO_PROPERTY,
+	];
+	if (vecPropertyNames.some((strPropertyName) => typeof strPropertyName !== "string")) {
+		throw new Error("The selected SDK build does not expose the CS:GO weapon property paths.");
+	}
+
+	const vecPropertyDetails = [];
+	for (const strPropertyName of vecPropertyNames) {
+		const SendProperty = GetEntitySendProperty(WeaponReference, strPropertyName);
+		if (SendProperty === null) {
+			throw new Error(`InspectCSGOWeaponProperties() cannot resolve a required sendprop. Property="${strPropertyName}".`);
+		}
+
+		vecPropertyDetails.push({ SendProperty, PropertyName: strPropertyName });
+	}
+
+	return vecPropertyDetails;
+}
+```
+
+The metadata describes the selected weapon's current server class. Resolve it
+again when selecting a different weapon or class.
+
+#### CS:GO: Editing the Item Definition
+
+The callback sees the temporary item definition. After a successful initial
+write, `finally` attempts restoration even if the callback throws.
+
+```js
+const { GetWeaponItemDefinitionIndex, SetWeaponItemDefinitionIndex } = require("weapons/engines");
+
+function WithTemporaryItemDefinition(WeaponReference, nTemporaryItemDefinitionIndex, ItemDefinitionCallback) {
+	if (typeof ItemDefinitionCallback !== "function") {
+		throw new TypeError("WithTemporaryItemDefinition(WeaponReference, nTemporaryItemDefinitionIndex, ItemDefinitionCallback) expects a callback function.");
+	}
+
+	if ((typeof GetWeaponItemDefinitionIndex !== "function") || (typeof SetWeaponItemDefinitionIndex !== "function")) {
+		throw new Error("The selected SDK build does not expose CS:GO item-definition accessors.");
+	}
+
+	const nOriginalItemDefinitionIndex = GetWeaponItemDefinitionIndex(WeaponReference);
+	SetWeaponItemDefinitionIndex(WeaponReference, nTemporaryItemDefinitionIndex);
+
+	try {
+		return ItemDefinitionCallback(GetWeaponItemDefinitionIndex(WeaponReference));
+	} finally {
+		SetWeaponItemDefinitionIndex(WeaponReference, nOriginalItemDefinitionIndex);
+	}
+}
+```
+
+Use this helper for a current weapon whose state the caller controls. The
+write updates the item definition field directly.
+
+#### CS:GO: Editing Primary Reserve Ammo
+
+These helpers access `m_iPrimaryReserveAmmoCount` on the weapon.
+
+```js
+const { GetWeaponAmmo, SetWeaponAmmo } = require("weapons/engines");
+
+function WithTemporaryCSGOAmmo(WeaponReference, nTemporaryAmmo, AmmoCallback) {
+	if (typeof AmmoCallback !== "function") {
+		throw new TypeError("WithTemporaryCSGOAmmo(WeaponReference, nTemporaryAmmo, AmmoCallback) expects a callback function.");
+	}
+
+	if ((typeof GetWeaponAmmo !== "function") || (typeof SetWeaponAmmo !== "function")) {
+		throw new Error("The selected SDK build does not expose direct CS:GO reserve-ammo accessors.");
+	}
+
+	const nOriginalAmmo = GetWeaponAmmo(WeaponReference);
+	SetWeaponAmmo(WeaponReference, nTemporaryAmmo);
+
+	try {
+		return AmmoCallback(GetWeaponAmmo(WeaponReference));
+	} finally {
+		SetWeaponAmmo(WeaponReference, nOriginalAmmo);
+	}
+}
+```
+
+Choose a value valid for both the inferred integer type and the game rules.
+Keep the callback synchronous and the same weapon and index valid until
+restoration finishes.
+
+Both temporary workflows enter `try` only after the initial setter succeeds. If that setter throws, the callback and
+restoration are not attempted. After a successful initial write, restoration is attempted once.
+A cleanup error replaces any callback error or result. A callback returning a promise does not delay restoration.
+
+#### CS:GO: Errors and Lifetime
+
+- Getters require a current entity with the named sendprop. Setters also
+  require an in-range integer for the inferred signed or unsigned storage.
+- Missing arguments, invalid entities, missing properties and incompatible
+  values raise an error.
+- Call reflection and accessors on the game thread. A restoration can fail
+  if the weapon is removed during the callback.
+
+#### CS:GO: Common Mistakes
+
+- Check the function on the shared module before calling it from a plugin
+  that supports several SDKs.
+- Use the generic property functions for `CLIP_PROPERTY` and the CS:GO ammo
+  functions for the direct reserve field.
+- Select a current weapon whose state the caller controls. An item definition
+  change updates one field.
+
+#### CS:GO: Related Modules
+
+- The [shared export reference](#export-reference) describes the common selected-SDK native facade.
+- [`weapons/entity`](weapons-entity.md) documents decorated weapon objects.
+- [`entities/props`](entities-props.md) documents metadata and generic access for the exported paths.
+- [`globals`](globals.md) documents the selected SDK branch used for conditional loading decisions.

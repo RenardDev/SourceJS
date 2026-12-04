@@ -1,14 +1,13 @@
 # `require("weapons/scripts")`
 
-> AI navigation: check name/path rules and cache ownership first, then use the requested-script or catalog workflow.
-> Cache refresh affects all records, and cleanup failures can leave a partially invalid cache.
+Use the contents to find script lookup, catalog discovery or cache refresh.
+`weapons/scripts` uses the selected SDK's native `KeyValues` implementation.
+It checks `<GAME_ROOT>/scripts` for a loose file first, then uses the engine's
+mounted search paths, including VPKs. The cache holds one owning record per
+normalized class name within the current plugin context.
 
-> Warning: `ClearCache()` attempts to destroy every cached native `KeyValues` root; false results are ignored and thrown
-> errors stop cleanup. Stop all consumers before clearing the cache and never use an old root afterward.
-
-`weapons/scripts` loads Valve weapon-script files from `<GAME_ROOT>/scripts/weapon_<name>.txt` through the selected SDK's
-native `KeyValues` implementation. It caches one owning record per normalized class name inside the current plugin
-context and can discover scripts for weapon classes currently present in the world.
+Stop consumers and discard their roots and child nodes before `ClearCache()`.
+A thrown destruction error can leave part of the cache invalid. [Errors and Partial Cleanup](#errors-and-partial-cleanup)
 
 ## Contents
 
@@ -44,70 +43,67 @@ const {
 
 | Export | Result |
 | --- | --- |
-| `GetScriptPath(strWeaponScriptName)` | Returns the normalized absolute path without checking the filesystem. |
-| `Has(strWeaponScriptName)` | Checks whether the normalized path exists now. |
-| `Load(strWeaponScriptName)` | Returns the cached owning record or loads and caches an existing script through native `KeyValues`. |
-| `GetAll()` | Returns cached or newly loaded records for current native classes whose files exist now. |
+| `GetScriptPath(strWeaponScriptName)` | Constructs the normalized absolute path for a loose script without checking the filesystem. |
+| `Has(strWeaponScriptName)` | Checks whether a loose or mounted script exists now. |
+| `Load(strWeaponScriptName)` | Returns the cached owning record or loads and caches a script through native `KeyValues`. Throws if the file is absent on a cache miss. |
+| `GetAll()` | Returns a new array of cached or newly loaded records for current native classes with a script file. |
 | `GetClasses()` | Direct native function returning distinct current live weapon class names. |
 | `GetNames()` | Direct native function returning distinct current live weapon short names. |
-| `ClearCache()` | Attempts to destroy cached roots, clears the cache and returns `true` if no destroy call throws; false results are ignored. |
+| `ClearCache()` | Attempts to destroy cached roots. It ignores `false` results, clears the cache and returns `true` if no call throws. |
 
-`GetClasses` and `GetNames` preserve the exact native function identities. Importing the module obtains those callbacks and
-its dependencies but performs no edict scan, filesystem check, `KeyValues` load or native root destruction.
+`GetClasses` and `GetNames` are the original native functions. Importing the
+module loads their bindings and dependencies. Scans, file checks and
+`KeyValues` operations happen on calls to the relevant functions.
 
-Calls are synchronous in the plugin's game-thread context. Native scans, file checks and `KeyValues` file loads can
-block that thread; this module does not use the asynchronous network/database request contract.
+Calls are synchronous in the plugin's game-thread context. Scans, file
+checks and script loads can block that thread.
 
 ## Name and Path Rules
 
 Every name-taking operation uses the same normalization:
 
-1. Require a non-empty JavaScript string.
+1. Require a JavaScript string containing non-whitespace characters.
 2. Trim surrounding whitespace and lowercase it.
-3. Preserve one existing `weapon_` prefix or prepend it.
+3. Prepend `weapon_` if the name lacks that prefix.
 4. Require the complete class name to match `^weapon_[a-z0-9_]+$`.
 
-The resulting path uses the imported `GAME_ROOT` followed by `/scripts/<weapon-class-name>.txt`, with backslashes converted
-to forward slashes and repeated slashes collapsed, except for the leading `//` of a UNC root. The accepted character set excludes path separators, dots, drive
-markers, and traversal components.
-`GetScriptPath()` does not resolve symlinks or prove that the path exists.
+The loose path is `<GAME_ROOT>/scripts/<weapon-class-name>.txt`. Path
+construction converts backslashes, collapses repeated slashes and preserves
+a leading `//` on a UNC root. `GetScriptPath()` computes that path without
+checking the filesystem. Script lookup checks the loose file first and
+then searches mounted game paths.
 
 ## Script Record
 
-`Load()` and `GetAll()` return records with this exact shape:
+`Load()` and `GetAll()` return script records with the following fields.
 
 | Field | Result |
 | --- | --- |
 | `ClassName` | Canonical full class name, such as `weapon_rifle`. |
 | `KeyValues` | Owning native `KeyValues` root parsed from `Path`. |
 | `Name` | Canonical short name, such as `rifle`. |
-| `Path` | Normalized absolute script path. |
+| `Path` | Absolute path for a loose script, or an engine-relative `scripts/weapon_<name>.txt` path for a mounted script. |
 
-The cache returns the same record object for one entry. The record is an ordinary mutable JavaScript object, but treat
-its metadata and `KeyValues` field as implementation-managed. Changing fields does not rename the cache key or move the
-source file. Replacing `KeyValues` changes the target of later cleanup and can orphan the originally owned root; no
-validation or ownership transfer protects such replacement. Root identity is stable only while that field is unchanged.
+Calls that reuse a cache entry return the same record. Leave its metadata
+and root field intact. Replacing `KeyValues` changes the target of later cleanup
+and can orphan the originally owned root.
 
 ## Cache and Filesystem Semantics
 
-`Has()` always calls the filesystem API. `Load()` behaves differently:
+`Has()` checks the filesystem on each call. `Load()` checks the cache first.
+On a miss it resolves the loose or mounted path and loads the file through
+`KeyValues.CreateKeyValuesFromFile()`. It adds the record to the cache after
+the factory succeeds. Call `ClearCache()` successfully before loading edited
+files into new records.
 
-- It normalizes the name and returns an existing cached record immediately, without checking whether the file still
-  exists or changed.
-- On a cache miss, it builds the path, checks existence and loads it through `KeyValues.CreateKeyValuesFromFile()`.
-- The cache entry is installed only after `CreateKeyValuesFromFile()` succeeds and the record has been created.
-- `Load()` does not reload an edited cache entry. A non-throwing `ClearCache()` removes entries so the next load can read
-  the file again.
-
-`GetAll()` calls the native `GetClasses()` scan, then calls `Has(strWeaponClassName)` before
-`Load(strWeaponClassName)` for each current class.
-A file missing at its `Has()` check is therefore excluded even if an old record for that class remains cached. An edited existing file is
-included but still uses its cached root until the cache is cleared.
+`GetAll()` scans current classes with the native `GetClasses()` and checks
+file availability for each one. The result includes only available scripts.
+An available script can reuse its cached root after the file changes.
 
 ## Inspect a Requested Script
 
-Accept a weapon script name from the caller instead of selecting an arbitrary live class. This function distinguishes
-path construction from current filesystem availability.
+The example returns current script availability and the constructed loose-file
+path for the requested name.
 
 ```js
 const { Has, GetScriptPath } = require("weapons/scripts");
@@ -119,13 +115,14 @@ function InspectWeaponScript(strWeaponScriptName) {
 module.exports = { InspectWeaponScript };
 ```
 
-The filesystem can change between the two calls. Treat the pair as a report, not an atomic guarantee that a later
-`Load()` will succeed.
+`Exists` can be `true` for a mounted file even when the loose path is absent.
+`Load(strWeaponScriptName).Path` gives the path used to load that record and
+can reflect an earlier cache entry.
 
 ## Load a Native Script Record
 
-The cached record owns a native `KeyValues` root. Its methods read and edit that same root until `ClearCache()`
-destroys it.
+The cached record owns the native `KeyValues` root. The example returns that
+root alongside copied fields.
 
 ```js
 const { Load } = require("weapons/scripts");
@@ -133,20 +130,26 @@ const { Load } = require("weapons/scripts");
 function ReadWeaponScript(strWeaponScriptName) {
 	const WeaponScriptRecord = Load(strWeaponScriptName);
 
-	return { WeaponClassName: WeaponScriptRecord.ClassName, Damage: WeaponScriptRecord.KeyValues.GetKeyValuesInteger("Damage", 0), KeyValues: WeaponScriptRecord.KeyValues, WeaponName: WeaponScriptRecord.Name, WeaponScriptFilePath: WeaponScriptRecord.Path };
+	return {
+		WeaponClassName: WeaponScriptRecord.ClassName,
+		Damage: WeaponScriptRecord.KeyValues.GetKeyValuesInteger("Damage", 0),
+		KeyValues: WeaponScriptRecord.KeyValues,
+		WeaponName: WeaponScriptRecord.Name,
+		WeaponScriptFilePath: WeaponScriptRecord.Path,
+	};
 }
 
 module.exports = { ReadWeaponScript };
 ```
 
-The returned `Damage` is read at call time. `KeyValues` is the live cached root, so its setters update that root.
-Call `KeyValues.SaveKeyValuesToFile(WeaponScriptFilePath)` to persist changes. Do not destroy the root
-directly because the module owns it.
+`Damage` is read at call time. Setters on `KeyValues` edit the cached tree.
+To persist edits, pass a writable destination to `SaveKeyValuesToFile(strFileName)`
+and check its boolean result. The module owns destruction of the cached root.
 
 ## Verify Cache Identity
 
-Short, full, uppercase and whitespace-padded names normalize to the same key. Return only identity facts while both
-references are valid.
+Short, full, uppercase and whitespace-padded spellings of the same class
+resolve to one cache entry.
 
 ```js
 const { Load } = require("weapons/scripts");
@@ -155,19 +158,23 @@ function VerifyWeaponScriptCache(strWeaponScriptName) {
 	const FirstWeaponScriptRecord = Load(strWeaponScriptName);
 	const SecondWeaponScriptRecord = Load(`  ${FirstWeaponScriptRecord.ClassName.toUpperCase()}  `);
 
-	return { WeaponClassName: FirstWeaponScriptRecord.ClassName, RecordShared: FirstWeaponScriptRecord === SecondWeaponScriptRecord, RootShared: FirstWeaponScriptRecord.KeyValues === SecondWeaponScriptRecord.KeyValues };
+	return {
+		WeaponClassName: FirstWeaponScriptRecord.ClassName,
+		RecordShared: FirstWeaponScriptRecord === SecondWeaponScriptRecord,
+		RootShared: FirstWeaponScriptRecord.KeyValues === SecondWeaponScriptRecord.KeyValues,
+	};
 }
 
 module.exports = { VerifyWeaponScriptCache };
 ```
 
-This verifies the current entry only, assuming its metadata and root field have not been modified. It does not promise
-identity across `ClearCache()`.
+The example checks the current entry while its class name and root reference
+are intact. A successful cache clear gives later loads a new entry.
 
 ## Build a Current-World Script Catalog
 
-`GetAll()` is a current-edict scan filtered by file existence, not a recursive directory listing. Retain each live native
-root and read only the scalar fields the catalog needs instead of cloning the complete tree.
+`GetAll()` scans current edicts and keeps classes with available scripts.
+The example borrows each root and copies the scalar fields it needs.
 
 ```js
 const { GetAll, GetClasses, GetNames } = require("weapons/scripts");
@@ -176,7 +183,13 @@ function BuildCurrentWeaponScriptCatalog() {
 	const vecWeaponScriptRecords = GetAll();
 	const vecWeaponScriptCatalog = [];
 	for (const WeaponScriptRecord of vecWeaponScriptRecords) {
-		vecWeaponScriptCatalog.push({ WeaponClassName: WeaponScriptRecord.ClassName, Damage: WeaponScriptRecord.KeyValues.GetKeyValuesInteger("Damage", 0), KeyValues: WeaponScriptRecord.KeyValues, WeaponName: WeaponScriptRecord.Name, WeaponScriptFilePath: WeaponScriptRecord.Path });
+		vecWeaponScriptCatalog.push({
+			WeaponClassName: WeaponScriptRecord.ClassName,
+			Damage: WeaponScriptRecord.KeyValues.GetKeyValuesInteger("Damage", 0),
+			KeyValues: WeaponScriptRecord.KeyValues,
+			WeaponName: WeaponScriptRecord.Name,
+			WeaponScriptFilePath: WeaponScriptRecord.Path,
+		});
 	}
 
 	return { WeaponClassNames: GetClasses(), WeaponNames: GetNames(), WeaponScriptCatalog: vecWeaponScriptCatalog };
@@ -185,13 +198,13 @@ function BuildCurrentWeaponScriptCatalog() {
 module.exports = { BuildCurrentWeaponScriptCatalog };
 ```
 
-The three native scans occur independently and are not atomic. Current classes can change between `GetClasses()`,
-`GetNames()` and the internal `GetClasses()` call made by `GetAll()`.
+`GetAll()`, `GetClasses()` and `GetNames()` scan independently. Entity changes
+between calls can produce different memberships.
 
 ## Refresh the Cache Deliberately
 
-Clear every cached script only after all old consumers have stopped. Return the newly loaded record without inspecting
-or comparing the destroyed root.
+Validate the requested script name and stop consumers before refreshing.
+The example returns the new record after clearing all cached roots.
 
 ```js
 const { ClearCache, Load } = require("weapons/scripts");
@@ -205,40 +218,39 @@ function RefreshWeaponScript(strWeaponScriptName) {
 module.exports = { RefreshWeaponScript };
 ```
 
-This operation affects every cached weapon script in the plugin context, not only `strWeaponScriptName`. It is suitable
-for controlled reload code, not an ordinary read path.
+Use this in controlled reload code. It affects every cached weapon script
+in the plugin context.
 
-Clear and reload are not transactional: a cleanup error prevents `Load()`, and a later load error does not restore old
-cache entries. A `true` clear result means only that no destroy call threw, not that every destroy returned `true`.
+Clear and reload are not transactional. A cleanup exception prevents `Load()`.
+If the later load fails, the old entries are already gone. `ClearCache()`
+returns `true` when the destroy loop completes, including when a destroy
+call returns `false`.
 
 ## Ownership and Lifetime
 
-- The module cache owns every record's `KeyValues` root. Do not call `DestroyKeyValues()` on a cached root directly.
-- Records and roots remain strongly reachable through the cache until `ClearCache()` completes or the plugin context
-  is destroyed.
-- `GetAll()` returns a fresh array but reuses cached record identities.
-- `GetClasses()` and `GetNames()` return fresh native arrays describing current live weapon entities.
-- Old records and roots must be treated as invalid immediately after cache cleanup, even if JavaScript still retains
-  references.
-- Script records describe files and metadata; they do not own or retain live weapon entities.
-- Keep cache operations on the game thread and do not mutate record fields or trigger reentrant loads during cleanup.
+The cache owns each root and keeps its records reachable within the plugin
+context. Borrowed roots and child nodes are usable only until their owning
+root is destroyed. Leave destruction to `ClearCache()` and discard old
+roots before cleanup. Copy metadata you need to keep.
+
+The scan methods return new arrays. `GetAll()` can reuse cached records.
+Script records describe files independently of individual live weapons.
+Keep cache operations on the game thread and finish cleanup before loading
+new records.
 
 ## Errors and Partial Cleanup
 
-- Non-string, empty, and unsupported names throw `TypeError` before filesystem access.
-- A cache-miss `Load()` throws when the path does not exist and propagates `KeyValues.CreateKeyValuesFromFile()` load or
-  allocation errors. The factory attempts root cleanup after a load failure; a cleanup error can replace that failure.
-- A cache hit does not revalidate the path and therefore does not throw merely because the file was edited or deleted
-  afterward.
-- Native `GetClasses()`/`GetNames()` and current-world scans propagate unavailable-global-state and runtime errors.
-- `GetAll()` has no rollback: if a later class fails, earlier successfully loaded records remain cached, but no array is
-  returned. The catalog example likewise propagates field-read and scan failures.
-- `ClearCache()` calls `DestroyKeyValues()` in cache insertion order. If a destroy call throws, iteration stops, the
-  cache is not cleared, and earlier roots may already be destroyed while still referenced by cache records.
-- A false return from `DestroyKeyValues()` is ignored; cleanup continues and the cache is cleared if no call throws.
-
-The module has no JavaScript KeyValues parser, recursive script-directory scan, file watcher, per-entry eviction, or
-SDK fallback.
+- Invalid names throw `TypeError` before filesystem access. A cache miss
+  in `Load()` can throw for a missing file, failed read or allocation.
+  After a factory load failure, a cleanup error can replace the original.
+- Native scans propagate runtime errors, including unavailable global
+  state. `GetAll()` has no rollback. If a later load fails, earlier records
+  remain cached and the call throws. Reads in the catalog example can also
+  throw.
+- `ClearCache()` destroys roots in insertion order. A thrown destroy call
+  stops the loop and leaves the cache map in place. Earlier roots can be
+  destroyed while their cache records are still present. A `false` destroy
+  result allows cleanup to continue.
 
 ## Related Modules
 

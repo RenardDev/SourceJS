@@ -43,7 +43,7 @@ const g_mapVirtualFiles = new Map([
 	[`${g_strPluginRootPath}/metrics/plugin.json`, JSON.stringify({ Description: "Metrics example.", Entry: "main.js", Name: "metrics" })],
 	[`${g_strPluginRootPath}/nested/dist/main.js`, "module.exports = {};"],
 	[`${g_strPluginRootPath}/nested/plugin.json`, JSON.stringify({ Entry: "dist/main.js", Name: "nested" })],
-	[g_strPluginStatePath, JSON.stringify({ Disabled: ["disabled"] })],
+	[g_strPluginStatePath, JSON.stringify({ disabled: { Disabled: true } })],
 ]);
 
 const g_setDisabledPluginNames = new Set(["disabled"]);
@@ -147,9 +147,8 @@ function GetPluginEntryPath(strPluginName) {
 }
 
 function WritePluginState() {
-	const vecSortedDisabledPluginNames = Array.from(g_setDisabledPluginNames);
-	vecSortedDisabledPluginNames.sort();
-	g_mapVirtualFiles.set(g_strPluginStatePath, JSON.stringify({ Disabled: vecSortedDisabledPluginNames }));
+	const State = Object.fromEntries(Array.from(g_setDisabledPluginNames, (strPluginName) => [strPluginName, { Disabled: true }]));
+	g_mapVirtualFiles.set(g_strPluginStatePath, JSON.stringify(State));
 }
 
 function CopyCurrentPluginRecords() {
@@ -235,6 +234,13 @@ const g_NativePlugins = {
 		g_vecNativePluginCalls.push(["GetPluginRecords"]);
 
 		return CopyCurrentPluginRecords();
+	},
+
+	ReadPluginState(strPluginName) {
+		const strStateText = g_mapVirtualFiles.get(g_strPluginStatePath);
+		const State = (strStateText === undefined) ? {} : JSON.parse(strStateText);
+
+		return Object.hasOwn(State, strPluginName) ? State[strPluginName] : {};
 	},
 
 	ReloadPlugin(strPluginName) {
@@ -661,7 +667,23 @@ try {
 	const g_strDisabledPluginManifestPath = `${g_strDisabledPluginDirectory}/plugin.json`;
 	const g_strDisabledPluginFilePath = GetPluginEntryPath("disabled");
 	const g_strHelloPluginFilePath = GetPluginEntryPath("hello");
-	let g_strNonBooleanFileSystemResultPath = g_strPluginStatePath;
+	let g_strNonBooleanFileSystemResultPath = g_strDisabledPluginDirectory;
+
+	const g_OriginalReadPluginState = g_NativePlugins.ReadPluginState;
+	try {
+		g_NativePlugins.ReadPluginState = () => "yes";
+		g_Assert.throws(() => PLUGIN_MANAGER.IsPluginEnabled("disabled"), PluginLoadError, "invalid persisted state record rejection");
+		g_NativePlugins.ReadPluginState = () => ({ Disabled: "yes" });
+		g_Assert.throws(() => PLUGIN_MANAGER.IsPluginEnabled("disabled"), PluginLoadError, "non-boolean Disabled result rejection");
+
+		const StateReadError = new Error("Native state read failed.");
+		g_NativePlugins.ReadPluginState = () => {
+			throw StateReadError;
+		};
+		g_Assert.throws(() => PLUGIN_MANAGER.IsPluginEnabled("disabled"), (Failure) => (Failure instanceof PluginLoadError) && (Failure.cause === StateReadError));
+	} finally {
+		g_NativePlugins.ReadPluginState = g_OriginalReadPluginState;
+	}
 
 	try {
 		g_NativeFileSystem.DoesFileExist = (strRequestedFilePath) => {
@@ -672,9 +694,6 @@ try {
 			return DoesFileExist(strRequestedFilePath);
 		};
 
-		g_Assert.throws(() => PLUGIN_MANAGER.IsPluginEnabled("disabled"), PluginLoadError, "non-boolean plugin state file result rejection");
-
-		g_strNonBooleanFileSystemResultPath = g_strDisabledPluginDirectory;
 		g_Assert.throws(() => PLUGIN_MANAGER.GetPluginDirectory("disabled"), PluginLoadError, "non-boolean plugin directory result rejection");
 
 		g_strNonBooleanFileSystemResultPath = g_strDisabledPluginManifestPath;
@@ -706,8 +725,10 @@ try {
 	g_Assert.equal(g_DisabledPluginInformation.Index, -1, "unloaded info index");
 	g_Assert.equal(PLUGIN_MANAGER.IsPluginEnabled("disabled"), false, "realtime disabled state");
 
-	g_mapVirtualFiles.set(g_strPluginStatePath, JSON.stringify({ Disabled: [] }));
-	g_Assert.equal(PLUGIN_MANAGER.IsPluginEnabled("disabled"), true, "enabled state rereads PluginsState.json.");
+	g_mapVirtualFiles.set(g_strPluginStatePath, JSON.stringify({ disabled: { Disabled: false } }));
+	g_Assert.equal(PLUGIN_MANAGER.IsPluginEnabled("disabled"), true, "enabled state rereads the plugin state file.");
+	g_mapVirtualFiles.set(g_strPluginStatePath, JSON.stringify({ disabled: { Message: "unrelated", Options: { Mode: "test" } } }));
+	g_Assert.equal(PLUGIN_MANAGER.IsPluginEnabled("disabled"), true, "missing Disabled is enabled even when the record has other fields.");
 	WritePluginState();
 
 	const g_OriginalNativePluginRecords = g_NativePlugins.GetPluginRecords;
@@ -1158,10 +1179,10 @@ try {
 		const strPluginManagerPackageSource = g_FileSystem.readFileSync(g_strPluginManagerPath, "utf8");
 		for (const strRequiredPluginManagerPackageContract of [
 			'const g_PathsRuntime = require("paths")',
-			'const strPluginStateFilePath = JoinPluginPath(g_PathsRuntime.DATA_ROOT, "PluginsState.json")',
+			"g_PluginsRuntime.ReadPluginState(strPluginName)",
 			"PluginSelector > 0",
 			"IsFilesystemSafePluginName(strPluginName)",
-			"ReadDisabledPluginNames().has(PluginSelector)",
+			"ReadPluginState(PluginSelector)",
 			"GetPluginEntryPath(strPluginDirectory, strPluginEntry)",
 			"const PluginInstance = this.GetPluginInstance(strPluginName)",
 		]) {
@@ -1173,9 +1194,16 @@ try {
 		const strNativePluginManagerSource = g_FileSystem.readFileSync(g_strNativePluginManagerPath, "utf8");
 		for (const strRequiredNativePluginManagerContract of [
 			"bool IsValidPluginName(std::string const& strName)",
-			"PathRelativeEntry.has_root_path()",
-			'if (*itPath == "..")',
-			"itDirectory->is_directory(ErrorCode) && IsValidPluginName(strName)",
+			"PathPluginRoot = m_pRuntimePaths->GetPluginRootPath()",
+			"PathManagedRoot = LoadPath::ResolveDirectory(PathPluginRoot)",
+			"LoadPath::ResolveDirectory(PathManagedRoot / strName)",
+			"LoadPath::ResolveDirectory(PathManagedRoot / kDisabledPluginDirectoryName)",
+			"LoadPath::ResolveDirectory(PathDisabledRoot / strName)",
+			"ReadPluginDisabledState(PathState, strName, bDisabled)",
+			"ReadManagerManifest(PathManifest, ManagerManifestType::Plugin, Manifest, strManifestError)",
+			'LoadPath::ResolveFileWithExtension(PathDirectory, PathDirectory / Manifest.m_PathLoadFile, ".js")',
+			"itDirectory->symlink_status(ErrorCode)",
+			"(strName != kDisabledPluginDirectoryName) && IsValidPluginName(strName)",
 		]) {
 			g_Assert.ok(strNativePluginManagerSource.includes(strRequiredNativePluginManagerContract), `native PluginManager path contract missing: ${strRequiredNativePluginManagerContract}`);
 		}

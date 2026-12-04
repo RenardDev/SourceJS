@@ -19,8 +19,8 @@ const { Backend, SQLBackend } = require("auth");
 | `Backend` | Base backend class. |
 | `SQLBackend` | SQL backend class. |
 | `NetworkID` | `NetworkID(nPlayerIndex)`; returns the player's network identifier string; invalid or unavailable players can throw. |
-| `Reload` / `Save` | `Reload()` reads and returns native authorization state. `Save()` rereads the files, writes that state, and returns a boolean; it does not save edits to previously returned JavaScript objects. |
-| `Players` / `Parents` | `Players()` / `Parents()`; read and return dictionaries of native player or parent records. |
+| `Reload` / `Save` | `Reload()` rereads the authorization files, replaces the in-memory snapshot after a successful read, and returns a JavaScript copy. `Save()` writes the cached records and returns a boolean; it does not save edits to previously returned JavaScript objects. |
+| `Players` / `Parents` | `Players()` / `Parents()`; return dictionaries from the current snapshot without reading files. |
 | `GetPlayer` / `GetParent` | `GetPlayer(Subject?)` / `GetParent(strParentName?)`; return a record or `null` when no record matches. |
 | `HasPlayerPermission` / `HasParentPermission` | `HasPlayerPermission(Subject, strPermission)` / `HasParentPermission(strParentName, strPermission)`; return booleans for direct or inherited permissions. |
 | `AddPlayerPermission` / `RemovePlayerPermission` | `(Subject, strPermission)`; native player permission operations. |
@@ -45,17 +45,17 @@ This example requires a valid player at index `1` and persists authorization cha
 ```js
 const { AddParentPermission, AddPlayerParent, HasPlayerPermission, NetworkID } = require("auth");
 
-const g_strNetworkID = NetworkID(1);
+const strNetworkID = NetworkID(1);
 
 if (!AddParentPermission("moderator", "sourcejs.kick")) {
 	throw new Error("Unable to save the parent permission.");
 }
 
-if (!AddPlayerParent(g_strNetworkID, "moderator")) {
+if (!AddPlayerParent(strNetworkID, "moderator")) {
 	throw new Error("Unable to save the player's parent relationship.");
 }
 
-if (HasPlayerPermission(g_strNetworkID, "sourcejs.kick")) {
+if (HasPlayerPermission(strNetworkID, "sourcejs.kick")) {
 	console.log("Player 1 may use the kick permission.");
 }
 ```
@@ -70,7 +70,7 @@ if (HasPlayerPermission(g_strNetworkID, "sourcejs.kick")) {
 - `Players()` and `Parents()` return collections keyed by identifier; their values and individual `GetPlayer()` / `GetParent()` results are records with `Name`, `Permissions`, and `Parents`. Individual queries return `null` for a missing record; do not assume lowercase aliases.
 - Record names, including `__proto__` and names containing null characters, are own data properties. Use `Object.hasOwn()` or own-key enumeration rather than inherited-property lookup to test dictionary membership.
 - Permission matching is case-sensitive and covers the full string, including null characters. Only `*` is a wildcard, including across line terminators; `?` is literal.
-- `Reload()` reads the authorization files and returns a new state object. `Save()` loads the files again and writes that loaded state; it does not persist edits made to previously returned JavaScript records. Use the mutation operations for intentional record changes.
+- SourceJS reads flat-file permissions at load and once at the start of each map. Permission checks and list queries use the cached snapshot. Use `Reload()` after external edits, or native grant and revoke operations to persist changes and apply them immediately. A file read or parse failure keeps the last successfully loaded snapshot. `Reload()` builds the returned JavaScript copy after updating the snapshot, so a failure while building that copy does not roll back the update. Before the first successful load, no flat-file permissions are granted.
 
 ## Related files
 
@@ -78,4 +78,4 @@ if (HasPlayerPermission(g_strNetworkID, "sourcejs.kick")) {
 - [`packages/sourcejs/auth/index.js`](../../packages/sourcejs/auth/index.js) defines the JavaScript backend surface.
 - [`packages/sourcejs/auth/backends/`](../../packages/sourcejs/auth/backends/) contains the bundled backend implementations.
 - [`src/sourcejs/modules/ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp) installs the native authorization operations.
-- [`packaging/runtime/cfg/sourcejs/auth/`](../../packaging/runtime/cfg/sourcejs/auth/) contains the packaged authorization configuration templates.
+- [`packaging/runtime/addons/sourcejs/configs/auth/`](../../packaging/runtime/addons/sourcejs/configs/auth/) contains the packaged authorization configuration templates.

@@ -1,8 +1,8 @@
 #include "sourcejs/ModuleRegistry.h"
 
-// ----------------------------------------------------------------
+// ================================================================
 // ModuleRegistry
-// ----------------------------------------------------------------
+// ================================================================
 
 namespace SourceJS {
 
@@ -23,11 +23,13 @@ namespace SourceJS {
 			"extensions",
 			"filesystem",
 			"filters",
+			"fleet",
 			"globals",
 			"interfaces",
 			"keyvalues",
 			"listeners",
 			"loggers",
+			"maps",
 			"mathlib",
 			"memory",
 			"menus",
@@ -40,10 +42,13 @@ namespace SourceJS {
 			"public",
 			"settings",
 			"steam",
+			"storage",
 			"stringtables",
 			"studio",
 			"translations",
+			"ui",
 			"weapons",
+			"websocket",
 		};
 	}
 

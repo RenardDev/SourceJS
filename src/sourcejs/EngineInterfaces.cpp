@@ -50,12 +50,12 @@ namespace SourceJS {
 		template <typename T>
 		constexpr bool kSourceSDKEdictAPIMissing = false;
 
-		template <typename CVarType>
-		ConCommandBase* FindSourceSDKCommandBase(CVarType* const pCVar, char const* const pszCommandName) noexcept {
-			if constexpr (requires(CVarType* const pInterface) { pInterface->FindCommandBase(pszCommandName); }) {
+		template <typename TCVar>
+		ConCommandBase* FindSourceSDKCommandBase(TCVar* const pCVar, char const* const pszCommandName) noexcept {
+			if constexpr (requires(TCVar* const pInterface) { pInterface->FindCommandBase(pszCommandName); }) {
 				return pCVar->FindCommandBase(pszCommandName);
-
 			} else {
+				// The registry contains mutable command objects even when the SDK exposes a const link.
 				for (auto* pCommandBase = pCVar->GetCommands(); pCommandBase; pCommandBase = const_cast<ConCommandBase*>(pCommandBase->GetNext())) {
 					if (std::strcmp(pCommandBase->GetName(), pszCommandName) == 0) {
 						return pCommandBase;
@@ -66,21 +66,19 @@ namespace SourceJS {
 			return nullptr;
 		}
 
-		template <typename CVarType>
-		void RegisterSourceSDKConCommand(CVarType* const pCVar, ConCommandBase* const pCommand) noexcept {
-			if constexpr (requires(CVarType* const pInterface) { pInterface->RegisterConCommand(pCommand); }) {
+		template <typename TCVar>
+		void RegisterSourceSDKConCommand(TCVar* const pCVar, ConCommandBase* const pCommand) noexcept {
+			if constexpr (requires(TCVar* const pInterface) { pInterface->RegisterConCommand(pCommand); }) {
 				pCVar->RegisterConCommand(pCommand);
-
 			} else {
 				pCVar->RegisterConCommandBase(pCommand);
 			}
 		}
 
-		template <typename CVarType>
-		void UnregisterSourceSDKConCommand(CVarType* const pCVar, ConCommandBase* const pCommand, std::vector<ConCommandBase*> const& vecRemainingCommands) noexcept {
-			if constexpr (requires(CVarType* const pInterface) { pInterface->UnregisterConCommand(pCommand); }) {
+		template <typename TCVar>
+		void UnregisterSourceSDKConCommand(TCVar* const pCVar, ConCommandBase* const pCommand, std::vector<ConCommandBase*> const& vecRemainingCommands) noexcept {
+			if constexpr (requires(TCVar* const pInterface) { pInterface->UnregisterConCommand(pCommand); }) {
 				pCVar->UnregisterConCommand(pCommand);
-
 			} else {
 				pCVar->UnlinkVariables(kSourceJSOwnedCommandFlag);
 
@@ -90,37 +88,19 @@ namespace SourceJS {
 			}
 		}
 
-		template <typename EngineServerType, typename GlobalVariablesType>
-		edict_t* FindSourceSDKEdictByIndex(EngineServerType* const pEngineServer, GlobalVariablesType* const pGlobalVariables, const int nEntityIndex) {
-			if constexpr (requires(EngineServerType* const pServer) { pServer->PEntityOfEntIndex(nEntityIndex); }) {
-				return pEngineServer->PEntityOfEntIndex(nEntityIndex);
-
-			} else if constexpr (requires(GlobalVariablesType* const pServerGlobalVariables) { pServerGlobalVariables->pEdicts; }) {
-				if (!pGlobalVariables->pEdicts) {
-					return nullptr;
-				}
-
-				return pGlobalVariables->pEdicts + nEntityIndex;
-
-			} else {
-				static_assert(kSourceSDKEdictAPIMissing<EngineServerType>, "The selected Source SDK branch does not expose edict lookup by index.");
-			}
-		}
-
-		template <typename EngineServerType, typename GlobalVariablesType>
-		int GetSourceSDKEdictIndex(EngineServerType* const pEngineServer, GlobalVariablesType* const pGlobalVariables, edict_t const* const pEdict) noexcept {
-			if constexpr (requires(EngineServerType* const pServer) { pServer->IndexOfEdict(pEdict); }) {
+		template <typename TEngineServer, typename TGlobalVariables>
+		int GetSourceSDKEdictIndex(TEngineServer* const pEngineServer, TGlobalVariables* const pGlobalVariables, edict_t const* const pEdict) noexcept {
+			if constexpr (requires(TEngineServer* const pServer) { pServer->IndexOfEdict(pEdict); }) {
 				return pEngineServer->IndexOfEdict(pEdict);
-
-			} else if constexpr (requires(GlobalVariablesType* const pServerGlobalVariables) { pServerGlobalVariables->pEdicts; }) {
+			} else if constexpr (requires(TGlobalVariables* const pServerGlobalVariables) { pServerGlobalVariables->pEdicts; }) {
 				if (!pGlobalVariables->pEdicts) {
 					return -1;
 				}
 
+				// Callers supply entries from the SDK-owned contiguous edict array.
 				return static_cast<int>(pEdict - pGlobalVariables->pEdicts);
-
 			} else {
-				static_assert(kSourceSDKEdictAPIMissing<EngineServerType>, "The selected Source SDK branch does not expose an edict index operation.");
+				static_assert(kSourceSDKEdictAPIMissing<TEngineServer>, "The selected Source SDK branch does not expose an edict index operation.");
 			}
 		}
 
@@ -151,7 +131,8 @@ namespace SourceJS {
 		}
 
 		std::string const strInterfaceName = pszInterfaceName;
-		if (m_mapInterfaces.find(strInterfaceName) == m_mapInterfaces.end()) {
+		auto itInterface = m_mapInterfaces.find(strInterfaceName);
+		if (itInterface == m_mapInterfaces.end()) {
 			m_vecInterfaceNames.push_back(strInterfaceName);
 		}
 
@@ -191,6 +172,9 @@ namespace SourceJS {
 #endif
 		m_pNetworkStringTableContainer = static_cast<INetworkStringTableContainer*>(LoadOptionalInterface(InterfaceFactory, INTERFACENAME_NETWORKSTRINGTABLESERVER));
 		m_pServerGameDLL = static_cast<IServerGameDLL*>(LoadOptionalInterface(GameServerFactory, INTERFACEVERSION_SERVERGAMEDLL));
+#if defined(INTERFACEVERSION_SERVERGAMEENTS)
+		LoadOptionalInterface(GameServerFactory, INTERFACEVERSION_SERVERGAMEENTS);
+#endif
 #if defined(INTERFACEVERSION_SERVERGAMECLIENTS)
 		// Keep this optional interface in the registry for consumers that look it up by name.
 		LoadOptionalInterface(GameServerFactory, INTERFACEVERSION_SERVERGAMECLIENTS);
@@ -281,7 +265,8 @@ namespace SourceJS {
 			return false;
 		}
 
-		if (std::find(m_vecRegisteredCommands.begin(), m_vecRegisteredCommands.end(), pCommand) == m_vecRegisteredCommands.end()) {
+		auto itRegisteredCommand = std::find(m_vecRegisteredCommands.begin(), m_vecRegisteredCommands.end(), pCommand);
+		if (itRegisteredCommand == m_vecRegisteredCommands.end()) {
 			m_vecRegisteredCommands.push_back(pCommand);
 		}
 
@@ -370,11 +355,7 @@ namespace SourceJS {
 	}
 
 	edict_t* EngineInterfaces::GetEdict(const int nEntityIndex) const {
-		if (!m_pEngine || !m_pGlobalVariables || (nEntityIndex < 0) || (nEntityIndex >= m_pGlobalVariables->maxEntities)) {
-			return nullptr;
-		}
-
-		return FindSourceSDKEdictByIndex(m_pEngine, m_pGlobalVariables, nEntityIndex);
+		return GetEdictForEntityHandle(nEntityIndex);
 	}
 
 	int EngineInterfaces::GetEdictIndex(edict_t const* const pEdict) const noexcept {

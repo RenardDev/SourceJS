@@ -77,7 +77,7 @@ class CoreCommandManager {
 
 		const vecNormalizedCommandPath = NormalizeCommandPath(CommandPath);
 		const strCommandPathKey = vecNormalizedCommandPath.join(" ");
-		this.Commands.set(strCommandPathKey, { Callback: Callback, Description: strDescription, Path: vecNormalizedCommandPath });
+		this.Commands.set(strCommandPathKey, { Callback, Description: strDescription, Path: vecNormalizedCommandPath });
 
 		return Callback;
 	}
@@ -103,6 +103,7 @@ class CoreCommandManager {
 
 		let CommandRecord = undefined;
 		let vecCommandArguments = [];
+
 		for (let nCommandPathLength = vecArguments.length; nCommandPathLength >= 0; --nCommandPathLength) {
 			const strCommandPathKey = vecArguments.slice(0, nCommandPathLength).join(" ");
 			const CandidateRecord = this.Commands.get(strCommandPathKey);
@@ -139,8 +140,7 @@ class CoreCommandManager {
 		const vecCommandList = [];
 		for (const CommandRecord of this.Commands.values()) {
 			const PathMatches = (strPathPart, unPathIndex) => CommandRecord.Path[unPathIndex] === strPathPart;
-			const bPathMatches = vecCommandPathPrefix.every(PathMatches);
-			if (!bPathMatches) {
+			if (!vecCommandPathPrefix.every(PathMatches)) {
 				continue;
 			}
 
@@ -177,7 +177,7 @@ class CoreCommandManager {
 	}
 
 	PrintSourceJSCredits() {
-		const strCredits = "SourceJS\n=======\n\nJavaScript/V8 runtime for Source Engine VSP plugins.";
+		const strCredits = "SourceJS\n=======\n\nJavaScript/V8 runtime for Source Engine by RenardDev.";
 		this.LogCommandMessage(strCredits);
 
 		return strCredits;
@@ -211,7 +211,7 @@ g_CoreCommand.RegisterCommand(["info"], function PrintRuntimeInformationCommand(
 
 module.exports = {
 	CORE_COMMAND: g_CoreCommand,
-	CoreCommandManager: CoreCommandManager,
+	CoreCommandManager,
 	MODULE_NAME: g_strModuleName,
-	NormalizeCommandPath: NormalizeCommandPath,
+	NormalizeCommandPath,
 };

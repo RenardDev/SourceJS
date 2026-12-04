@@ -47,7 +47,7 @@ Argument values are checked when `ArgumentLine` or rendering quotes them: string
 | `WriteEmpty` | Writable property controlling whether a command without arguments is rendered. |
 | [`Key`](#commandconfigentrykey) | Read-only command name used by `ConfigManager`. |
 | [`ArgumentLine`](#commandconfigentryargumentline) | Read-only string containing the serialized command arguments. |
-| [`RenderConfigEntry`](#commandconfigentryrenderconfigentry) | `RenderConfigEntry(ConfigurationManager, mapPreviousArguments = new Map())`; returns an array of rendered lines. An existing map entry, including an empty string, overrides the current arguments. |
+| [`RenderConfigEntry`](#commandconfigentryrenderconfigentry) | `RenderConfigEntry(ConfigurationManager, mapPreviousArguments = new Map())` returns an array of rendered lines. `ConfigurationManager` must be a non-array object with a string `CommentPrefix`. An existing map entry, including an empty string, overrides the current arguments. |
 
 ## Examples
 
@@ -56,8 +56,8 @@ Argument values are checked when `ArgumentLine` or rendering quotes them: string
 ```js
 const { CommandConfigEntry } = require("config/command");
 
-const g_NetworkConfigurationEntry = new CommandConfigEntry("exec", "Load network settings before the map starts.", { Arguments: ["sourcejs/network.cfg"] });
-console.log(`${g_NetworkConfigurationEntry.Key} ${g_NetworkConfigurationEntry.ArgumentLine}`);
+const NetworkConfigurationEntry = new CommandConfigEntry("exec", "Load network settings before the map starts.", { Arguments: ["sourcejs/network.cfg"] });
+console.log(`${NetworkConfigurationEntry.Key} ${NetworkConfigurationEntry.ArgumentLine}`);
 ```
 
 ### `CommandConfigEntry.Arguments`, `Description`, `Name`, and `WriteEmpty`
@@ -65,10 +65,15 @@ console.log(`${g_NetworkConfigurationEntry.Key} ${g_NetworkConfigurationEntry.Ar
 ```js
 const { CommandConfigEntry } = require("config/command");
 
-const g_HeartbeatCommandEntry = new CommandConfigEntry("sourcejs_heartbeat", "Emit a heartbeat without command arguments.", { Arguments: [], WriteEmpty: true });
-console.log(JSON.stringify({ Arguments: g_HeartbeatCommandEntry.Arguments, Description: g_HeartbeatCommandEntry.Description, Name: g_HeartbeatCommandEntry.Name, WriteEmpty: g_HeartbeatCommandEntry.WriteEmpty }));
+const HeartbeatCommandEntry = new CommandConfigEntry("sourcejs_heartbeat", "Emit a heartbeat without command arguments.", { Arguments: [], WriteEmpty: true });
+console.log(JSON.stringify({
+	Arguments: HeartbeatCommandEntry.Arguments,
+	Description: HeartbeatCommandEntry.Description,
+	Name: HeartbeatCommandEntry.Name,
+	WriteEmpty: HeartbeatCommandEntry.WriteEmpty,
+}));
 
-console.log(g_HeartbeatCommandEntry.RenderConfigEntry({ CommentPrefix: "//" }).join("\n"));
+console.log(HeartbeatCommandEntry.RenderConfigEntry({ CommentPrefix: "//" }).join("\n"));
 ```
 
 ### `CreateCommandConfigEntry`
@@ -76,9 +81,9 @@ console.log(g_HeartbeatCommandEntry.RenderConfigEntry({ CommentPrefix: "//" }).j
 ```js
 const { CreateCommandConfigEntry } = require("config/command");
 
-const g_EnableLoggingCommandEntry = CreateCommandConfigEntry("log", "Enable the engine server log.", { Arguments: ["on"] });
-const g_vecConfigurationLines = g_EnableLoggingCommandEntry.RenderConfigEntry({ CommentPrefix: "//" });
-console.log(g_vecConfigurationLines.join("\n"));
+const EnableLoggingCommandEntry = CreateCommandConfigEntry("log", "Enable the engine server log.", { Arguments: ["on"] });
+const vecConfigurationLines = EnableLoggingCommandEntry.RenderConfigEntry({ CommentPrefix: "//" });
+console.log(vecConfigurationLines.join("\n"));
 ```
 
 ### `CommandConfigEntry.ArgumentLine`
@@ -86,8 +91,8 @@ console.log(g_vecConfigurationLines.join("\n"));
 ```js
 const { CommandConfigEntry } = require("config/command");
 
-const g_RotationConfigurationEntry = new CommandConfigEntry("exec", "Load the map rotation.", { Arguments: ["sourcejs/rotation.cfg"] });
-console.log(g_RotationConfigurationEntry.ArgumentLine);
+const RotationConfigurationEntry = new CommandConfigEntry("exec", "Load the map rotation.", { Arguments: ["sourcejs/rotation.cfg"] });
+console.log(RotationConfigurationEntry.ArgumentLine);
 // "sourcejs/rotation.cfg"
 ```
 
@@ -96,8 +101,8 @@ console.log(g_RotationConfigurationEntry.ArgumentLine);
 ```js
 const { CommandConfigEntry } = require("config/command");
 
-const g_RotationConfigurationEntry = new CommandConfigEntry("exec", "Load the map rotation.");
-console.log(g_RotationConfigurationEntry.Key);
+const RotationConfigurationEntry = new CommandConfigEntry("exec", "Load the map rotation.");
+console.log(RotationConfigurationEntry.Key);
 // exec
 ```
 
@@ -107,18 +112,18 @@ console.log(g_RotationConfigurationEntry.Key);
 const { CommandConfigEntry } = require("config/command");
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs/server_startup");
-const g_RotationConfigurationEntry = new CommandConfigEntry("exec", "Load the map rotation.", { Arguments: ["sourcejs/rotation.cfg"] });
-const g_mapPreviousArguments = new Map([["exec", "\"sourcejs/custom_rotation.cfg\""]]);
-const g_vecConfigurationLines = g_RotationConfigurationEntry.RenderConfigEntry(g_ConfigurationManager, g_mapPreviousArguments);
-console.log(g_vecConfigurationLines.join("\n"));
+const ConfigurationManager = new ConfigManager("sourcejs/server_startup");
+const RotationConfigurationEntry = new CommandConfigEntry("exec", "Load the map rotation.", { Arguments: ["sourcejs/rotation.cfg"] });
+const mapPreviousArguments = new Map([["exec", "\"sourcejs/custom_rotation.cfg\""]]);
+const vecConfigurationLines = RotationConfigurationEntry.RenderConfigEntry(ConfigurationManager, mapPreviousArguments);
+console.log(vecConfigurationLines.join("\n"));
 ```
 
 ## Safe use
 
-Command names must be non-empty and contain no whitespace. Prefer constructor options or `ConfigManager.AddCommandConfigEntry(...)` over mutating the entry's properties after construction. When calling `RenderConfigEntry(...)` directly, provide a manager-like object with a string `CommentPrefix` and store already-serialized argument lines in `mapPreviousArguments`.
+Prefer constructor options or `ConfigManager.AddCommandConfigEntry(...)` over mutating the entry's properties after construction. Store already-serialized argument lines in `mapPreviousArguments` when preserving existing configuration values.
 
-The render manager must be a non-null, non-array object; it has no legacy prefixed-field fallback. Public entry fields are live PascalCase properties. Changing the retained `Arguments` array affects later serialization, while `Description` and translated names were resolved at construction. Rendering returns a fresh line array, not the entry's backing storage. An empty argument line omits the command unless `WriteEmpty` is true; description lines can still be returned.
+Changes to the retained `Arguments` array affect later serialization. The constructor resolves translated names and descriptions when the entry is created. Rendering returns a fresh array. An empty argument line omits the command unless `WriteEmpty` is true. Description lines can still be returned.
 
 Use trusted command names, descriptions, arguments, and preserved lines. Rendering is not command sanitization: argument quoting escapes backslashes and double quotes but does not reject newlines; preserved argument lines are inserted verbatim. Rendering returns text and does not itself execute the command.
 

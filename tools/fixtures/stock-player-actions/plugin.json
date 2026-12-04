@@ -2,5 +2,7 @@
 	"Name": "stock-player-actions-test",
 	"Entry": "index.js",
 	"Autoload": true,
+	"Version": "0.4.0",
+	"Author": "RenardDev",
 	"Description": "Isolated L4D2 server smoke fixture for player actions, movement, and SQLite."
 }

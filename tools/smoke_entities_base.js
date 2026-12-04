@@ -169,18 +169,12 @@ const g_vecDataMapFields = g_vecInputFields.concat(g_vecOutputFields, g_vecKeyVa
 	{ Input: false, Key: false, Output: false, Name: "m_flDelay", Address: 0x7400n },
 ]);
 
-const g_BaseServerClass = { Name: "CBaseEntity", Address: 0x7500n };
-const g_DynamicServerClass = { Name: "CDynamicProp", Address: 0x7504n };
-const g_PlayerServerClass = { Name: "CTerrorPlayer", Address: 0x7508n };
-const g_ServerClasses = {
-	Get(strServerClassName) {
-		return new Map([
-			[g_BaseServerClass.Name, g_BaseServerClass],
-			[g_DynamicServerClass.Name, g_DynamicServerClass],
-			[g_PlayerServerClass.Name, g_PlayerServerClass],
-		]).get(strServerClassName) ?? null;
-	},
-};
+const g_BaseSendTable = { Name: "DT_BaseEntity", Properties: [] };
+const g_vecBaseClassProperties = [{ Name: "baseclass", DataTable: g_BaseSendTable }];
+const g_BaseServerClass = { Name: "CBaseEntity", Address: 0x7500n, Table: g_BaseSendTable };
+const g_DynamicServerClass = { Name: "CDynamicProp", Address: 0x7504n, Table: { Name: "DT_DynamicProp", Properties: g_vecBaseClassProperties } };
+const g_PlayerServerClass = { Name: "CTerrorPlayer", Address: 0x7508n, Table: { Name: "DT_TerrorPlayer", Properties: g_vecBaseClassProperties } };
+const g_vecServerClasses = [g_BaseServerClass, g_DynamicServerClass, g_PlayerServerClass];
 
 g_Assert.deepEqual([g_unHitboxAddress, g_unModelHeaderAddress, ...g_vecDataMapFields.map((Field) => Field.Address), g_BaseServerClass.Address, g_DynamicServerClass.Address, g_PlayerServerClass.Address], [0x6400n, 0x6300n, 0x7100n, 0x7104n, 0x7108n, 0x710Cn, 0x7200n, 0x7300n, 0x7400n, 0x7500n, 0x7504n, 0x7508n], "entity metadata fixture addresses must be exact BigInt values");
 
@@ -610,26 +604,30 @@ const g_NativeEntityModule = {
 };
 
 const g_Classes = {
-	SERVER_CLASSES: g_ServerClasses,
-	GetServerClasses() {
-		return [g_BaseServerClass, g_DynamicServerClass, g_PlayerServerClass];
+	FindServerClass(strServerClassName) {
+		return g_vecServerClasses.find((ServerClass) => ServerClass.Name === strServerClassName) ?? null;
 	},
-	GetBaseClassNames(ServerClass) {
-		return (ServerClass.Name === "CBaseEntity") ? [] : ["CBaseEntity"];
+	GetSendTable(Reference) {
+		return Reference.Table ?? Reference;
+	},
+	GetServerClasses() {
+		return g_vecServerClasses.slice();
 	},
 	GetServerClassProperties(Entity) {
 		return (Entity.ClassName === "worldspawn") ? [] : g_vecPropertyFields;
 	},
-	GetServerClass(Entity) {
-		if (!Entity?.Valid) {
+	GetEntityServerClass(EntityReference) {
+		const nEntityIndex = (typeof EntityReference === "number") ? EntityReference : EntityReference?.Index;
+		const State = g_mapEntityStates.get(nEntityIndex);
+		if (!State || State.Free) {
 			return null;
 		}
 
-		if (Entity.ClassName === "player") {
+		if (State.ClassName === "player") {
 			return g_PlayerServerClass;
 		}
 
-		return (Entity.ClassName === "prop_dynamic") ? g_DynamicServerClass : g_BaseServerClass;
+		return (State.ClassName === "prop_dynamic") ? g_DynamicServerClass : g_BaseServerClass;
 	},
 };
 
@@ -682,7 +680,7 @@ const g_StudioCache = {
 	},
 };
 
-class TickDelay {
+class Delay {
 	constructor(flDelaySeconds, Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false) {
 		this.Callback = Callback;
 		this.CallbackArguments = vecCallbackArguments;
@@ -693,48 +691,48 @@ class TickDelay {
 		this.TimeRemainingSeconds = flDelaySeconds;
 	}
 
-	InvokeTickDelayCallback() {
-		this.CancelTickDelay();
+	InvokeDelayCallback() {
+		this.CancelDelay();
 
 		return this.Callback(...this.CallbackArguments);
 	}
 
-	ExecuteTickDelayCallback() {
+	ExecuteDelayCallback() {
 		return this.Callback(...this.CallbackArguments);
 	}
 
-	CancelTickDelay() {
+	CancelDelay() {
 		this.Running = false;
 		this.TimeRemainingSeconds = 0;
 
 		return true;
 	}
 
-	DisposeTickDelay() {
+	DisposeDelay() {
 		if (!this.Running) {
 			return false;
 		}
 
-		return this.CancelTickDelay();
+		return this.CancelDelay();
 	}
 }
 
-const g_RepeatingTickTaskStatus = Object.freeze({ STOPPED: 1, RUNNING: 2, PAUSED: 3 });
+const g_RepeatStatus = Object.freeze({ STOPPED: 1, RUNNING: 2, PAUSED: 3 });
 
-class RepeatingTickTask {
+class Repeat {
 	constructor(Callback, vecCallbackArguments = [], bCancelOnLevelEnd = false) {
 		this.Callback = Callback;
 		this.CallbackArguments = vecCallbackArguments;
 		this.CancelOnLevelEnd = bCancelOnLevelEnd;
 		this.Running = false;
-		this.RepeatingTickTaskStatus = g_RepeatingTickTaskStatus.STOPPED;
+		this.RepeatStatus = g_RepeatStatus.STOPPED;
 	}
 
-	StartRepeatingTickTask(flIntervalSeconds, unLoopCountLimit = Infinity, bExecuteOnStart = false) {
+	StartRepeat(flIntervalSeconds, unLoopCountLimit = Infinity, bExecuteOnStart = false) {
 		this.IntervalSeconds = flIntervalSeconds;
 		this.LoopCountLimit = unLoopCountLimit;
 		this.Running = true;
-		this.RepeatingTickTaskStatus = g_RepeatingTickTaskStatus.RUNNING;
+		this.RepeatStatus = g_RepeatStatus.RUNNING;
 
 		if (bExecuteOnStart) {
 			this.Callback(...this.CallbackArguments);
@@ -743,13 +741,13 @@ class RepeatingTickTask {
 		return true;
 	}
 
-	StopRepeatingTickTask() {
+	StopRepeat() {
 		if (!this.Running) {
 			return false;
 		}
 
 		this.Running = false;
-		this.RepeatingTickTaskStatus = g_RepeatingTickTaskStatus.STOPPED;
+		this.RepeatStatus = g_RepeatStatus.STOPPED;
 
 		return true;
 	}
@@ -811,14 +809,18 @@ function LoadEntities() {
 				return g_NativeEntityModule;
 			}
 
+			if (strModuleName === "entities/classes") {
+				return g_Classes;
+			}
+
 			throw new Error(`Unexpected native module: ${strModuleName}`);
 		},
 	});
-	InstallDependency(g_strTickPath, { RepeatingTickTask, RepeatingTickTaskStatus: g_RepeatingTickTaskStatus, TickDelay });
+	InstallDependency(g_strTickPath, { Repeat, RepeatStatus: g_RepeatStatus, Delay });
 	InstallDependency(g_strSoundPath, { Sound, StreamSound });
 	InstallDependency(g_strDatamapsPath, g_DataMaps);
-	InstallDependency(g_strClassesPath, g_Classes);
 	InstallDependency(g_strStudioCachePath, g_StudioCache);
+	delete require.cache[g_strClassesPath];
 	delete require.cache[g_strBasePath];
 	delete require.cache[g_strEntityPath];
 
@@ -895,7 +897,7 @@ function VerifyEntitySoundRouting() {
 				return g_NativeEntities;
 			},
 		},
-		"listeners/tick": { RepeatingTickTask, RepeatingTickTaskStatus: g_RepeatingTickTaskStatus, TickDelay },
+		"listeners/tick": { Repeat, RepeatStatus: g_RepeatStatus, Delay },
 		"engines/sound": ActualSound,
 		"studio/cache": g_StudioCache,
 		"entities/datamaps": g_DataMaps,
@@ -1111,8 +1113,9 @@ function VerifyEntityIdentityDocumentation(vecBlocks) {
 
 					return true;
 				},
-				DelayEntityCallback(flDelaySeconds, Callback, vecCallbackArguments) {
+				DelayEntityCallback(flDelaySeconds, Callback, vecCallbackArguments, DelayOptions) {
 					g_Assert(flDelaySeconds > 0);
+					g_Assert.equal(DelayOptions.CancelOnLevelEnd, true);
 					vecCallbacks.push({ Callback, Arguments: vecCallbackArguments });
 
 					return { Running: true };
@@ -1491,7 +1494,7 @@ function VerifyRootEntityTimerDocumentation(vecBlocks) {
 
 				return {
 					Running: false,
-					Status: g_RepeatingTickTaskStatus.STOPPED,
+					Status: g_RepeatStatus.STOPPED,
 					TimeRemainingSeconds: 0,
 					CallDelay() {
 						return Callback.apply(EntityValue, vecArguments);
@@ -1563,7 +1566,7 @@ function VerifyRootEntityTimerFailureDocumentation(vecBlocks) {
 			const CancelAll = () => {
 				for (const Timer of vecTimers) {
 					Timer.Running = false;
-					Timer.Status = g_RepeatingTickTaskStatus.STOPPED;
+					Timer.Status = g_RepeatStatus.STOPPED;
 				}
 
 				if (bCancellationFailure) {
@@ -1608,14 +1611,14 @@ function VerifyRootEntityTimerFailureDocumentation(vecBlocks) {
 
 				const Timer = {
 					Running: false,
-					Status: g_RepeatingTickTaskStatus.STOPPED,
+					Status: g_RepeatStatus.STOPPED,
 					StartRepeat(...vecStartArguments) {
 						if (strScenario === "StartRejected") {
 							return false;
 						}
 
 						this.Running = true;
-						this.Status = g_RepeatingTickTaskStatus.RUNNING;
+						this.Status = g_RepeatStatus.RUNNING;
 
 						const bImmediate = vecStartArguments[2];
 						if (bImmediate) {
@@ -1643,7 +1646,7 @@ function VerifyRootEntityTimerFailureDocumentation(vecBlocks) {
 
 				} else if (Specification.BlockIndex === 9) {
 					g_Assert.equal(strFormat, "ReportRootEntityRepeat Result=%j");
-					g_Assert.deepEqual(JSON.parse(JSON.stringify(Result)), { Running: false, Status: g_RepeatingTickTaskStatus.STOPPED });
+					g_Assert.deepEqual(JSON.parse(JSON.stringify(Result)), { Running: false, Status: g_RepeatStatus.STOPPED });
 
 				} else {
 					g_Assert.equal(strFormat, "ReportDecoratedRootEntityTimers Result=%j");
@@ -1753,8 +1756,8 @@ function VerifyRootEntitySoundCleanupDocumentation(vecBlocks) {
 
 function VerifyRootEntityFiniteRestorationDocumentation(vecBlocks) {
 	const vecSpecifications = [
-		{ Index: 12, Role: "hitbox", Name: "g_flPreviousMinimumX", Message: "Temporary hitbox access requires a finite original minimum X component." },
-		{ Index: 13, Role: "origin", Name: "g_flPreviousOriginX", Message: "Temporary entity property access requires a finite original origin X component." },
+		{ Index: 12, Role: "hitbox", Name: "flPreviousMinimumX", Message: "Temporary hitbox access requires a finite original minimum X component." },
+		{ Index: 13, Role: "origin", Name: "flPreviousOriginX", Message: "Temporary entity property access requires a finite original origin X component." },
 	];
 
 	for (const Specification of vecSpecifications) {
@@ -2205,18 +2208,19 @@ function VerifyEntityFloatWriteDocumentation(vecBlocks) {
 		const strBlock = vecBlocks.find((strSource) => strSource.includes(`function ${strScenario}()`));
 		g_Assert.equal(typeof strBlock, "string");
 
+		const bDataMap = strScenario === "ExerciseEntityDataMapProperties";
 		const flRoundingBoundary = 16_777_216;
 		const OwnerReference = { Index: 3, Address: 0xFEDCBA9876543210n };
-		const State = { Health: 100, Model: "models/sourcejs_float_test.mdl", Owner: OwnerReference, Speed: 1, Delay: flRoundingBoundary, SpawnFlags: 0x00, Origin: { X: flRoundingBoundary, Y: 0, Z: 0 } };
+		const State = { Health: 100, Model: "models/sourcejs_float_test.mdl", Owner: OwnerReference, Speed: 1, RefireTime: flRoundingBoundary, SpawnFlags: 0x00, Origin: { X: flRoundingBoundary, Y: 0, Z: 0 } };
 		let unPropertyWriteCount = 0;
-		const SerializeState = () => JSON.stringify({ ...State, Owner: State.Owner.Index });
+		const SerializeState = () => JSON.stringify({ ...State, Owner: State.Owner?.Index ?? null });
 		const strInitialState = SerializeState();
 		const mapPropertyNames = new Map([
 			["m_iHealth", "Health"],
 			["m_ModelName", "Model"],
 			["m_hOwnerEntity", "Owner"],
 			["m_flLaggedMovementValue", "Speed"],
-			["m_flDelay", "Delay"],
+			["m_flRefireTime", "RefireTime"],
 			["m_spawnflags", "SpawnFlags"],
 			["m_vecOrigin", "Origin"],
 			["m_vecAbsOrigin", "Origin"],
@@ -2225,6 +2229,7 @@ function VerifyEntityFloatWriteDocumentation(vecBlocks) {
 		Origin.Self = Origin;
 		for (const strAxis of ["X", "Y", "Z"]) {
 			Object.defineProperty(Origin, strAxis, {
+				configurable: true,
 				get: () => State.Origin[strAxis],
 				set: (flValue) => {
 					unPropertyWriteCount += 1;
@@ -2240,6 +2245,7 @@ function VerifyEntityFloatWriteDocumentation(vecBlocks) {
 		const ReadProperty = (strPropertyName) => {
 			const strFieldName = mapPropertyNames.get(strPropertyName);
 			g_Assert.equal(typeof strFieldName, "string");
+			g_Assert.ok(bDataMap || (strFieldName !== "Model"), "Read the model name through the model helper.");
 
 			return (strFieldName === "Origin") ? Origin : State[strFieldName];
 		};
@@ -2247,27 +2253,32 @@ function VerifyEntityFloatWriteDocumentation(vecBlocks) {
 			unPropertyWriteCount += 1;
 			const strFieldName = mapPropertyNames.get(strPropertyName);
 			g_Assert.equal(typeof strFieldName, "string");
+			g_Assert.ok((strFieldName !== "Model") && (strFieldName !== "Owner"), "The property samples keep the model and nullable owner read-only.");
 
 			if (strFieldName === "Origin") {
-				if (!["X", "Y", "Z"].every((strAxis) => Number.isFinite(PropertyValue[strAxis]))) {
+				const vecAxes = Object.keys(State.Origin);
+				g_Assert.deepEqual(Object.keys(PropertyValue).sort(), vecAxes.slice().sort());
+
+				if (!vecAxes.every((strAxis) => Number.isFinite(PropertyValue[strAxis]))) {
 					throw new Error("Controlled vector property setter requires finite components.");
 				}
 
-				for (const strAxis of ["X", "Y", "Z"]) {
+				for (const strAxis of vecAxes) {
 					State.Origin[strAxis] = Math.fround(PropertyValue[strAxis]);
 				}
 
 			} else {
-				if (((strFieldName === "Speed") || (strFieldName === "Delay")) && !Number.isFinite(PropertyValue)) {
+				const bFloatField = (strFieldName === "Speed") || (strFieldName === "RefireTime");
+				if (bFloatField && !Number.isFinite(PropertyValue)) {
 					throw new Error("Controlled float property setter requires a finite value.");
 				}
 
-				State[strFieldName] = ((strFieldName === "Speed") || (strFieldName === "Delay")) ? Math.fround(PropertyValue) : PropertyValue;
+				State[strFieldName] = bFloatField ? Math.fround(PropertyValue) : PropertyValue;
 			}
 
 			return true;
 		};
-		const EntityObject = { GetEntityDataMap: () => ({ ClassName: "CLogicRelay" }) };
+		const EntityObject = { GetEntityDataMap: () => ({ ClassName: "CTimerEntity" }), GetEntityModelName: () => State.Model };
 		for (const strFamily of ["GetEntityProperty", "GetEntityDataMapProperty"]) {
 			for (const strSuffix of ["", "Integer", "Float", "String", "Vector", "Entity"]) {
 				EntityObject[strFamily + strSuffix] = ReadProperty;
@@ -2277,13 +2288,26 @@ function VerifyEntityFloatWriteDocumentation(vecBlocks) {
 
 		const ModuleMap = {
 			"entities/entity": { Entity: () => EntityObject },
-			entities: { GetEntitiesByClassName: () => [EntityObject] },
+			entities: {
+				GetEntitiesByClassName(strClassName) {
+					g_Assert.equal(strClassName, "logic_timer");
+
+					return [EntityObject];
+				},
+			},
 			loggers: {
 				LogInfo(strFormat, Result) {
 					g_Assert.equal(strFormat, `${strScenario} Result=%j`);
 					const Snapshot = JSON.parse(JSON.stringify(Result));
-					g_Assert.equal(Snapshot.OwnerIndex, OwnerReference.Index);
-					g_Assert.deepEqual(Snapshot.Origin, State.Origin);
+					g_Assert.equal(Snapshot.OwnerIndex, State.Owner?.Index ?? null);
+					g_Assert.equal(Snapshot.Model, State.Model);
+
+					const ExpectedOrigin = { ...State.Origin, X: Math.fround(State.Origin.X + 1) };
+					g_Assert.deepEqual(Snapshot.Origin, ExpectedOrigin);
+
+					if (bDataMap) {
+						g_Assert.equal(Snapshot.Delay, Math.fround(State.RefireTime + 0.25));
+					}
 				},
 			},
 		};
@@ -2291,13 +2315,13 @@ function VerifyEntityFloatWriteDocumentation(vecBlocks) {
 		g_Assert.equal(SerializeState(), strInitialState, `${strScenario} did not restore native float state.`);
 		g_Assert.strictEqual(State.Owner, OwnerReference);
 
-		const bDataMap = strScenario === "ExerciseEntityDataMapProperties";
-		const strSavedFloatName = bDataMap ? "flPreviousDelay" : "flPreviousSpeed";
+		const strSavedFloatName = bDataMap ? "flPreviousRefireTime" : "flPreviousSpeed";
 		const strPropertyFamily = bDataMap ? "datamap" : "send";
-		const strFiniteStateGuard = `\tif (!Number.isFinite(${strSavedFloatName}) || !Number.isFinite(PreviousOrigin.X) || !Number.isFinite(PreviousOrigin.Y) || !Number.isFinite(PreviousOrigin.Z)) {\n\t\tthrow new Error("The selected ${strPropertyFamily} properties contain non-finite values that cannot be restored.");\n\t}\n`;
+		const strFiniteZCheck = bDataMap ? "!Number.isFinite(PreviousOrigin.Z)" : "((PreviousOrigin.Z !== undefined) && !Number.isFinite(PreviousOrigin.Z))";
+		const strFiniteStateGuard = `\tif (!Number.isFinite(${strSavedFloatName}) || !Number.isFinite(PreviousOrigin.X) || !Number.isFinite(PreviousOrigin.Y) || ${strFiniteZCheck}) {\n\t\tthrow new Error("The selected ${strPropertyFamily} properties contain non-finite values that cannot be restored.");\n\t}\n`;
 		g_Assert.equal(strBlock.split(strFiniteStateGuard).length, 2, "Each property example must contain one pre-write finite-state guard.");
 		const strGuardBypassBlock = strBlock.replace(strFiniteStateGuard, "");
-		const vecTargetNames = [bDataMap ? "Delay" : "Speed", "Origin.X", "Origin.Y", "Origin.Z"];
+		const vecTargetNames = [bDataMap ? "RefireTime" : "Speed", "Origin.X", "Origin.Y", "Origin.Z"];
 		for (const strTargetName of vecTargetNames) {
 			for (const flInvalidValue of [NaN, Infinity, -Infinity]) {
 				const VerifyUnrestorableStateRejected = (strCode) => {
@@ -2326,7 +2350,7 @@ function VerifyEntityFloatWriteDocumentation(vecBlocks) {
 
 		const vecUnsafeExpressions = ["Math.fround(PreviousOrigin.X + flOriginDisplacement)"];
 		if (strScenario === "ExerciseEntityDataMapProperties") {
-			vecUnsafeExpressions.push("Math.fround(flPreviousDelay + flDelayIncrement)");
+			vecUnsafeExpressions.push("Math.fround(flPreviousRefireTime + flRefireTimeIncrement)");
 		}
 
 		for (const strExpression of vecUnsafeExpressions) {
@@ -2337,12 +2361,35 @@ function VerifyEntityFloatWriteDocumentation(vecBlocks) {
 		}
 
 		const LoggingFailure = new Error("Controlled property logging failure.");
+		const LogPropertyValues = ModuleMap.loggers.LogInfo;
 		ModuleMap.loggers.LogInfo = () => {
 			throw LoggingFailure;
 		};
 		g_Assert.throws(() => ExecuteDocumentationBlock(strBlock, 0, ModuleMap, "entities-entity.md:property-cleanup"), (ErrorValue) => ErrorValue === LoggingFailure);
 		g_Assert.equal(SerializeState(), strInitialState);
 		g_Assert.strictEqual(State.Owner, OwnerReference);
+
+		ModuleMap.loggers.LogInfo = LogPropertyValues;
+		State.Owner = null;
+		State.Origin.X = 12.5;
+		State.RefireTime = 2.5;
+		if (!bDataMap) {
+			delete Origin.Z;
+			delete State.Origin.Z;
+		}
+
+		const strUnownedState = SerializeState();
+		ExecuteDocumentationBlock(strBlock, 0, ModuleMap, "entities-entity.md:missing-owner");
+		g_Assert.equal(SerializeState(), strUnownedState);
+
+		const RestorationFailure = new Error("Controlled vector restoration failure.");
+		const strVectorSetter = bDataMap ? "SetEntityDataMapPropertyVector" : "SetEntityPropertyVector";
+		EntityObject[strVectorSetter] = () => {
+			throw RestorationFailure;
+		};
+		g_Assert.throws(() => ExecuteDocumentationBlock(strBlock, 0, ModuleMap, "entities-entity.md:partial-restoration"), (ErrorValue) => ErrorValue === RestorationFailure);
+		g_Assert.equal(State.Health, 100);
+		g_Assert.equal(State.RefireTime, 2.5);
 	}
 }
 
@@ -2422,7 +2469,7 @@ for (const InvalidCallback of [undefined, null, false, 1, "Callback", {}]) {
 		g_Assert.equal(RepeatTimer.Stop(), true);
 		g_Assert.equal(RepeatTimer.StartRepeat(1), true);
 		g_Assert.equal(g_Entities.CancelEntityTimers(g_Entity), true);
-		g_Assert.equal(RepeatTimer.RepeatingTickTaskStatus, g_RepeatingTickTaskStatus.STOPPED);
+		g_Assert.equal(RepeatTimer.RepeatStatus, g_RepeatStatus.STOPPED);
 	} finally {
 		RepeatTimer.Stop();
 	}
@@ -2478,7 +2525,7 @@ for (const InvalidCallback of [undefined, null, false, 1, "Callback", {}]) {
 				},
 			},
 		},
-	}, "{ API: module.exports, ScheduledDelays: g_vecScheduledTickDelays, ActiveRepeats: g_setActiveRepeatingTickTasks }");
+	}, "{ API: module.exports, ScheduledDelays: g_vecScheduledDelays, ActiveRepeats: g_setActiveRepeats }");
 	const NativeEntities = { ...g_NativeEntities };
 	const EntityModule = LoadActualModule(g_strBasePath, {
 		"internal/runtime": {
@@ -2495,7 +2542,7 @@ for (const InvalidCallback of [undefined, null, false, 1, "Callback", {}]) {
 		"entities/classes": g_Classes,
 	}, "{ API: module.exports, DelayRegistry: g_mapTrackedDelays, RepeatRegistry: g_mapTrackedRepeats }");
 	const EntityReference = { Index: 2 };
-	const RepeatingTaskStatus = TickModule.API.RepeatingTickTaskStatus;
+	const RepeatingTaskStatus = TickModule.API.RepeatStatus;
 
 	for (const InvalidCallback of [undefined, null, false, 1, "Callback", {}]) {
 		g_Assert.throws(() => EntityModule.API.DelayEntityCallback(EntityReference, 1, InvalidCallback), { name: "TypeError", message: "Callback must be a function." });
@@ -2509,25 +2556,25 @@ for (const InvalidCallback of [undefined, null, false, 1, "Callback", {}]) {
 	const RestartedTimer = EntityModule.API.RepeatEntityCallback(EntityReference, () => true);
 	g_Assert.equal(RestartedTimer.StartRepeat(1), true);
 	g_Assert.equal(RestartedTimer.Stop(), true);
-	g_Assert.equal(RestartedTimer.StartRepeatingTickTask(1), true);
-	g_Assert.equal(RestartedTimer.RestartRepeatingTickTask(), true);
-	g_Assert.equal(RestartedTimer.PauseRepeatingTickTask(), true);
+	g_Assert.equal(RestartedTimer.StartRepeat(1), true);
+	g_Assert.equal(RestartedTimer.RestartRepeat(), true);
+	g_Assert.equal(RestartedTimer.PauseRepeat(), true);
 	g_Assert.equal(EntityModule.RepeatRegistry.has(EntityReference.Index), true);
-	g_Assert.equal(RestartedTimer.ResumeRepeatingTickTask(), true);
+	g_Assert.equal(RestartedTimer.ResumeRepeat(), true);
 	g_Assert.equal(EntityModule.API.CancelEntityTimers(EntityReference), true);
-	g_Assert.equal(RestartedTimer.RepeatingTickTaskStatus, RepeatingTaskStatus.STOPPED);
+	g_Assert.equal(RestartedTimer.RepeatStatus, RepeatingTaskStatus.STOPPED);
 	g_Assert.equal(EntityModule.RepeatRegistry.size, 0);
 
 	const OwnerTimer = EntityModule.API.RepeatEntityCallback(EntityReference, () => true);
-	const ForeignTimer = new TickModule.API.RepeatingTickTask(() => true);
+	const ForeignTimer = new TickModule.API.Repeat(() => true);
 	g_Assert.equal(OwnerTimer.StartRepeat(1), true);
-	g_Assert.equal(OwnerTimer.StartRepeatingTickTask.call(ForeignTimer, 1), true);
-	g_Assert.equal(OwnerTimer.StopRepeatingTickTask.call(ForeignTimer), true);
-	g_Assert.equal(OwnerTimer.RepeatingTickTaskStatus, RepeatingTaskStatus.RUNNING);
-	g_Assert.equal(Object.getOwnPropertyDescriptor(OwnerTimer, "StartRepeatingTickTask").enumerable, false);
-	g_Assert.equal(Object.getOwnPropertyDescriptor(OwnerTimer, "StopRepeatingTickTask").enumerable, false);
+	g_Assert.equal(OwnerTimer.StartRepeat.call(ForeignTimer, 1), true);
+	g_Assert.equal(OwnerTimer.StopRepeat.call(ForeignTimer), true);
+	g_Assert.equal(OwnerTimer.RepeatStatus, RepeatingTaskStatus.RUNNING);
+	g_Assert.equal(Object.getOwnPropertyDescriptor(OwnerTimer, "StartRepeat").enumerable, false);
+	g_Assert.equal(Object.getOwnPropertyDescriptor(OwnerTimer, "StopRepeat").enumerable, false);
 	EntityModule.API.CancelEntityTimers(EntityReference);
-	g_Assert.equal(OwnerTimer.RepeatingTickTaskStatus, RepeatingTaskStatus.STOPPED);
+	g_Assert.equal(OwnerTimer.RepeatStatus, RepeatingTaskStatus.STOPPED);
 
 	let unImmediateCallbackCount = 0;
 	const CanceledOnStartTimer = EntityModule.API.RepeatEntityCallback(EntityReference, function CancelOnStart(strArgument) {
@@ -2540,7 +2587,7 @@ for (const InvalidCallback of [undefined, null, false, 1, "Callback", {}]) {
 	CanceledOnStartTimer.Stop();
 	g_Assert.equal(CanceledOnStartTimer.StartRepeat(1, Infinity, true), true);
 	g_Assert.equal(unImmediateCallbackCount, 1);
-	g_Assert.equal(CanceledOnStartTimer.RepeatingTickTaskStatus, RepeatingTaskStatus.STOPPED);
+	g_Assert.equal(CanceledOnStartTimer.RepeatStatus, RepeatingTaskStatus.STOPPED);
 	g_Assert.equal(EntityModule.RepeatRegistry.size, 0);
 
 	const CallbackError = new Error("Immediate callback failure");
@@ -2549,9 +2596,9 @@ for (const InvalidCallback of [undefined, null, false, 1, "Callback", {}]) {
 	});
 	ThrowingTimer.Stop();
 	g_Assert.throws(() => ThrowingTimer.StartRepeat(1, Infinity, true), (ErrorValue) => ErrorValue === CallbackError);
-	g_Assert.equal(ThrowingTimer.RepeatingTickTaskStatus, RepeatingTaskStatus.RUNNING);
+	g_Assert.equal(ThrowingTimer.RepeatStatus, RepeatingTaskStatus.RUNNING);
 	EntityModule.API.CancelEntityTimers(EntityReference);
-	g_Assert.equal(ThrowingTimer.RepeatingTickTaskStatus, RepeatingTaskStatus.STOPPED);
+	g_Assert.equal(ThrowingTimer.RepeatStatus, RepeatingTaskStatus.STOPPED);
 
 	const InvalidStartTimer = EntityModule.API.RepeatEntityCallback(EntityReference, () => true);
 	InvalidStartTimer.Stop();
@@ -2568,7 +2615,7 @@ for (const InvalidCallback of [undefined, null, false, 1, "Callback", {}]) {
 	unNowMilliseconds += unMillisecondsPerSecond;
 	mapTickListeners.get("Tick")();
 	g_Assert.equal(unFinishedCallbackCount, 1);
-	g_Assert.equal(FinishedTimer.RepeatingTickTaskStatus, RepeatingTaskStatus.STOPPED);
+	g_Assert.equal(FinishedTimer.RepeatStatus, RepeatingTaskStatus.STOPPED);
 	g_Assert.equal(EntityModule.RepeatRegistry.size, 0);
 
 	const CompletedCallbackError = new Error("Completed callback failure");
@@ -2578,16 +2625,16 @@ for (const InvalidCallback of [undefined, null, false, 1, "Callback", {}]) {
 	CompletedThrowingTimer.StartRepeat(1, 1);
 	unNowMilliseconds += unMillisecondsPerSecond;
 	g_Assert.throws(() => mapTickListeners.get("Tick")(), (ErrorValue) => ErrorValue === CompletedCallbackError);
-	g_Assert.equal(CompletedThrowingTimer.RepeatingTickTaskStatus, RepeatingTaskStatus.STOPPED);
+	g_Assert.equal(CompletedThrowingTimer.RepeatStatus, RepeatingTaskStatus.STOPPED);
 	g_Assert.equal(EntityModule.RepeatRegistry.size, 0);
 
 	const CanceledDelay = EntityModule.API.DelayEntityCallback(EntityReference, 1, () => true);
-	g_Assert.equal(CanceledDelay.CancelTickDelay(), true);
+	g_Assert.equal(CanceledDelay.CancelDelay(), true);
 	g_Assert.equal(EntityModule.DelayRegistry.size, 0);
-	g_Assert.throws(() => CanceledDelay.CancelTickDelay(), /not running/);
+	g_Assert.throws(() => CanceledDelay.CancelDelay(), /not running/);
 
 	const DisposedDelay = EntityModule.API.DelayEntityCallback(EntityReference, 1, () => true);
-	g_Assert.equal(DisposedDelay.DisposeTickDelay(), true);
+	g_Assert.equal(DisposedDelay.DisposeDelay(), true);
 	g_Assert.equal(EntityModule.DelayRegistry.size, 0);
 
 	const FinishedDelay = EntityModule.API.DelayEntityCallback(EntityReference, 1, () => true);
@@ -2601,7 +2648,7 @@ for (const InvalidCallback of [undefined, null, false, 1, "Callback", {}]) {
 	g_Assert.equal(LevelEndRepeat.StartRepeat(1), true);
 	mapTickListeners.get("LevelEnd")();
 	g_Assert.equal(LevelEndDelay.Running, false);
-	g_Assert.equal(LevelEndRepeat.RepeatingTickTaskStatus, RepeatingTaskStatus.STOPPED);
+	g_Assert.equal(LevelEndRepeat.RepeatStatus, RepeatingTaskStatus.STOPPED);
 	g_Assert.equal(EntityModule.DelayRegistry.size, 0);
 	g_Assert.equal(EntityModule.RepeatRegistry.size, 0);
 	g_Assert.equal(TickModule.ScheduledDelays.length, 0);
@@ -2900,6 +2947,11 @@ VerifyEntityCoreDocumentation(g_vecEntityDocumentationBlocks);
 VerifyEntityIdentityDocumentation(g_vecEntityDocumentationBlocks);
 
 for (const [unIndex, strSource] of g_vecEntityDocumentationBlocks.entries()) {
+	if (strSource.includes("function ExerciseEntityDataMapProperties()")) {
+		// VerifyEntityFloatWriteDocumentation already runs this block with a dedicated timer.
+		continue;
+	}
+
 	ExecuteDocumentationBlock(strSource, unIndex, {
 		entities: g_DocumentedEntities,
 		"entities/entity": g_DocumentedEntityAPI,
@@ -2972,7 +3024,9 @@ delete require.cache[g_strBasePath];
 delete require.cache[g_strEntityPath];
 
 const g_ReducedEntityAPI = require(g_strEntityPath);
+g_Assert.equal(require.cache[g_strBasePath], undefined, "entity output listeners can import the focused helpers without reentering the entity facade");
 const g_ReducedEntity = g_ReducedEntityAPI.Entity(2);
+g_Assert.ok(require.cache[g_strBasePath]?.loaded, "the focused Entity factory loads the decorator on demand");
 
 g_Assert.deepEqual(Object.keys(g_ReducedEntityAPI), ["Entity", "GetNativeEntityByIndex"]);
 g_Assert.equal(typeof g_ReducedEntity.CallEntityInputFunction, "undefined");
@@ -2991,40 +3045,42 @@ function AssertEntityInputLifetime(strBindings, strApplicationSource) {
 		return strSource.slice(nBegin, nEnd);
 	};
 
-	const strNameStorage = GetBlock(strBindings, "void* GetEntityInputNameStorage(", "bool AllocateEntityInputString(");
+	const strNameStorage = GetBlock(strBindings, "void* GetEntityStringFieldStorage(", "class EntityInputNameRestorer {");
 	g_Assert.match(strNameStorage, /std::is_trivially_copyable_v<string_t>/);
 	g_Assert.match(strNameStorage, /TypeDescription\.fieldType != FIELD_STRING/);
-	g_Assert.match(strNameStorage, /TypeDescription\.fieldSize != 1/);
-	g_Assert.match(strNameStorage, /nFieldOffset < 0[\s\S]*sizeof\(CBaseEntity\) - sizeof\(string_t\)/);
+	g_Assert.match(strNameStorage, /kSingleStringFieldCount = 1;[\s\S]*TypeDescription\.fieldSize != kSingleStringFieldCount/);
+	g_Assert.match(strNameStorage, /std::strcmp\(TypeDescription\.fieldName, pszFieldName\)/);
+	g_Assert.match(strNameStorage, /kMaximumStringFieldOffset = sizeof\(CBaseEntity\) - sizeof\(string_t\);[\s\S]*nFieldOffset < 0\) \|\| \(static_cast<std::size_t>\(nFieldOffset\) > kMaximumStringFieldOffset\)/);
 
 	const strAllocation = GetBlock(strBindings, "bool AllocateEntityInputString(", "bool VariantFromValue(");
-	g_Assert.match(strAllocation, /GetEntityInputNameStorage\(pWorldEntity\)/);
+	g_Assert.match(strAllocation, /kEntityNameField\[\] = "m_iName";/);
+	g_Assert.match(strAllocation, /GetEntityStringFieldStorage\(pWorldEntity, kEntityNameField\)/);
 
 	const strRestorer = GetBlock(strBindings, "class EntityInputNameRestorer {", "bool AllocateEntityInputString(");
 	g_Assert.match(strRestorer, /std::memcpy\(m_arrOriginalName\.data\(\), m_pNameStorage, m_arrOriginalName\.size\(\)\);/);
 	g_Assert.match(strRestorer, /~EntityInputNameRestorer\(\) noexcept \{[\s\S]*std::memcpy\(m_pNameStorage, m_arrOriginalName\.data\(\), m_arrOriginalName\.size\(\)\);/);
-	g_Assert.match(strAllocation, /\{\s*EntityInputNameRestorer const NameRestorer \{ pNameStorage \};\s*bAssigned = pWorldEntity->KeyValue\(kTargetNameKey, strValue\.c_str\(\)\);\s*AllocatedName = pWorldEntity->GetEntityName\(\);\s*\}\s*if \(!bAssigned/);
+	g_Assert.match(strAllocation, /EntityInputNameRestorer const NameRestorer \{ pNameStorage \};\s*#ifdef SOURCEJS_HAS_SERVER_TOOLS\s*bAssigned = pServerTools->SetKeyValue\(pWorldEntity, kTargetNameKey, strValue\.c_str\(\)\);\s*#else\s*bAssigned = pWorldEntity->KeyValue\(kTargetNameKey, strValue\.c_str\(\)\);\s*#endif\s*std::memcpy\(&AllocatedName, pNameStorage, sizeof\(AllocatedName\)\);\s*\}\s*if \(!bAssigned/);
 	g_Assert.match(strAllocation, /std::strcmp\(STRING\(AllocatedName\), strValue\.c_str\(\)\) != 0/);
 	g_Assert.doesNotMatch(strAllocation, /SetName\(|MAKE_STRING\(/);
 
 	const strVariant = GetBlock(strBindings, "bool VariantFromValue(", "bool IsEntityAcceptInputAvailable(");
-	g_Assert.match(strVariant, /if \(!AllocateEntityInputString\(strValue, StringValue\)\)/);
-	g_Assert.match(strVariant, /VariantOut\.SetString\(StringValue\);/);
+	g_Assert.match(strVariant, /if \(!AllocateEntityInputString\(strStringValue, PooledString\)\)/);
+	g_Assert.match(strVariant, /VariantOut\.SetString\(PooledString\);/);
 	g_Assert.doesNotMatch(strVariant, /MAKE_STRING\(/);
 
 	const strStringCall = GetBlock(strBindings, "bool CallEntityInputNow(const int nEntityIndex, std::string const& strInputName, std::string const& strValue)", "bool ScheduleEntityInput(");
-	g_Assert.match(strStringCall, /AllocateEntityInputString\(strValue, StringValue\)/);
+	g_Assert.match(strStringCall, /AllocateEntityInputString\(strValue, PooledString\)/);
 	g_Assert.doesNotMatch(strStringCall, /MAKE_STRING\(/);
 
 	const strSchedule = GetBlock(strBindings, "bool ScheduleEntityInput(", "void ClearDelayedEntityInputs(");
 	g_Assert.match(strSchedule, /const double dblFireTime = static_cast<double>\(pGlobalVariables->curtime\) \+ static_cast<double>\(flDelay\)/);
-	g_Assert.match(strSchedule, /!std::isfinite\(dblFireTime\)[\s\S]*dblFireTime < std::numeric_limits<float>::lowest\(\)[\s\S]*dblFireTime > std::numeric_limits<float>::max\(\)/);
-	g_Assert.match(strSchedule, /!pUnknown->GetRefEHandle\(\)\.IsValid\(\)/);
-	g_Assert.match(strSchedule, /DelayedInput\.m_nEntityHandleValue = pUnknown->GetRefEHandle\(\)\.ToInt\(\);/);
-	g_Assert.match(strSchedule, /DelayedInput\.m_flFireTime = static_cast<float>\(dblFireTime\);/);
+	g_Assert.match(strSchedule, /kMinimumFireTime = std::numeric_limits<float>::lowest\(\);[\s\S]*kMaximumFireTime = std::numeric_limits<float>::max\(\);[\s\S]*!std::isfinite\(dblFireTime\)[\s\S]*dblFireTime < kMinimumFireTime[\s\S]*dblFireTime > kMaximumFireTime/);
+	g_Assert.match(strSchedule, /!pServerUnknown->GetRefEHandle\(\)\.IsValid\(\)/);
+	g_Assert.match(strSchedule, /DelayedInput\.m_nEntityHandleValue = pServerUnknown->GetRefEHandle\(\)\.ToInt\(\);/);
+	g_Assert.match(strSchedule, /const float flFireTime = static_cast<float>\(dblFireTime\);[\s\S]*DelayedInput\.m_flFireTime = flFireTime;/);
 
 	const strDispatch = GetBlock(strBindings, "void ProcessDelayedEntityInputs(", "\n\tnamespace {");
-	g_Assert.match(strDispatch, /DelayedInput = std::move\(g_vecDelayedEntityInputs\[unDelayedInputIndex\]\);[\s\S]*g_vecDelayedEntityInputs\.erase\([\s\S]*pUnknown->GetRefEHandle\(\)\.ToInt\(\) != DelayedInput\.m_nEntityHandleValue[\s\S]*CallEntityInputNow\(/);
+	g_Assert.match(strDispatch, /DelayedEntityInput DelayedInput \{\};\s*DelayedInput = std::move\(g_vecDelayedEntityInputs\[unDelayedInputIndex\]\);\s*g_vecDelayedEntityInputs\[unDelayedInputIndex\]\.m_unSequence = 0;[\s\S]*pServerUnknown->GetRefEHandle\(\)\.ToInt\(\) != DelayedInput\.m_nEntityHandleValue[\s\S]*CallEntityInputNow\(/);
 
 	const strLevelShutdown = GetBlock(strApplicationSource, "void Application::LevelShutdown()", "bool Application::ClientConnect(");
 	g_Assert.match(strLevelShutdown, /if \(!m_bLoaded \|\| m_bPaused\) \{\s*ClearDelayedEntityInputs\(\);\s*return;/);
@@ -3103,17 +3159,17 @@ for (const [strSignature, strGuard] of g_vecCallbackIndexRegressions) {
 
 const g_vecEntityInputLifetimeMutations = [
 	["TypeDescription.fieldType != FIELD_STRING", "false"],
-	["TypeDescription.fieldSize != 1", "false"],
+	["TypeDescription.fieldSize != kSingleStringFieldCount", "false"],
 	["nFieldOffset < 0", "false"],
 	["std::memcpy(m_arrOriginalName.data(), m_pNameStorage, m_arrOriginalName.size());", ""],
 	["std::memcpy(m_pNameStorage, m_arrOriginalName.data(), m_arrOriginalName.size());", ""],
 	["EntityInputNameRestorer const NameRestorer { pNameStorage };", ""],
 	["std::strcmp(STRING(AllocatedName), strValue.c_str()) != 0", "false"],
-	["VariantOut.SetString(StringValue);", "VariantOut.SetString(MAKE_STRING(strValue.c_str()));"],
-	["InputValue.SetString(StringValue);", "InputValue.SetString(MAKE_STRING(strValue.c_str()));"],
+	["VariantOut.SetString(PooledString);", "VariantOut.SetString(MAKE_STRING(strStringValue.c_str()));"],
+	["InputValue.SetString(PooledString);", "InputValue.SetString(MAKE_STRING(strValue.c_str()));"],
 	["!std::isfinite(dblFireTime)", "false"],
-	["DelayedInput.m_nEntityHandleValue = pUnknown->GetRefEHandle().ToInt();", ""],
-	["pUnknown->GetRefEHandle().ToInt() != DelayedInput.m_nEntityHandleValue", "false"],
+	["DelayedInput.m_nEntityHandleValue = pServerUnknown->GetRefEHandle().ToInt();", ""],
+	["pServerUnknown->GetRefEHandle().ToInt() != DelayedInput.m_nEntityHandleValue", "false"],
 ];
 
 for (const vecMutation of g_vecEntityInputLifetimeMutations) {
@@ -3138,8 +3194,8 @@ for (const vecMutation of g_vecEntityInputCleanupMutations) {
 const g_nEntityObjectSearchStart = g_strNativeBindings.indexOf("bool InstallEntityLiveProperty");
 g_Assert.ok(g_nEntityObjectSearchStart >= 0, "native entity live-property installation marker must exist");
 
-const g_nEntityObjectBegin = g_strNativeBindings.indexOf("v8::Local<v8::Object> MakeEntityObject", g_nEntityObjectSearchStart);
-const g_nEntityObjectEnd = g_strNativeBindings.indexOf("std::string NormalizeWeaponClassName", g_nEntityObjectBegin);
+const g_nEntityObjectBegin = g_strNativeBindings.indexOf("constexpr EntityRecordMethodBinding kEntityRecordMethodBindings[]", g_nEntityObjectSearchStart);
+const g_nEntityObjectEnd = g_strNativeBindings.indexOf("v8::Local<v8::Object> MakeEntityObject", g_nEntityObjectBegin);
 g_Assert.ok((g_nEntityObjectBegin >= 0) && (g_nEntityObjectEnd > g_nEntityObjectBegin), "native entity object block must have ordered bounds");
 
 const g_strNativeEntityObjectBlock = g_strNativeBindings.slice(g_nEntityObjectBegin, g_nEntityObjectEnd);

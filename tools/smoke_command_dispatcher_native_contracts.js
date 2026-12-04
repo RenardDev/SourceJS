@@ -47,9 +47,10 @@ const g_strMethods = [
 ].join("\n\n");
 const g_vecMutations = [
 	{ Name: "AuthorizationRoute", Block: "Methods", Old: 'if (strCommandName == "auth") {', New: 'if (strCommandName == "missing-auth") {' },
-	{ Name: "RootExtensionListHelp", Block: "Methods", Old: '\t\tLogInfo("  sjs extensions list");\n\t\tLogInfo("  sjs extensions [unload|reload|disable|enable] <name/index>");', New: '\t\tLogInfo("  sjs extensions [list|unload|reload|disable|enable] <name/index>");' },
+	{ Name: "MCPRoute", Block: "Methods", Old: 'if (strCommandName == "mcp") {', New: 'if (strCommandName == "missing-mcp") {', Failure: /MCP routing changed its subcommand tokens/ },
+	{ Name: "RootExtensionListHelp", Block: "Methods", Old: '\t\tPrintServerConsole("  sjs extensions list");\n\t\tPrintServerConsole("  sjs extensions [unload|reload|disable|enable] <name/index>");', New: '\t\tPrintServerConsole("  sjs extensions [list|unload|reload|disable|enable] <name/index>");' },
 	{ Name: "TrailingManagerArguments", Block: "Helpers", Old: "unActualArgumentCount != unExpectedArgumentCount", New: "unActualArgumentCount < unExpectedArgumentCount" },
-	{ Name: "TrailingRootArguments", Block: "Methods", Old: "bIsRootQuery && (unSubcommandArgumentIndex != vecArguments.size())", New: "bIsRootQuery && (unSubcommandArgumentIndex > vecArguments.size())" },
+	{ Name: "TrailingRootArguments", Block: "Methods", Old: "bRejectsArguments && (unSubcommandArgumentIndex != vecArguments.size())", New: "bRejectsArguments && (unSubcommandArgumentIndex > vecArguments.size())" },
 	{ Name: "ExtensionArgumentGate", Block: "Methods", Old: "!ValidateManagerCommandArgumentCount(vecArguments, unActionArgumentIndex, \"extensions\")", New: "ValidateManagerCommandArgumentCount(vecArguments, unActionArgumentIndex, \"extensions\")" },
 	{ Name: "PluginListOutput", Block: "Methods", Old: "PrintLines(m_pPluginManager->List());", New: "m_pPluginManager->List();", Failure: /Implicit manager list omitted its output/ },
 	{ Name: "ExtensionListOutput", Block: "Methods", Old: "PrintLines(m_pExtensionManager->List());", New: "m_pExtensionManager->List();", Failure: /Implicit manager list omitted its output/ },
@@ -67,7 +68,7 @@ const g_vecProfiles = (process.platform === "win32") ? [
 	{ Name: "X64", Arguments: ["-DCMAKE_CXX_FLAGS=-m64 -fsanitize=undefined -fno-sanitize-recover=all"] },
 ];
 
-const g_unRoutingScenarioCount = 154;
+const g_unRoutingScenarioCount = 162;
 const g_unHelperScenarioCount = 27;
 const g_ContractReportPattern = new RegExp(`CommandDispatcherContracts PASS Scenarios=${g_unRoutingScenarioCount} HelperScenarios=${g_unHelperScenarioCount}\\b`);
 
@@ -77,11 +78,15 @@ g_Assert.equal(g_strFixture.split("\t// SOURCEJS_DISPATCHER_METHODS").length, 2)
 g_Assert.equal(g_strFixture.split(g_strGeneratedNoticeAnchor).length, 2);
 
 g_FileSystem.mkdirSync(g_Path.join(g_strProjectRoot, "build"), { recursive: true });
+
 const g_strBuildRoot = g_FileSystem.realpathSync(g_Path.join(g_strProjectRoot, "build"));
 const g_strTemporaryRoot = g_FileSystem.mkdtempSync(g_Path.join(g_strBuildRoot, "NativeCommandDispatcher-"));
 
 function WriteFixture(strHelpers, strMethods) {
-	const strProgram = g_strFixture.replace(g_strGeneratedNoticeAnchor, "\n// Generated only: fixture with current production dispatcher definitions." + g_strGeneratedNoticeAnchor).replace("\t\t// SOURCEJS_DISPATCHER_HELPERS", () => strHelpers).replace("\t// SOURCEJS_DISPATCHER_METHODS", () => strMethods);
+	const strProgram = g_strFixture
+		.replace(g_strGeneratedNoticeAnchor, "\n// Generated only: fixture with current production dispatcher definitions." + g_strGeneratedNoticeAnchor)
+		.replace("\t\t// SOURCEJS_DISPATCHER_HELPERS", () => strHelpers)
+		.replace("\t// SOURCEJS_DISPATCHER_METHODS", () => strMethods);
 	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "CommandDispatcherContracts.cpp"), strProgram);
 }
 

@@ -23,7 +23,11 @@ const g_vecContracts = [
 	["FindEntityPropertiesServerClassByAddress", "AdvanceEntityPropertiesServerClassTraversal(Traversal)"],
 	["FindEntityPropertiesSendTableByName", "AdvanceEntityPropertiesServerClassTraversal(Traversal)"],
 	["FindEntityPropertiesSendTableByNameRecursive", "EntityPropertiesIsSendTableStorageValid(pCurrentSendTable)"],
+	["EntityPropertiesGetDottedPathSuffix", "(strvPath.size() <= strvPrefix.size()) || !strvPath.starts_with(strvPrefix) || (strvPath[strvPrefix.size()] != '.')"],
 	["EntityPropertiesFindPropertyInTable", "EntityPropertiesIsSendTableStorageValid(pCurrentSendTable)"],
+	["EntityPropertiesFindPropertyInTable", "(RelativeQuery && (*RelativeQuery == strvCurrentPropertyName))"],
+	["EntityPropertiesFindPropertyInTable", "!pCurrentProperty->IsExcludeProp()"],
+	["EntityPropertiesFindPropertyInTable", "strPropertyPath.resize(unParentPathSize);"],
 	["FindEntityPropertiesPropertyInformation", "if (!EntityPropertiesIsSendTableStorageValid(pCurrentSendTable)) {"],
 	["MakeEntityPropertiesReflectionObject", "SetRecordProperty(pIsolate, LocalContext, LocalReflectionObject, \"Kind\", MakeString(pIsolate, pszReflectionKind))"],
 	["MakeEntityPropertiesReflectionObject", "SetRecordProperty(pIsolate, LocalContext, LocalReflectionObject, \"Address\", LocalReflectionAddressValue)"],
@@ -261,7 +265,10 @@ const g_vecContracts = [
 	["GetServerClassPropertiesCallback", "} catch (...) {"],
 	["GetServerClassPropertiesCallback", "ThrowError(CallbackInformation.GetIsolate(), kNativeOperationErrorMessage);"],
 	["GetServerClassPropertiesCallback", "constexpr char kCollectionErrorMessage[] = \"GetServerClassProperties could not collect a complete valid property array.\";"],
-	["GetServerClassPropertiesCallback", "if (!CollectEntityProperties(pIsolate, LocalContext, LocalProperties, unWriteIndex, pResolvedServerClass, pResolvedSendTable, 0, \"\", 0)) {\n\t\t\t\t\tThrowError(pIsolate, kCollectionErrorMessage);"],
+	["GetServerClassPropertiesCallback", "constexpr int kInitialPropertyOffset = 0;"],
+	["GetServerClassPropertiesCallback", "constexpr int kInitialRecursionDepth = 0;"],
+	["GetServerClassPropertiesCallback", "constexpr char kRootPropertyPath[] = \"\";"],
+	["GetServerClassPropertiesCallback", "if (!CollectEntityProperties(pIsolate, LocalContext, LocalProperties, unWriteIndex, pResolvedServerClass, pResolvedSendTable, kInitialPropertyOffset, kRootPropertyPath, kInitialRecursionDepth)) {\n\t\t\t\t\tThrowError(pIsolate, kCollectionErrorMessage);"],
 	["FindServerClassPropertyOffsetCallback", "} catch (...) {"],
 	["FindServerClassPropertyOffsetCallback", "ThrowError(CallbackInformation.GetIsolate(), kNativeOperationErrorMessage);"],
 	["FindServerClassPropertyOffsetCallback", "entities/props.FindServerClassPropertyOffset(Reference, strPropertyName) expects a reference and property name."],
@@ -316,7 +323,7 @@ const g_vecContracts = [
 	["DropPlayerWeaponCallback", "CBaseHandle const WeaponHandle = pWeaponBaseEntity->GetRefEHandle();"],
 	["DropPlayerWeaponCallback", "GetEntityIndexFromBaseHandleValue(PlayerHandle, nResolvedPlayerIndex)"],
 	["DropPlayerWeaponCallback", "GetEntityIndexFromBaseHandleValue(WeaponHandle, nResolvedWeaponIndex)"],
-	["DropPlayerWeaponCallback", "RequirePlayerInformationFromIndex(pIsolate, nResolvedPlayerIndex, nullptr, kOperationName)"],
+	["DropPlayerWeaponCallback", "RequirePlayerInformationFromIndex(pIsolate, nResolvedPlayerIndex, nullptr, kOperationSignature)"],
 	["DropPlayerWeaponCallback", "auto* const pLivePlayerBaseEntity = GetBaseEntityFromIndex(nResolvedPlayerIndex);"],
 	["DropPlayerWeaponCallback", "auto* const pLiveWeaponBaseEntity = GetBaseEntityFromIndex(nResolvedWeaponIndex);"],
 	["DropPlayerWeaponCallback", "PlayersIsCombatWeapon(pLiveWeaponBaseEntity)"],
@@ -405,16 +412,17 @@ const g_vecContracts = [
 	["EntityPropertiesGetEntityPropertyEntityMethodCallback", "Entity.GetEntityPropertyEntity(PropertyReference) expects a property."],
 	["EntityPropertiesSetEntityPropertyEntityMethodCallback", "Entity.SetEntityPropertyEntity(PropertyReference, EntityReference) expects a property and value."],
 	["InstallEntityPropertiesBindings", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityPropertiesObject, FunctionBinding.m_pszFunctionName, FunctionBinding.m_Callback, LocalRuntimeData)) {\n\t\t\t\t\treturn false;\n\t\t\t\t}"],
-	["InstallEntityClassReflectionFunctions", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, \"GetServerClasses\", GetServerClassesCallback, LocalRuntimeData)) {\n\t\t\t\treturn false;\n\t\t\t}"],
-	["InstallEntityClassReflectionFunctions", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, \"FindServerClassByName\", FindServerClassByNameCallback, LocalRuntimeData)) {\n\t\t\t\treturn false;\n\t\t\t}"],
-	["InstallEntityClassReflectionFunctions", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, \"FindServerClass\", FindServerClassByNameCallback, LocalRuntimeData)) {\n\t\t\t\treturn false;\n\t\t\t}"],
-	["InstallEntityClassReflectionFunctions", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, \"GetEntityServerClass\", GetEntityServerClassCallback, LocalRuntimeData)) {\n\t\t\t\treturn false;\n\t\t\t}"],
-	["InstallEntityClassReflectionFunctions", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, \"GetServerClassSendTable\", GetEntitySendTableCallback, LocalRuntimeData)) {\n\t\t\t\treturn false;\n\t\t\t}"],
-	["InstallEntityClassReflectionFunctions", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, \"GetSendTable\", GetSendTableCallback, LocalRuntimeData)) {\n\t\t\t\treturn false;\n\t\t\t}"],
-	["InstallEntityClassReflectionFunctions", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, \"GetServerClassProperty\", GetServerClassPropertyCallback, LocalRuntimeData)) {\n\t\t\t\treturn false;\n\t\t\t}"],
-	["InstallEntityClassReflectionFunctions", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, \"GetEntitySendProperty\", GetEntitySendPropertyCallback, LocalRuntimeData)) {\n\t\t\t\treturn false;\n\t\t\t}"],
-	["InstallEntityClassReflectionFunctions", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, \"GetServerClassProperties\", GetServerClassPropertiesCallback, LocalRuntimeData)) {\n\t\t\t\treturn false;\n\t\t\t}"],
-	["InstallEntityClassReflectionFunctions", "if (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, \"FindServerClassPropertyOffset\", FindServerClassPropertyOffsetCallback, LocalRuntimeData)) {\n\t\t\t\treturn false;\n\t\t\t}"],
+	["InstallEntityClassReflectionFunctions", "{ \"GetServerClasses\", GetServerClassesCallback }"],
+	["InstallEntityClassReflectionFunctions", "{ \"FindServerClassByName\", FindServerClassByNameCallback }"],
+	["InstallEntityClassReflectionFunctions", "{ \"FindServerClass\", FindServerClassByNameCallback }"],
+	["InstallEntityClassReflectionFunctions", "{ \"GetEntityServerClass\", GetEntityServerClassCallback }"],
+	["InstallEntityClassReflectionFunctions", "{ \"GetServerClassSendTable\", GetEntitySendTableCallback }"],
+	["InstallEntityClassReflectionFunctions", "{ \"GetSendTable\", GetSendTableCallback }"],
+	["InstallEntityClassReflectionFunctions", "{ \"GetServerClassProperty\", GetServerClassPropertyCallback }"],
+	["InstallEntityClassReflectionFunctions", "{ \"GetEntitySendProperty\", GetEntitySendPropertyCallback }"],
+	["InstallEntityClassReflectionFunctions", "{ \"GetServerClassProperties\", GetServerClassPropertiesCallback }"],
+	["InstallEntityClassReflectionFunctions", "{ \"FindServerClassPropertyOffset\", FindServerClassPropertyOffsetCallback }"],
+	["InstallEntityClassReflectionFunctions", "for (auto const& FunctionBinding : kFunctionBindings) {\n\t\t\t\tif (!SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, FunctionBinding.m_pszFunctionName, FunctionBinding.m_Callback, LocalRuntimeData)) {\n\t\t\t\t\treturn false;\n\t\t\t\t}\n\t\t\t}"],
 ];
 
 const g_vecArguments = process.argv.slice(2);
@@ -487,6 +495,11 @@ function VerifyContracts(strSource) {
 
 	g_Assert.doesNotMatch(strSource, /std::list<std::string> g_lstEntityPropertiesStringValues;/);
 	g_Assert.doesNotMatch(ReadDefinition("EntityPropertiesFillPropertyInformation"), /PropertyInformationOut\./);
+
+	const strSendPropertySearch = ReadDefinition("EntityPropertiesFindPropertyInTable");
+	const nRelativeSearch = strSendPropertySearch.indexOf("EntityPropertiesFindPropertyInTable(pOwningServerClass, pChildSendTable, *ChildQuery");
+	const nFallbackSearch = strSendPropertySearch.indexOf("EntityPropertiesFindPropertyInTable(pOwningServerClass, pChildSendTable, strvPropertyNameOrPath");
+	g_Assert.ok((nRelativeSearch >= 0) && (nRelativeSearch < nFallbackSearch), "Prefer the stripped property query before retrying the unchanged query.");
 
 	for (const strFunctionName of ["MakeEntityPropertiesReflectionObject", "MakeEntityPropertiesSendTableObjectWithoutProperties", "MakeEntityPropertiesSendPropertyObject", "MakeEntityPropertiesServerClassObject", "InstallEntityPropertiesConstants"]) {
 		g_Assert.doesNotMatch(ReadDefinition(strFunctionName), /\bSet(?:String|Value|Integer|Boolean)\(/);

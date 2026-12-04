@@ -46,6 +46,7 @@ function VerifyTextOrderingContracts() {
 		{ Source: "Second First", First: "First", Second: "Second", Expected: false },
 		{ Source: "First", First: "First", Second: "First", Expected: false },
 	];
+
 	for (const Scenario of vecScenarios) {
 		if (DoesTextPrecede(Scenario.Source, Scenario.First, Scenario.Second) !== Scenario.Expected) {
 			throw new Error(`Text-order regression First=${Scenario.First} Second=${Scenario.Second}.`);
@@ -99,7 +100,7 @@ function VerifyContracts(strSource) {
 	Check(strPackBody.includes("MaybeCreateResult.IsNothing() || !MaybeCreateResult.FromJust()"), "PackUInt32: handle indexed write failure");
 	Check(strPackBody.includes("(unUInt32Value >> (unByteIndex * kBitsPerByte)) & kByteMask"), "PackUInt32: preserve little-endian extraction");
 
-	const strStateBody = GetFunction(strSource, "GetBitBufferStateFromValue");
+	const strStateBody = GetFunction(strSource, "ParseBitBufferStateFromValue");
 	Check(strStateBody.includes("v8::TryCatch BytesConversionFailure(pIsolate);"), "BitBuffer state: retain byte conversion exceptions");
 	Check(strStateBody.includes("if (!bConvertedBytes && BytesConversionFailure.HasCaught())"), "BitBuffer state: distinguish pending JavaScript errors");
 	Check(strStateBody.includes("BytesConversionFailure.ReThrow();"), "BitBuffer state: rethrow the original error");
@@ -161,15 +162,15 @@ function VerifyContracts(strSource) {
 	for (const strOperationKind of ["Writer", "Reader"]) {
 		const strOperationBody = GetFunction(strSource, `ApplyBitBuffer${strOperationKind}Operation`);
 		Check(strOperationBody.includes("} catch (...) {"), `${strOperationKind} operation: complete native exception boundary`);
-		Check(DoesTextPrecede(strOperationBody, "try {", "GetBitBufferStateAndObjectFromCallbackInformation("), `${strOperationKind} operation: state parsing is inside the boundary`);
+		Check(DoesTextPrecede(strOperationBody, "try {", "ParseBitBufferStateArgument("), `${strOperationKind} operation: state parsing is inside the boundary`);
 		Check(strOperationBody.includes(`BitBuffer ${strOperationKind.toLowerCase()} operation failed with a native C++ exception.`), `${strOperationKind} operation: accurate native diagnostic`);
 	}
 
 	for (const vecCallback of [
 		["CreateBitBufferWriterCallback", "bitbuffers.CreateWrite(DataByteCountOrBytes?, nDataBitCount?)", "m_vecBytes.resize("],
 		["CreateBitBufferReaderCallback", "bitbuffers.CreateRead(Source, bCreateCopy?)", "GetFilesystemBytesFromValue("],
-		["SetBitBufferBytesCallback", "bitbuffers.SetBytes(State, ByteSource)", "GetBitBufferStateAndObjectFromCallbackInformation("],
-		["SetBitBufferDataBitCountCallback", "bitbuffers.SetDataBitCount(State, nDataBitCount)", "GetBitBufferStateAndObjectFromCallbackInformation("],
+		["SetBitBufferBytesCallback", "bitbuffers.SetBytes(State, ByteSource)", "ParseBitBufferStateArgument("],
+		["SetBitBufferDataBitCountCallback", "bitbuffers.SetDataBitCount(State, nDataBitCount)", "ParseBitBufferStateArgument("],
 	]) {
 		const strBody = GetFunction(strSource, vecCallback[0]);
 		Check(/\n(\t+)} catch \(\.\.\.\) \{\n\1\tThrowError\(pIsolate, kNativeExceptionErrorMessage\);/.test(strBody), `${vecCallback[0]}: complete native exception boundary`);
@@ -188,8 +189,6 @@ function VerifyContracts(strSource) {
 		["SetBitBufferCurrentBitIndexCallback", "bitbuffers.SetCurrentBit(State, nCurrentBitIndex)"],
 		["GetBitBufferBytesCallback", "bitbuffers.GetBytes(State)"],
 		["GetBitBufferDataByteCountCallback", "bitbuffers.GetDataByteCount(State)"],
-		["SetBitBufferOverflowFlagCallback", "bitbuffers.SetOverflowFlag(State)"],
-		["ClearBitBufferOverflowFlagCallback", "bitbuffers.ClearOverflowFlag(State)"],
 		["ResetBitBufferCallback", "bitbuffers.Reset(State)"],
 		["CheckBitBufferForOverflowCallback", "bitbuffers.CheckForOverflow(State, nRequestedBitCount?)"],
 		["SeekBitBufferToBitCallback", "bitbuffers.SeekToBit(State, nBitIndex)"],
@@ -197,27 +196,46 @@ function VerifyContracts(strSource) {
 		const strBody = GetFunction(strSource, vecCallback[0]);
 		Check(strBody.includes("} catch (...) {"), `${vecCallback[0]}: complete native state boundary`);
 		Check(strBody.includes(`${vecCallback[1]} failed with a native C++ exception.`), `${vecCallback[0]}: actual state API diagnostic`);
-		Check(DoesTextPrecede(strBody, "try {", "GetBitBufferStateAndObjectFromCallbackInformation("), `${vecCallback[0]}: parsing allocations inside the boundary`);
+		Check(DoesTextPrecede(strBody, "try {", "ParseBitBufferStateArgument("), `${vecCallback[0]}: parsing allocations inside the boundary`);
+	}
+
+	const strOverflowFlagBody = GetFunction(strSource, "StoreBitBufferOverflowFlag");
+	Check(strOverflowFlagBody.includes("} catch (...) {") && strOverflowFlagBody.includes("ThrowError(pIsolate, pszNativeExceptionErrorMessage);"), "Overflow flag: translate native exceptions with the forwarded diagnostic");
+	Check(DoesTextPrecede(strOverflowFlagBody, "try {", "ParseBitBufferStateArgument("), "Overflow flag: parse inside the helper exception boundary");
+	Check(DoesTextPrecede(strOverflowFlagBody, "BitBufferState.m_bOverflowed = bOverflowed;", "StoreBitBufferStateInObject("), "Overflow flag: apply the selected value before storing state");
+
+	for (const [strCallbackName, strAPIMethod, bOverflowed] of [
+		["SetBitBufferOverflowFlagCallback", "SetOverflowFlag", true],
+		["ClearBitBufferOverflowFlagCallback", "ClearOverflowFlag", false],
+	]) {
+		const strBody = GetFunction(strSource, strCallbackName);
+		Check(strBody.includes("bitbuffers." + strAPIMethod + "(State) failed with a native C++ exception."), strCallbackName + ": actual state API diagnostic");
+		Check(strBody.includes("StoreBitBufferOverflowFlag(CallbackInformation, " + bOverflowed + ", kNativeExceptionErrorMessage);"), strCallbackName + ": forward the requested value and diagnostic");
 	}
 
 	const vecMacroMatch = /^#define SOURCEJS_DEFINE_BITBUFFER_STATE_GETTER_CALLBACK\b[^\n]*\n(\t+)void NAME##Callback[^\n]*\n[\s\S]*?^\1\}/m.exec(strSource);
 	Check(vecMacroMatch !== null, "State getters: owning macro definition");
-	Check(vecMacroMatch[0].includes("} catch (...) {"), "State getters: complete generated boundary");
 	Check(vecMacroMatch[0].includes('"bitbuffers." API_NAME "(State) failed with a native C++ exception."'), "State getters: actual public API diagnostic");
-	Check(DoesTextPrecede(vecMacroMatch[0], "try {", "GetBitBufferStateAndObjectFromCallbackInformation("), "State getters: parsing allocations inside generated boundary");
+	Check(vecMacroMatch[0].includes("SetBitBufferStateGetterResult(CallbackInformation, kNativeExceptionErrorMessage,"), "State getters: delegate to the typed helper");
+
+	const strGetterBody = GetFunction(strSource, "SetBitBufferStateGetterResult");
+	Check(strGetterBody.includes("} catch (...) {") && strGetterBody.includes("ThrowError(pIsolate, pszNativeExceptionErrorMessage);"), "State getters: helper translates any native exception with the forwarded diagnostic");
+	Check(DoesTextPrecede(strGetterBody, "try {", "ParseBitBufferStateArgument("), "State getters: parse inside the helper exception boundary");
+	Check(DoesTextPrecede(strGetterBody, "if (!ParseBitBufferStateArgument(", "CallbackInformation.GetReturnValue().Set(ReadValue(BitBufferState));"), "State getters: publish the selected value after successful parsing");
+
 	for (const vecGetter of [
-		["GetBitBufferDataBitCount", "GetDataBitCount"],
-		["GetBitBufferCurrentBitIndex", "GetCurrentBit"],
-		["IsBitBufferOverflowed", "IsOverflowed"],
-		["GetBitBufferMaximumBitCount", "GetMaximumBitCount"],
-		["GetBitBufferRemainingBitCount", "GetRemainingBitCount"],
-		["GetBitBufferRemainingByteCount", "GetRemainingByteCount"],
-		["GetBitBufferWrittenBitCount", "GetWrittenBitCount"],
-		["GetBitBufferWrittenByteCount", "GetWrittenByteCount"],
-		["GetBitBufferReadBitCount", "GetReadBitCount"],
-		["GetBitBufferReadByteCount", "GetReadByteCount"],
+		["GetBitBufferDataBitCount", "GetDataBitCount", "int"],
+		["GetBitBufferCurrentBitIndex", "GetCurrentBit", "int"],
+		["IsBitBufferOverflowed", "IsOverflowed", "bool"],
+		["GetBitBufferMaximumBitCount", "GetMaximumBitCount", "int"],
+		["GetBitBufferRemainingBitCount", "GetRemainingBitCount", "int"],
+		["GetBitBufferRemainingByteCount", "GetRemainingByteCount", "int"],
+		["GetBitBufferWrittenBitCount", "GetWrittenBitCount", "int"],
+		["GetBitBufferWrittenByteCount", "GetWrittenByteCount", "int"],
+		["GetBitBufferReadBitCount", "GetReadBitCount", "int"],
+		["GetBitBufferReadByteCount", "GetReadByteCount", "int"],
 	]) {
-		Check(strSource.includes(`SOURCEJS_DEFINE_BITBUFFER_STATE_GETTER_CALLBACK(${vecGetter[0]}, "${vecGetter[1]}",`), `${vecGetter[0]}: exact exported getter name`);
+		Check(strSource.includes(`SOURCEJS_DEFINE_BITBUFFER_STATE_GETTER_CALLBACK(${vecGetter[0]}, "${vecGetter[1]}", ${vecGetter[2]},`), `${vecGetter[0]}: exact exported getter name and result type`);
 	}
 
 	for (const vecCallback of [
@@ -228,7 +246,7 @@ function VerifyContracts(strSource) {
 		const strBody = GetFunction(strSource, vecCallback[0]);
 		Check(strBody.includes("} catch (...) {"), `${vecCallback[0]}: complete native operation boundary`);
 		Check(strBody.includes(`${vecCallback[1]} failed with a native C++ exception.`), `${vecCallback[0]}: actual operation diagnostic`);
-		Check(DoesTextPrecede(strBody, "try {", "GetBitBufferStateAndObjectFromCallbackInformation("), `${vecCallback[0]}: state allocation inside the boundary`);
+		Check(DoesTextPrecede(strBody, "try {", "ParseBitBufferStateArgument("), `${vecCallback[0]}: state allocation inside the boundary`);
 	}
 
 	const strUnsignedWriter = GetFunction(strSource, "WriteBitBufferUnsignedValue");
@@ -313,11 +331,15 @@ function VerifyContracts(strSource) {
 	Check(!strUnsignedVariableReader.slice(nHighSelectorProfileStart, nHeaderBitCountStart).includes("ENGINE_BRANCH_CSGO"), "UBitVar reader: CSGO uses the selector-first SDK reader");
 	Check(strUnsignedVariableReader.includes("ENGINE_BRANCH_BLADE) || defined(ENGINE_BRANCH_BMS)"), "UBitVar reader: BLADE uses the selector-first layout");
 
-	Check(GetFunction(strSource, "ReadBitBufferScalarUnsignedValue").includes("Reader.GetBasePointer()"), "Scalar payload: use public byte storage after complete-capacity precheck");
-	Check(DoesTextPrecede(GetFunction(strSource, "ReadBitBufferScalarUnsignedValue"), "Reader.GetNumBitsLeft() < nBitCount", "Reader.GetBasePointer()"), "Scalar payload: validate capacity before reading storage");
-	Check(!GetFunction(strSource, "ReadBitBufferScalarUnsignedValue").includes("Reader.ReadOneBit()"), "Scalar payload: prior overflow does not suppress a fitting SDK payload");
-	Check(GetFunction(strSource, "ReadBitBufferScalarSignedValue").includes("ReadBitBufferScalarUnsignedValue(Reader, nMagnitudeBitCount)"), "Legacy signed scalar: preserve separate magnitude read");
-	Check(GetFunction(strSource, "ReadBitBufferScalarSignedValue").includes("const bool bNegative = Reader.ReadOneBit() != 0;"), "Legacy signed scalar: preserve separately checked sign flag");
+	const strScalarUnsignedReader = GetFunction(strSource, "ReadBitBufferScalarUnsignedValue");
+	Check(strScalarUnsignedReader.includes("Reader.GetBasePointer()"), "Scalar payload: use public byte storage after complete-capacity precheck");
+	Check(DoesTextPrecede(strScalarUnsignedReader, "Reader.GetNumBitsLeft() < nBitCount", "Reader.GetBasePointer()"), "Scalar payload: validate capacity before reading storage");
+	Check(!strScalarUnsignedReader.includes("Reader.ReadOneBit()"), "Scalar payload: prior overflow does not suppress a fitting SDK payload");
+
+	const strScalarSignedReader = GetFunction(strSource, "ReadBitBufferScalarSignedValue");
+	Check(strScalarSignedReader.includes("ReadBitBufferScalarUnsignedValue(Reader, nMagnitudeBitCount)"), "Legacy signed scalar: preserve separate magnitude read");
+	Check(strScalarSignedReader.includes("const bool bNegative = Reader.ReadOneBit() != 0;"), "Legacy signed scalar: preserve separately checked sign flag");
+
 	Check(GetFunction(strSource, "ReadBitBufferCharacterValue").includes("static_cast<char>(ReadBitBufferScalarUnsignedValue(Reader, kBitBufferByteBitCount))"), "Packed character: preserve selected compiler char signedness");
 	Check(GetFunction(strSource, "WriteBitBufferNormalFlag").includes("WriteLegacyBitBufferFlag(BitBufferWriter, bValue)"), "Legacy normal: preserve sticky-overflow flag behavior");
 	Check(GetFunction(strSource, "WriteBitBufferNormalValue").includes("WriteBitBufferUnsignedValue(BitBufferWriter, std::min(unFractionValue, kFractionMaximum), NORMAL_FRACTIONAL_BITS)"), "Normal payload: use checked shift-safe unsigned writer");
@@ -329,13 +351,13 @@ function VerifyContracts(strSource) {
 	Check(strSource.includes("SOURCEJS_DEFINE_BITBUFFER_READER_NUMBER_CALLBACK(ReadBitBufferBitCoordinateCallback, ReadBitBufferCoordinateValue(OperationBitBufferReader))"), "ReadBitBufferBitCoordinateCallback: safe scalar helper path");
 	Check(strSource.includes("SOURCEJS_DEFINE_BITBUFFER_READER_NUMBER_CALLBACK(ReadBitBufferBitNormalCallback, ReadBitBufferNormalValue(OperationBitBufferReader))"), "ReadBitBufferBitNormalCallback: safe scalar helper path");
 
-	Check(GetFunction(strSource, "ReadBitBufferScalarUnsignedValue").includes("if (!Reader.Seek(nStartBitIndex + nBitCount))"), "Scalar payload: commit cursor through checked public Seek");
+	Check(strScalarUnsignedReader.includes("if (!Reader.Seek(nStartBitIndex + nBitCount))"), "Scalar payload: commit cursor through checked public Seek");
 
 	const strPeekReader = GetFunction(strSource, "PeekBitBufferUBitLongCallback");
 	Check(strPeekReader.includes("try {"), "Peek reader: native preparation boundary exists");
 	Check(strPeekReader.includes("catch (...)"), "Peek reader: contain escaping native C++ exceptions");
 	Check(strPeekReader.includes("bitbuffers.PeekUBitLong failed with a native C++ exception."), "Peek reader: native failure identifies the operation");
-	Check(DoesTextPrecede(strPeekReader, "try {", "GetBitBufferStateAndObjectFromCallbackInformation("), "Peek reader: state conversion is inside the native boundary");
+	Check(DoesTextPrecede(strPeekReader, "try {", "ParseBitBufferStateArgument("), "Peek reader: state conversion is inside the native boundary");
 	Check(DoesTextPrecede(strPeekReader, "ValidateBitBufferBitCount(", "try {"), "Peek reader: reject invalid widths before state conversion");
 	Check(!strPeekReader.includes("StoreBitBufferReaderStateInObject(") && !strPeekReader.includes("ApplyBitBufferReaderOperation("), "Peek reader: never commit cursor or overflow state");
 
@@ -353,27 +375,35 @@ function VerifyContracts(strSource) {
 	}
 
 	Check(GetFunction(strSource, "ReadBitBufferBitCoordinateMPCallback").includes("ReadBitBufferMultiplayerCoordinateValue(OperationBitBufferReader, bIntegral, bLowPrecision)"), "Multiplayer callback: shift-safe selected-profile helper");
-	Check(GetFunction(strSource, "ReadBitBufferMultiplayerCoordinateValue").includes("nIntegerBitCount + 1"), "Packed integral MP: preserve combined sign/integer payload block");
-	Check(GetFunction(strSource, "ReadBitBufferMultiplayerCoordinateValue").includes("ReadBitBufferScalarUnsignedValue(Reader, nPayloadBitCount)"), "Packed fractional MP: preserve combined integer/fraction payload block");
-	Check(GetFunction(strSource, "ReadBitBufferMultiplayerCoordinateValue").includes("ReadBitBufferScalarUnsignedValue(Reader, nFractionBitCount)"), "Legacy MP: preserve separate fractional payload block");
+
+	const strMultiplayerCoordinateReader = GetFunction(strSource, "ReadBitBufferMultiplayerCoordinateValue");
+	Check(strMultiplayerCoordinateReader.includes("nIntegerBitCount + 1"), "Packed integral MP: preserve combined sign/integer payload block");
+	Check(strMultiplayerCoordinateReader.includes("ReadBitBufferScalarUnsignedValue(Reader, nPayloadBitCount)"), "Packed fractional MP: preserve combined integer/fraction payload block");
+	Check(strMultiplayerCoordinateReader.includes("ReadBitBufferScalarUnsignedValue(Reader, nFractionBitCount)"), "Legacy MP: preserve separate fractional payload block");
+
 	Check(GetFunction(strSource, "ReadBitBufferVectorCoordinateValue").includes("CoordinateVectorOut.z = 0.0F;"), "Coordinate vector: absent components are initialized");
-	Check(GetFunction(strSource, "ReadBitBufferVectorNormalValue").includes("::sqrt(1.0F - flSquaredLength)"), "Normal vector: retain selected SDK global square-root lookup");
-	Check(GetFunction(strSource, "ReadBitBufferVectorNormalValue").includes("NormalVectorOut.z = -NormalVectorOut.z;"), "Normal vector: preserve final z sign including negative zero");
+
+	const strNormalVectorReader = GetFunction(strSource, "ReadBitBufferVectorNormalValue");
+	Check(strNormalVectorReader.includes("::sqrt(1.0F - flSquaredLength)"), "Normal vector: retain selected SDK global square-root lookup");
+	Check(strNormalVectorReader.includes("NormalVectorOut.z = -NormalVectorOut.z;"), "Normal vector: preserve final z sign including negative zero");
+
 	Check(GetFunction(strSource, "ReadBitBufferAnglesValue").includes("ReadBitBufferVectorCoordinateValue(Reader, CoordinateVector)"), "Angles: use compressed coordinate vector format");
 	Check(GetFunction(strSource, "ReadBitBufferBitVector3CoordinateCallback").includes("ReadBitBufferVectorCoordinateValue(OperationBitBufferReader, "), "ReadBitBufferBitVector3CoordinateCallback: shift-safe field reader");
 	Check(GetFunction(strSource, "ReadBitBufferBitVector3NormalCallback").includes("ReadBitBufferVectorNormalValue(OperationBitBufferReader, "), "ReadBitBufferBitVector3NormalCallback: shift-safe field reader");
 	Check(GetFunction(strSource, "ReadBitBufferBitAnglesCallback").includes("ReadBitBufferAnglesValue(OperationBitBufferReader, "), "ReadBitBufferBitAnglesCallback: shift-safe field reader");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kNoSoundFlags = 0x0000;"), "kNoSoundFlags: exact hexadecimal flag value");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kChangeVolumeSoundFlag = 0x0001;"), "kChangeVolumeSoundFlag: exact hexadecimal flag value");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kChangePitchSoundFlag = 0x0002;"), "kChangePitchSoundFlag: exact hexadecimal flag value");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kStopSoundFlag = 0x0004;"), "kStopSoundFlag: exact hexadecimal flag value");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kSpawningSoundFlag = 0x0008;"), "kSpawningSoundFlag: exact hexadecimal flag value");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kDelaySoundFlag = 0x0010;"), "kDelaySoundFlag: exact hexadecimal flag value");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kStopLoopingSoundFlag = 0x0020;"), "kStopLoopingSoundFlag: exact hexadecimal flag value");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kSpeakerSoundFlag = 0x0040;"), "kSpeakerSoundFlag: exact hexadecimal flag value");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kShouldPauseSoundFlag = 0x0080;"), "kShouldPauseSoundFlag: exact hexadecimal flag value");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kIgnorePhonemesSoundFlag = 0x0100;"), "kIgnorePhonemesSoundFlag: exact hexadecimal flag value");
-	Check(GetFunction(strSource, "InstallSoundConstants").includes("constexpr int kIgnoreNameSoundFlag = 0x0200;"), "kIgnoreNameSoundFlag: exact hexadecimal flag value");
+
+	const strSoundConstantsBody = GetFunction(strSource, "InstallSoundConstants");
+	Check(strSoundConstantsBody.includes("constexpr int kNoSoundFlags = 0x0000;"), "kNoSoundFlags: exact hexadecimal flag value");
+	Check(strSoundConstantsBody.includes("constexpr int kChangeVolumeSoundFlag = 0x0001;"), "kChangeVolumeSoundFlag: exact hexadecimal flag value");
+	Check(strSoundConstantsBody.includes("constexpr int kChangePitchSoundFlag = 0x0002;"), "kChangePitchSoundFlag: exact hexadecimal flag value");
+	Check(strSoundConstantsBody.includes("constexpr int kStopSoundFlag = 0x0004;"), "kStopSoundFlag: exact hexadecimal flag value");
+	Check(strSoundConstantsBody.includes("constexpr int kSpawningSoundFlag = 0x0008;"), "kSpawningSoundFlag: exact hexadecimal flag value");
+	Check(strSoundConstantsBody.includes("constexpr int kDelaySoundFlag = 0x0010;"), "kDelaySoundFlag: exact hexadecimal flag value");
+	Check(strSoundConstantsBody.includes("constexpr int kStopLoopingSoundFlag = 0x0020;"), "kStopLoopingSoundFlag: exact hexadecimal flag value");
+	Check(strSoundConstantsBody.includes("constexpr int kSpeakerSoundFlag = 0x0040;"), "kSpeakerSoundFlag: exact hexadecimal flag value");
+	Check(strSoundConstantsBody.includes("constexpr int kShouldPauseSoundFlag = 0x0080;"), "kShouldPauseSoundFlag: exact hexadecimal flag value");
+	Check(strSoundConstantsBody.includes("constexpr int kIgnorePhonemesSoundFlag = 0x0100;"), "kIgnorePhonemesSoundFlag: exact hexadecimal flag value");
+	Check(strSoundConstantsBody.includes("constexpr int kIgnoreNameSoundFlag = 0x0200;"), "kIgnoreNameSoundFlag: exact hexadecimal flag value");
 
 	const strSoundPropertyReader = GetFunction(strSource, "GetSoundObjectPropertyValue");
 	Check(!strSoundPropertyReader.includes("return v8::Undefined(pIsolate);"), "Sound property reader: failure is empty, not a missing-property default");
@@ -408,22 +438,20 @@ function VerifyRejectedMutation(strLabel, strOld, strNew) {
 		throw new Error(`Invalid regression setup ${strLabel}.`);
 	}
 
-	let bRejected = false;
 	try {
 		VerifyContracts(g_strSource.replace(strOld, strNew));
 	} catch {
-		bRejected = true;
+		return;
 	}
 
-	if (!bRejected) {
-		throw new Error(`Undetected native regression ${strLabel}.`);
-	}
+	throw new Error(`Undetected native regression ${strLabel}.`);
 }
 
 VerifyTextOrderingContracts();
 
 const g_unContractCount = VerifyContracts(g_strSource);
 let g_unRejectedMutationCount = 0;
+
 for (const strName of ["LoadKeyValuesFromFileCallback", "SaveKeyValuesToFileCallback", "PackUInt32Callback"]) {
 	const strBody = GetFunction(g_strSource, strName);
 	VerifyRejectedMutation(`${strName} exception scope`, strBody, strBody.replace("} catch (...) {", "} catch (std::exception const&) {"));
@@ -440,10 +468,7 @@ VerifyRejectedMutation("Canonical bitbuffer property lookup", g_strPropertyBody,
 	const strBody = GetFunction(g_strSource, "ReadBitBufferScalarUnsignedValue");
 	VerifyRejectedMutation("Scalar public storage", strBody, strBody.replace("Reader.GetBasePointer()", "nullptr"));
 	++g_unRejectedMutationCount;
-}
 
-{
-	const strBody = GetFunction(g_strSource, "ReadBitBufferScalarUnsignedValue");
 	VerifyRejectedMutation("Scalar capacity guard", strBody, strBody.replace("Reader.GetNumBitsLeft() < nBitCount", "Reader.GetNumBitsLeft() > nBitCount"));
 	++g_unRejectedMutationCount;
 }
@@ -464,10 +489,7 @@ VerifyRejectedMutation("Canonical bitbuffer property lookup", g_strPropertyBody,
 	const strBody = GetFunction(g_strSource, "ReadBitBufferMultiplayerCoordinateValue");
 	VerifyRejectedMutation("Packed MP integer boundary", strBody, strBody.replace("nIntegerBitCount + 1", "nIntegerBitCount"));
 	++g_unRejectedMutationCount;
-}
 
-{
-	const strBody = GetFunction(g_strSource, "ReadBitBufferMultiplayerCoordinateValue");
 	VerifyRejectedMutation("Legacy MP fraction boundary", strBody, strBody.replace("ReadBitBufferScalarUnsignedValue(Reader, nFractionBitCount)", "ReadBitBufferScalarUnsignedValue(Reader, nPayloadBitCount)"));
 	++g_unRejectedMutationCount;
 }
@@ -507,7 +529,7 @@ for (const vecMutation of [
 	++g_unRejectedMutationCount;
 }
 
-const g_strStateBody = GetFunction(g_strSource, "GetBitBufferStateFromValue");
+const g_strStateBody = GetFunction(g_strSource, "ParseBitBufferStateFromValue");
 for (const vecMutation of [
 	["byte exception propagation", "BytesConversionFailure.ReThrow();", "ThrowError(pIsolate, kBitBufferStateBytesConversionError);"],
 	["byte failure gate", "if (!bConvertedBytes && BytesConversionFailure.HasCaught())", "if (bConvertedBytes && BytesConversionFailure.HasCaught())"],
@@ -523,8 +545,11 @@ VerifyRejectedMutation("ceiling byte count", g_strByteCountBody, g_strByteCountB
 ++g_unRejectedMutationCount;
 
 const g_strWriterBody = GetFunction(g_strSource, "InitializeBitBufferWriterFromState");
+
+VerifyRejectedMutation("writer storage type", "std::vector<std::uint32_t> m_vecWriterWords;", "std::vector<char> m_vecWriterWords;");
+++g_unRejectedMutationCount;
+
 for (const vecMutation of [
-	["writer storage type", "std::vector<std::uint32_t> m_vecWriterWords;", "std::vector<char> m_vecWriterWords;"],
 	["writer size limit", "if (unByteCount > kMaximumByteCount)", "if (unByteCount < kMaximumByteCount)"],
 	["writer rounding", "1 + (unByteCount - 1) / kBytesPerWord", "unByteCount / kBytesPerWord"],
 	["writer initialized padding", "m_vecWriterWords.assign(unWordCount, 0)", "m_vecWriterWords.resize(unWordCount)"],
@@ -533,12 +558,7 @@ for (const vecMutation of [
 	["writer word boundary", "StartWriting(BitBufferState.m_vecWriterWords.data(), nStorageByteCount", "StartWriting(BitBufferState.m_vecBytes.data(), nStorageByteCount"],
 	["writer cursor check", "m_nCurrentBitIndex > BitBufferState.m_nDataBitCount", "m_nCurrentBitIndex < BitBufferState.m_nDataBitCount"],
 ]) {
-	if (vecMutation[0] === "writer storage type") {
-		VerifyRejectedMutation(vecMutation[0], vecMutation[1], vecMutation[2]);
-	} else {
-		VerifyRejectedMutation(vecMutation[0], g_strWriterBody, g_strWriterBody.replace(vecMutation[1], vecMutation[2]));
-	}
-
+	VerifyRejectedMutation(vecMutation[0], g_strWriterBody, g_strWriterBody.replace(vecMutation[1], vecMutation[2]));
 	++g_unRejectedMutationCount;
 }
 
@@ -584,6 +604,7 @@ VerifyRejectedMutation("signed 64-bit public helper", g_strLongLongCallbackBody,
 ++g_unRejectedMutationCount;
 VerifyRejectedMutation("signed 64-bit exact result", g_strLongLongCallbackBody, g_strLongLongCallbackBody.replace("v8::BigInt::New(pIsolate, nReadValue)", "v8::Number::New(pIsolate, nReadValue)"));
 ++g_unRejectedMutationCount;
+
 VerifyRejectedMutation("float public helper", "ReadBitBufferFloatCallback, ReadBitBufferFloatValue(OperationBitBufferReader)", "ReadBitBufferFloatCallback, OperationBitBufferReader.ReadFloat()");
 ++g_unRejectedMutationCount;
 
@@ -607,11 +628,15 @@ VerifyRejectedMutation("reader construction original error", g_strCreateReaderBo
 VerifyRejectedMutation("reader construction native unwind", g_strCreateReaderBody, g_strCreateReaderBody.replace(/if \(BytesConversionFailure\.HasCaught\(\)\) \{\n\t+BytesConversionFailure\.ReThrow\(\);\n\t+}\n\n\t+throw;/, "throw;"));
 ++g_unRejectedMutationCount;
 
-for (const strName of ["SetBitBufferDataByteCountCallback", "SetBitBufferCurrentBitIndexCallback", "GetBitBufferBytesCallback", "GetBitBufferDataByteCountCallback", "SetBitBufferOverflowFlagCallback", "ClearBitBufferOverflowFlagCallback", "ResetBitBufferCallback", "CheckBitBufferForOverflowCallback", "SeekBitBufferToBitCallback"]) {
+for (const strName of ["SetBitBufferDataByteCountCallback", "SetBitBufferCurrentBitIndexCallback", "GetBitBufferBytesCallback", "GetBitBufferDataByteCountCallback", "StoreBitBufferOverflowFlag", "ResetBitBufferCallback", "CheckBitBufferForOverflowCallback", "SeekBitBufferToBitCallback"]) {
 	const strBody = GetFunction(g_strSource, strName);
 	VerifyRejectedMutation(`${strName} state exception scope`, strBody, strBody.replace("} catch (...) {", "} catch (std::exception const&) {"));
 	++g_unRejectedMutationCount;
 }
+
+const g_strClearOverflowFlagBody = GetFunction(g_strSource, "ClearBitBufferOverflowFlagCallback");
+VerifyRejectedMutation("clear overflow forwards false", g_strClearOverflowFlagBody, g_strClearOverflowFlagBody.replace("CallbackInformation, false,", "CallbackInformation, true,"));
+++g_unRejectedMutationCount;
 
 for (const vecCallback of [
 	["WriteBitBufferBitVector3CoordinateCallback", "CoordinateVector"],
@@ -627,12 +652,15 @@ const g_strWriterOperationBody = GetFunction(g_strSource, "ApplyBitBufferWriterO
 VerifyRejectedMutation("synchronous vector operation", g_strWriterOperationBody, g_strWriterOperationBody.replace("OperationCallback(BitBufferWriter);", "return false;"));
 ++g_unRejectedMutationCount;
 
-const g_vecStateGetterMacroMatch = /^#define SOURCEJS_DEFINE_BITBUFFER_STATE_GETTER_CALLBACK\b[^\n]*\n(\t+)void NAME##Callback[^\n]*\n[\s\S]*?^\1\}/m.exec(g_strSource);
-VerifyRejectedMutation("generated state getter exception scope", g_vecStateGetterMacroMatch[0], g_vecStateGetterMacroMatch[0].replace("} catch (...) {", "} catch (std::exception const&) {"));
+const g_strStateGetterBody = GetFunction(g_strSource, "SetBitBufferStateGetterResult");
+VerifyRejectedMutation("state getter helper exception scope", g_strStateGetterBody, g_strStateGetterBody.replace("} catch (...) {", "} catch (std::exception const&) {"));
 ++g_unRejectedMutationCount;
 
 const g_strDataBitGetterUse = 'SOURCEJS_DEFINE_BITBUFFER_STATE_GETTER_CALLBACK(GetBitBufferDataBitCount, "GetDataBitCount",';
 VerifyRejectedMutation("generated state getter public diagnostic", g_strDataBitGetterUse, g_strDataBitGetterUse.replace('"GetDataBitCount"', '"GetWrongBitCount"'));
+++g_unRejectedMutationCount;
+
+VerifyRejectedMutation("state getter result type", 'SOURCEJS_DEFINE_BITBUFFER_STATE_GETTER_CALLBACK(IsBitBufferOverflowed, "IsOverflowed", bool,', 'SOURCEJS_DEFINE_BITBUFFER_STATE_GETTER_CALLBACK(IsBitBufferOverflowed, "IsOverflowed", int,');
 ++g_unRejectedMutationCount;
 
 for (const strName of ["SeekBitBufferRelativeCallback", "ConvertBitBufferToBytesCallback", "WriteBitBufferBitsFromBufferCallback"]) {
@@ -644,20 +672,24 @@ for (const strName of ["SeekBitBufferRelativeCallback", "ConvertBitBufferToBytes
 const g_strUnsignedWriter = GetFunction(g_strSource, "WriteBitBufferUnsignedValue");
 VerifyRejectedMutation("Unsigned writer single-bit mask", g_strUnsignedWriter, g_strUnsignedWriter.replace("kBitValueMask = 0x01", "kBitValueMask = 0x03"));
 ++g_unRejectedMutationCount;
+
 VerifyRejectedMutation("Unsigned writer named mask use", g_strUnsignedWriter, g_strUnsignedWriter.replace("& kBitValueMask", "& 1"));
 ++g_unRejectedMutationCount;
 
 const g_strPackedCoordinateWriter = GetFunction(g_strSource, "WritePackedBitBufferMultiplayerCoordinate");
 VerifyRejectedMutation("Packed coordinate hexadecimal kInBoundsFlag", g_strPackedCoordinateWriter, g_strPackedCoordinateWriter.replace("kInBoundsFlag = 0x01", "kInBoundsFlag = 1"));
 ++g_unRejectedMutationCount;
+
 VerifyRejectedMutation("Packed coordinate hexadecimal kHasIntegerFlag", g_strPackedCoordinateWriter, g_strPackedCoordinateWriter.replace("kHasIntegerFlag = 0x02", "kHasIntegerFlag = 2"));
 ++g_unRejectedMutationCount;
+
 VerifyRejectedMutation("Packed coordinate hexadecimal kSignFlag", g_strPackedCoordinateWriter, g_strPackedCoordinateWriter.replace("kSignFlag = 0x04", "kSignFlag = 4"));
 ++g_unRejectedMutationCount;
 
 const g_strInt64Writer = GetFunction(g_strSource, "WriteBitBufferLongLongCallback");
 VerifyRejectedMutation("Int64 writer low-word boundary", g_strInt64Writer, g_strInt64Writer.replace("WriteBitBufferUnsignedValue(BitBufferWriter, unLowWord, kWordBitCount);", "BitBufferWriter.WriteUBitLong(unLowWord, kWordBitCount);"));
 ++g_unRejectedMutationCount;
+
 VerifyRejectedMutation("Int64 writer high-word boundary", g_strInt64Writer, g_strInt64Writer.replace("WriteBitBufferUnsignedValue(BitBufferWriter, unHighWord, kWordBitCount);", "BitBufferWriter.WriteUBitLong(unHighWord, kWordBitCount);"));
 ++g_unRejectedMutationCount;
 
@@ -665,28 +697,27 @@ const g_strBitAtWriter = GetFunction(g_strSource, "WriteBitBufferOneBitAtCallbac
 VerifyRejectedMutation("Indexed bit signed-overflow boundary", g_strBitAtWriter, g_strBitAtWriter.replace("if (nBitIndex >= BitBufferWriter.GetMaxNumBits()) {", "if (nBitIndex + 1 > BitBufferWriter.GetMaxNumBits()) {"));
 ++g_unRejectedMutationCount;
 
-for (const vecMutation of [
-	["binary32 radix", "std::numeric_limits<float>::radix == 2", "std::numeric_limits<float>::radix == 10"],
-	["binary32 significand", "std::numeric_limits<float>::digits == 24", "std::numeric_limits<float>::digits == 53"],
-	["binary32 exponent", "std::numeric_limits<float>::max_exponent == 128", "std::numeric_limits<float>::max_exponent == 1024"],
-	["float representation", "std::memcpy(&unValue, &flValue, sizeof(unValue));", "unValue = *reinterpret_cast<std::uint32_t*>(&flValue);"],
-	["signed zero-width guard", "if (nBitCount == 0)", "if (nBitCount < 0)"],
-	["unary termination width", "static_cast<std::uint64_t>(unValue) > (unBase * 2)", "unValue > (static_cast<std::uint32_t>(unBase) * 2)"],
+for (const [strLabel, strFunctionName, strOld, strNew] of [
+	["binary32 radix", "WriteBitBufferBitFloatCallback", "std::numeric_limits<float>::radix == 2", "std::numeric_limits<float>::radix == 10"],
+	["binary32 significand", "WriteBitBufferBitFloatCallback", "std::numeric_limits<float>::digits == 24", "std::numeric_limits<float>::digits == 53"],
+	["binary32 exponent", "WriteBitBufferBitFloatCallback", "std::numeric_limits<float>::max_exponent == 128", "std::numeric_limits<float>::max_exponent == 1024"],
+	["float representation", "WriteBitBufferBitFloatCallback", "std::memcpy(&unValue, &flValue, sizeof(unValue));", "unValue = *reinterpret_cast<std::uint32_t*>(&flValue);"],
+	["signed zero-width guard", "WriteBitBufferSignedValue", "if (nBitCount == 0)", "if (nBitCount < 0)"],
+	["unary termination width", "WriteBitBufferVariableUnsignedValue", "static_cast<std::uint64_t>(unValue) > (unBase * 2)", "unValue > (static_cast<std::uint32_t>(unBase) * 2)"],
 ]) {
-	const strName = vecMutation[0].startsWith("signed") ? "WriteBitBufferSignedValue" : (vecMutation[0].startsWith("unary") ? "WriteBitBufferVariableUnsignedValue" : "WriteBitBufferBitFloatCallback");
-	const strBody = GetFunction(g_strSource, strName);
-	VerifyRejectedMutation(vecMutation[0], strBody, strBody.replace(vecMutation[1], vecMutation[2]));
+	const strBody = GetFunction(g_strSource, strFunctionName);
+	VerifyRejectedMutation(strLabel, strBody, strBody.replace(strOld, strNew));
 	++g_unRejectedMutationCount;
 }
 
+const g_strStringWriterBody = GetFunction(g_strSource, "WriteBitBufferStringCallback");
 for (const vecMutation of [
 	["String native boundary", "catch (...)", "catch (std::logic_error const&)"],
 	["String conversion propagation", "->ToString(LocalContext).ToLocal(&LocalString)", "->ToObject(LocalContext).ToLocal(&LocalString)"],
 	["String UTF-8 conversion", "v8::String::Utf8Value(pIsolate, LocalString)", "v8::String::Utf8Value(pIsolate, CallbackInformation[kStringValueArgumentIndex])"],
 	["String terminator", "WriteBitBufferSignedValue(BitBufferWriter, 0, kCharacterBitCount);", "WriteBitBufferSignedValue(BitBufferWriter, 1, kCharacterBitCount);"],
 ]) {
-	const strBody = GetFunction(g_strSource, "WriteBitBufferStringCallback");
-	VerifyRejectedMutation(vecMutation[0], strBody, strBody.replace(vecMutation[1], vecMutation[2]));
+	VerifyRejectedMutation(vecMutation[0], g_strStringWriterBody, g_strStringWriterBody.replace(vecMutation[1], vecMutation[2]));
 	++g_unRejectedMutationCount;
 }
 

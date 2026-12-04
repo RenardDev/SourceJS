@@ -4,18 +4,17 @@
 
 `memory/gamedata` locates and merges SourceJS ConfigObject-style INI files for one selected Source 1 SDK branch. It is used by memory layouts, global addresses, entity metadata, temporary entities, clients, and entity-output hooks.
 
-The module reads files below `paths.SOURCE_DATA_ROOT`. It never scans binaries or resolves signatures itself; consumers pass the loaded records to [`memory/manager`](memory-manager.md).
+The module reads profile files below `paths.SOURCE_DATA_ROOT`. Consumers use the resulting records with [`memory/manager`](memory-manager.md) when they need native addresses or layouts.
 
-KeyValues `.txt` files use a separate loader: [`memory/manager.LoadGameDataFile(strFilePath)`](memory-manager.md#loadgamedatafile). The manager looks under `memory/manager.DATA_ROOT` (`addons/sourcejs/gamedata`), not this module's `SOURCE_DATA_ROOT` (`addons/sourcejs/data/sourcejs`). Do not pass KeyValues text to `ParseConfigObject()` or expect `LoadGameData()` to search the manager root.
+Use `ParseConfigObject()` for ConfigObject-style INI text under `SOURCE_DATA_ROOT` (`addons/sourcejs/data/sourcejs`). Use [`memory/manager.LoadGameDataFile(strFilePath)`](memory-manager.md#loadgamedatafile) for KeyValues `.txt` files. Its regular lookup root is `memory/manager.DATA_ROOT` (`addons/sourcejs/gamedata`).
 
-Before V8 and plugin initialization, SourceJS refreshes its managed GameData snapshot over HTTPS. The download waits for at most 10 seconds. An offline start or failed update uses the last complete snapshot if available. The installer does not include that snapshot, so features that rely on it may be unavailable on a first offline start.
+Before V8 and plugin initialization, SourceJS tries to refresh the managed SourceMod GameData snapshot over HTTPS. The download has a 10-second timeout. If refresh fails, SourceJS uses an existing complete snapshot when available. A fresh installation needs a successful refresh for features that depend on the snapshot.
 
-The updater does not write SourceJS INI data or custom GameData. The active snapshot and its sibling directories with `.Previous` and `.Pending` suffixes are reserved for the updater. Keep overrides outside those directories or load them using an absolute path. A stale `.Pending` directory can block the next refresh if the server stops during an update. Remove only that directory after confirming no server is updating the same installation.
+The updater reserves `gamedata/SourceMod`, `gamedata/SourceMod.Previous`, and `gamedata/SourceMod.Pending`. Keep custom files outside those directories. A server stop during refresh can leave stale staging data and block the next attempt. After confirming no server is refreshing the same installation, remove the stale `SourceMod.Pending` directory to allow refresh to proceed.
 
-Relative `.txt` lookups prefer the active snapshot. Absolute paths and other file types use the ordinary manager lookup.
-The file inventory reports the active copy of each relative file and omits staging and backup copies.
+Relative `.txt` lookups check the managed snapshot first and fall back to `memory/manager.DATA_ROOT`. Use an absolute path to select a specific custom file. The file inventory reports one copy per relative path, preferring the active snapshot.
 
-`HasGameData()` checks the filesystem synchronously, and `LoadGameData()` reads and parses existing files synchronously on cache misses. Run these operations during controlled setup or reload, not in latency-sensitive per-frame callbacks. Cache hits avoid file reads but still validate the current source-root value.
+`HasGameData()` checks the filesystem synchronously. `LoadGameData()` reads and parses existing files synchronously on cache misses. Call them during setup or reload to keep work out of latency-sensitive per-frame callbacks. A cache hit still validates the current source-root value.
 
 ## Contents
 
@@ -27,6 +26,8 @@ The file inventory reports the active copy of each relative file and omits stagi
 
 ## Import
 
+The module exposes seven named functions. Import the ones your plugin uses.
+
 ```js
 const {
 	ClearGameDataCache,
@@ -37,27 +38,11 @@ const {
 	LoadGameData,
 	ParseConfigObject,
 } = require("memory/gamedata");
-
-const g_vecGameDataOperations = [
-	ClearGameDataCache,
-	GetGameDataGroups,
-	GetGameDataPath,
-	GetGameDataPaths,
-	HasGameData,
-	LoadGameData,
-	ParseConfigObject,
-];
-
-for (const GameDataOperation of g_vecGameDataOperations) {
-	if (typeof GameDataOperation !== "function") {
-		throw new Error("memory/gamedata export is not callable.");
-	}
-}
 ```
 
 ## Profile Order
 
-Every lookup starts with the common file at `<SOURCE_DATA_ROOT>/<kind>/<file-name>`. Branch groups are appended in order, and later files override matching values from earlier files.
+`GetGameDataPaths()` lists the common path `<SOURCE_DATA_ROOT>/<kind>/<file-name>` first, followed by one path per branch group. `LoadGameData()` merges the files that exist in that order. Later values replace earlier values at the same key. When both values are objects, the loader merges their fields recursively.
 
 | Kind | Group selection | Typical data |
 | --- | --- | --- |
@@ -67,86 +52,98 @@ Every lookup starts with the common file at `<SOURCE_DATA_ROOT>/<kind>/<file-nam
 | `entityOutputs` | Engine family | `CBaseEntityOutput.ini` |
 | `memory` | Engine family | `GlobalAddresses.ini` |
 
-Omitting `strSDKBranch` reads the current value from `globals.GetGlobalVariables().SDKBranch`. Unknown kinds, unsupported branches, unsafe relative paths, and non-string INI text throw immediately. Source 2 branch names are unsupported.
+For `entities` on TF2, the group paths are `orangebox` and then `orangebox/tf`. When `strSDKBranch` is omitted, the loader reads `globals.GetGlobalVariables().SDKBranch`. The kind must use the exact spelling from the table. The branch is matched case-insensitively against the supported Source 1 SDKs.
+
+On case-sensitive filesystems, the GameData path helpers generate `entityOutputs/` for the `entityOutputs` kind. Packaged entity-output data is under `entityoutputs/`, which the `entities/outputs` module uses directly.
 
 ## Path API
 
 ### `GetGameDataGroups`
 
-`GetGameDataGroups(strGameDataKind, strSDKBranch = GetActiveSDKBranch())` returns a new array containing the branch-specific groups in merge order. A game-specific group, when present, follows its engine-family group.
+`GetGameDataGroups(strGameDataKind, strSDKBranch?)` returns a fresh `string[]` in merge order. A game-specific group follows its engine-family group when present. Omit `strSDKBranch` to use the current server branch. An unknown kind or unsupported branch raises `RangeError`. The function only looks up the group table, so it can be used before any profile files are loaded.
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { GetGameDataGroups } = require("memory/gamedata");
 
-const g_strSDKBranch = GetGlobalVariables().SDKBranch;
-const g_vecGameDataGroups = GetGameDataGroups("entities", g_strSDKBranch);
-const g_vecFreshGameDataGroups = GetGameDataGroups("entities", g_strSDKBranch);
+const strSDKBranch = GetGlobalVariables().SDKBranch;
+const vecGameDataGroups = GetGameDataGroups("entities");
+const vecFreshGameDataGroups = GetGameDataGroups("entities", strSDKBranch);
 
 function IsValidGameDataGroup(strGameDataGroup) {
 	return (typeof strGameDataGroup === "string") && (strGameDataGroup.length > 0);
 }
 
-if ((g_vecGameDataGroups === g_vecFreshGameDataGroups) || (g_vecGameDataGroups.length === 0) || !g_vecGameDataGroups.every(IsValidGameDataGroup) || (g_vecGameDataGroups.join("\n") !== g_vecFreshGameDataGroups.join("\n"))) {
-	throw new Error(`Invalid ${g_strSDKBranch} entity group order.`);
+if (
+	(vecGameDataGroups === vecFreshGameDataGroups)
+	|| (vecGameDataGroups.length === 0)
+	|| !vecGameDataGroups.every(IsValidGameDataGroup)
+	|| (vecGameDataGroups.join("\n") !== vecFreshGameDataGroups.join("\n"))
+) {
+	throw new Error(`Invalid ${strSDKBranch} entity group order.`);
 }
 
-g_vecGameDataGroups.push("SourceJSDocumentationProbe");
-if (GetGameDataGroups("entities", g_strSDKBranch).includes("SourceJSDocumentationProbe")) {
+const strProbeGroup = "SourceJSDocumentationProbe";
+vecGameDataGroups.push(strProbeGroup);
+if (GetGameDataGroups("entities", strSDKBranch).includes(strProbeGroup)) {
 	throw new Error("GetGameDataGroups() returned shared mutable storage.");
 }
 ```
 
 ### `GetGameDataPath`
 
-`GetGameDataPath(strGameDataKind, strGameDataGroup, strDataFileName)` joins the current SourceJS data root with a validated relative group and file name. Group and file-name strings are trimmed first. An empty group addresses the common file; otherwise `strGameDataGroup` must be a normalized relative path without leading, trailing, or repeated `/`, backslashes, colons, or `.`/`..` segments. `strDataFileName` must be a non-empty single file name without `/`, `\`, or `:`, and cannot be `.` or `..`. Non-string inputs and an empty file name raise `TypeError`; invalid relative-path shapes raise `RangeError`. This is lexical path validation, not a filesystem or symlink-containment check.
+`GetGameDataPath(strGameDataKind, strGameDataGroup, strDataFileName)` returns the joined path as a string. It trims the group and file name. Pass `""` for the common file or a relative group such as `"orangebox/tf"`. Nonempty groups must have single `/` separators with no leading or trailing slash, backslashes, colons, or `.` and `..` segments. The file name must be one nonempty component without `/`, `\`, or `:` and must differ from `.` and `..`. Non-string arguments and an empty file name raise `TypeError`. Invalid relative paths raise `RangeError`. Validation covers the path text only.
 
-Source-root separators are normalized to `/`. A leading UNC `//` pair is preserved; duplicated separators elsewhere are collapsed.
+The result uses `/` separators and preserves a leading UNC `//` pair. Check the resulting path before reading the file. The example expects a `GlobalAddresses.ini` file for the current engine group.
 
 ```js
 const { DoesFileExist } = require("filesystem");
 const { GetGlobalVariables } = require("globals");
 const { GetGameDataGroups, GetGameDataPath } = require("memory/gamedata");
 
-const g_strSDKBranch = GetGlobalVariables().SDKBranch;
-const g_vecGameDataGroups = GetGameDataGroups("memory", g_strSDKBranch);
-const g_strGameDataFilePath = GetGameDataPath("memory", g_vecGameDataGroups[0], "GlobalAddresses.ini");
-if (!DoesFileExist(g_strGameDataFilePath)) {
-	throw new Error(`Required ${g_strSDKBranch} address data is missing: ${g_strGameDataFilePath}.`);
+const strSDKBranch = GetGlobalVariables().SDKBranch;
+const vecGameDataGroups = GetGameDataGroups("memory", strSDKBranch);
+const strGameDataGroup = vecGameDataGroups[0];
+const strDataFileName = "GlobalAddresses.ini";
+const strGameDataFilePath = GetGameDataPath("memory", strGameDataGroup, strDataFileName);
+if (!DoesFileExist(strGameDataFilePath)) {
+	throw new Error(`Required ${strSDKBranch} address data is missing: ${strGameDataFilePath}.`);
 }
 
-if (!g_strGameDataFilePath.endsWith(`/memory/${g_vecGameDataGroups[0]}/GlobalAddresses.ini`)) {
-	throw new Error(`Unexpected normalized GameData path: ${g_strGameDataFilePath}.`);
+if (!strGameDataFilePath.endsWith(`/memory/${strGameDataGroup}/${strDataFileName}`)) {
+	throw new Error(`Unexpected normalized GameData path: ${strGameDataFilePath}.`);
 }
 ```
 
 ### `GetGameDataPaths`
 
-`GetGameDataPaths(strGameDataKind, strDataFileName, strSDKBranch = GetActiveSDKBranch())` returns every candidate path in exact merge order. It reads the current `paths.SOURCE_DATA_ROOT` value once per call. Paths are returned whether or not the corresponding file exists.
+`GetGameDataPaths(strGameDataKind, strDataFileName, strSDKBranch?)` returns a `string[]` of candidate paths in merge order. The first entry is the common path. The function captures the current `paths.SOURCE_DATA_ROOT` once and includes paths for missing files. Omit `strSDKBranch` to use the current server branch. Invalid kinds, branches, and file names raise the same errors as the corresponding group and path helpers.
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { GetGameDataGroups, GetGameDataPath, GetGameDataPaths } = require("memory/gamedata");
 
-const g_strSDKBranch = GetGlobalVariables().SDKBranch;
-const g_vecGameDataGroups = GetGameDataGroups("memory", g_strSDKBranch);
-const g_vecCandidatePaths = GetGameDataPaths("memory", "GlobalAddresses.ini", g_strSDKBranch);
+const strSDKBranch = GetGlobalVariables().SDKBranch;
+const strGameDataKind = "memory";
+const strDataFileName = "GlobalAddresses.ini";
+const vecGameDataGroups = GetGameDataGroups(strGameDataKind, strSDKBranch);
+const vecCandidatePaths = GetGameDataPaths(strGameDataKind, strDataFileName, strSDKBranch);
 
 function GetGameDataGroupPath(strGameDataGroup) {
-	return GetGameDataPath("memory", strGameDataGroup, "GlobalAddresses.ini");
+	return GetGameDataPath(strGameDataKind, strGameDataGroup, strDataFileName);
 }
 
-const g_vecExpectedPaths = [
-	GetGameDataPath("memory", "", "GlobalAddresses.ini"),
-	...g_vecGameDataGroups.map(GetGameDataGroupPath),
+const vecExpectedPaths = [
+	GetGameDataPath(strGameDataKind, "", strDataFileName),
+	...vecGameDataGroups.map(GetGameDataGroupPath),
 ];
 
 function IsExpectedGameDataPath(strGameDataFilePath, unCandidateIndex) {
-	return strGameDataFilePath === g_vecExpectedPaths[unCandidateIndex];
+	return strGameDataFilePath === vecExpectedPaths[unCandidateIndex];
 }
 
-if ((g_vecCandidatePaths.length !== g_vecExpectedPaths.length) || !g_vecCandidatePaths.every(IsExpectedGameDataPath)) {
-	throw new Error(`Unexpected ${g_strSDKBranch} address path order.`);
+if ((vecCandidatePaths.length !== vecExpectedPaths.length) || !vecCandidatePaths.every(IsExpectedGameDataPath)) {
+	throw new Error(`Unexpected ${strSDKBranch} address path order.`);
 }
 ```
 
@@ -154,49 +151,57 @@ if ((g_vecCandidatePaths.length !== g_vecExpectedPaths.length) || !g_vecCandidat
 
 ### `HasGameData`
 
-`HasGameData(strGameDataKind, strDataFileName, strSDKBranch = GetActiveSDKBranch())` reports whether at least one candidate file exists. It calls the current live `filesystem.DoesFileExist()` method and requires a boolean result. Use it before loading optional profile data.
+`HasGameData(strGameDataKind, strDataFileName, strSDKBranch?)` returns `true` when the current `filesystem.DoesFileExist()` reports a candidate file, and `false` when every candidate is missing. It stops at the first match and raises `TypeError` if an existence check returns a value other than a boolean. Omit `strSDKBranch` to use the current server branch. This check is synchronous and does not read or parse files. The example treats missing global-address data as a setup error.
 
 ```js
 const { DoesFileExist } = require("filesystem");
 const { GetGlobalVariables } = require("globals");
 const { GetGameDataPaths, HasGameData } = require("memory/gamedata");
 
-const g_strSDKBranch = GetGlobalVariables().SDKBranch;
-const g_vecCandidatePaths = GetGameDataPaths("memory", "GlobalAddresses.ini", g_strSDKBranch);
-const g_bCandidateFileExists = g_vecCandidatePaths.some(DoesFileExist);
-const g_bHasGameData = HasGameData("memory", "GlobalAddresses.ini", g_strSDKBranch);
-if (g_bCandidateFileExists !== g_bHasGameData) {
+const strSDKBranch = GetGlobalVariables().SDKBranch;
+const strDataFileName = "GlobalAddresses.ini";
+const vecCandidatePaths = GetGameDataPaths("memory", strDataFileName, strSDKBranch);
+const bCandidateFileExists = vecCandidatePaths.some(DoesFileExist);
+const bHasGameData = HasGameData("memory", strDataFileName, strSDKBranch);
+
+if (bCandidateFileExists !== bHasGameData) {
 	throw new Error("HasGameData() disagrees with the current candidate files.");
 }
 
-if (!g_bHasGameData) {
-	throw new Error(`This installation is missing ${g_strSDKBranch} global-address data.`);
+if (!bHasGameData) {
+	throw new Error(`This installation is missing ${strSDKBranch} global-address data.`);
 }
 ```
 
 ### `LoadGameData`
 
-`LoadGameData(strGameDataKind, strDataFileName, strSDKBranch = GetActiveSDKBranch())` parses every existing candidate, recursively merges its sections, and returns the live cached object. The parser uppercases an initial lowercase letter and removes `_` before a lowercase letter or digit while uppercasing that character; other characters are preserved. For example, the input key `identifier_windows` becomes the `IdentifierWindows` property.
+`LoadGameData(strGameDataKind, strDataFileName, strSDKBranch?)` returns the object obtained by parsing and merging all existing candidates for the selected branch. The current server branch is used when `strSDKBranch` is omitted. Section and key names follow `ParseConfigObject()` normalization. For example, `identifier_windows` becomes `IdentifierWindows`. A failed read or parse propagates its error before the merged value is cached.
 
-Cache identity includes the validated source-root string from `paths.SOURCE_DATA_ROOT`, data kind, SDK branch, and file name. Every call reads and validates the root once, including cache hits; a cache miss uses that same root snapshot for all candidate paths. Switching roots selects an independent cached object, and switching back reuses the earlier one until `ClearGameDataCache()` is called. Cache hits do not re-read files.
+The cache key includes the validated source root, data kind, SDK branch, and file name. Each call validates the current root and uses the same value for candidate paths on a cache miss. Cache hits reuse the same mutable object, so a change to it is visible to other callers for that key. Switching roots selects a separate object. Switching back reuses the original object until `ClearGameDataCache()` is called.
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { HasGameData, LoadGameData } = require("memory/gamedata");
 
-const g_strSDKBranch = GetGlobalVariables().SDKBranch;
-const g_GlobalAddresses = LoadGameData("memory", "GlobalAddresses.ini", g_strSDKBranch);
-if ((g_GlobalAddresses === null) || (typeof g_GlobalAddresses !== "object") || Array.isArray(g_GlobalAddresses) || (LoadGameData("memory", "GlobalAddresses.ini", g_strSDKBranch) !== g_GlobalAddresses)) {
+const strSDKBranch = GetGlobalVariables().SDKBranch;
+const strDataFileName = "GlobalAddresses.ini";
+const GlobalAddresses = LoadGameData("memory", strDataFileName, strSDKBranch);
+if (
+	(GlobalAddresses === null)
+	|| (typeof GlobalAddresses !== "object")
+	|| Array.isArray(GlobalAddresses)
+	|| (LoadGameData("memory", strDataFileName, strSDKBranch) !== GlobalAddresses)
+) {
 	throw new Error("LoadGameData() did not return one live cached object.");
 }
 
-const g_vecDescriptorNames = Object.keys(g_GlobalAddresses);
-if (HasGameData("memory", "GlobalAddresses.ini", g_strSDKBranch) && (g_vecDescriptorNames.length === 0)) {
-	throw new Error(`The ${g_strSDKBranch} global-address profile is empty.`);
+const vecDescriptorNames = Object.keys(GlobalAddresses);
+if (HasGameData("memory", strDataFileName, strSDKBranch) && (vecDescriptorNames.length === 0)) {
+	throw new Error(`The ${strSDKBranch} global-address profile is empty.`);
 }
 
-for (const strDescriptorName of g_vecDescriptorNames) {
-	const Descriptor = g_GlobalAddresses[strDescriptorName];
+for (const strDescriptorName of vecDescriptorNames) {
+	const Descriptor = GlobalAddresses[strDescriptorName];
 	if ((Descriptor === null) || (typeof Descriptor !== "object") || Array.isArray(Descriptor)) {
 		throw new Error(`Invalid global-address descriptor: ${strDescriptorName}.`);
 	}
@@ -207,72 +212,84 @@ for (const strDescriptorName of g_vecDescriptorNames) {
 }
 ```
 
-If no candidate file exists for a supported kind and branch, `LoadGameData()` returns a live empty object. It never substitutes data from another SDK branch.
+When every candidate is missing, `LoadGameData()` caches and returns an empty object for the same key. Use `HasGameData()` to distinguish missing files from a profile that parses to an empty object.
 
 ### `ClearGameDataCache`
 
-`ClearGameDataCache()` discards every merged object and returns `true`. Existing object references remain ordinary JavaScript objects, while the next `LoadGameData()` creates a fresh record from disk. Clear the cache only at a controlled reload boundary.
+`ClearGameDataCache()` takes no arguments, removes all cache entries, and returns `true`. References already held by callers remain valid and keep their old contents. The next `LoadGameData()` for each key checks disk again and returns a fresh object. Call this at a controlled reload boundary when all consumers can reacquire their data.
 
 ```js
 const { GetGlobalVariables } = require("globals");
 const { ClearGameDataCache, LoadGameData } = require("memory/gamedata");
 
-const g_strSDKBranch = GetGlobalVariables().SDKBranch;
-const g_FirstGameData = LoadGameData("memory", "GlobalAddresses.ini", g_strSDKBranch);
-const g_strProbeName = "SourceJSDocumentationProbe";
-if (Object.hasOwn(g_FirstGameData, g_strProbeName)) {
-	throw new Error(`GameData already contains reserved probe ${g_strProbeName}.`);
+const strSDKBranch = GetGlobalVariables().SDKBranch;
+const strProbeName = "SourceJSDocumentationProbe";
+const strDataFileName = "GlobalAddresses.ini";
+const FirstGameData = LoadGameData("memory", strDataFileName, strSDKBranch);
+
+if (Object.hasOwn(FirstGameData, strProbeName)) {
+	throw new Error(`GameData already contains reserved probe ${strProbeName}.`);
 }
 
 try {
-	g_FirstGameData[g_strProbeName] = { Active: true };
-	if ((LoadGameData("memory", "GlobalAddresses.ini", g_strSDKBranch) !== g_FirstGameData) || (g_FirstGameData[g_strProbeName].Active !== true)) {
+	FirstGameData[strProbeName] = { Active: true };
+	if ((LoadGameData("memory", strDataFileName, strSDKBranch) !== FirstGameData) || (FirstGameData[strProbeName].Active !== true)) {
 		throw new Error("GameData cache identity changed before ClearGameDataCache().");
 	}
 } finally {
-	delete g_FirstGameData[g_strProbeName];
+	delete FirstGameData[strProbeName];
 }
 
 if (!ClearGameDataCache()) {
 	throw new Error("GameData cache cleanup failed.");
 }
 
-const g_ReloadedGameData = LoadGameData("memory", "GlobalAddresses.ini", g_strSDKBranch);
-if ((g_ReloadedGameData === g_FirstGameData) || Object.hasOwn(g_ReloadedGameData, g_strProbeName)) {
+const ReloadedGameData = LoadGameData("memory", strDataFileName, strSDKBranch);
+if ((ReloadedGameData === FirstGameData) || Object.hasOwn(ReloadedGameData, strProbeName)) {
 	throw new Error("GameData was not reloaded from disk.");
 }
 ```
 
 ### `ParseConfigObject`
 
-`ParseConfigObject(strGameDataText)` parses ConfigObject-style sections, nested sections, `#` comments, booleans, safe decimal and hexadecimal integers, comma-separated arrays, and quoted values. It uppercases an initial lowercase letter and removes `_` before a lowercase letter or digit while uppercasing that character; other characters are preserved. Thus, the input key `identifier_windows` becomes `IdentifierWindows`. Malformed assignments, unterminated quotes, section declarations that collide with an existing non-record value, empty keys, and integers outside JavaScript's safe range throw immediately. It does not read or cache a file.
+`ParseConfigObject(strGameDataText)` takes INI text and returns a new object with sections, nested sections, and parsed values. The parser uppercases an initial lowercase letter and removes `_` before a lowercase letter or digit while uppercasing that character. For example, `identifier_windows` becomes `IdentifierWindows`. The caller supplies the text directly, so this function uses no file paths or cache entries.
 
-Quoting protects commas and `#` from splitting or comment removal, but does not disable scalar conversion: `"true"` becomes boolean `true`, and `"20"` becomes number `20`. Backslash escapes are retained, not decoded. Comma-separated arrays omit empty scalar entries; without a separator, an empty value remains `""`.
+Unquoted `#` starts a comment. Unquoted commas split an array and empty entries are skipped. A single empty scalar yields `""`. Quoting preserves embedded commas, `#`, and backslash escapes. Quoted and unquoted scalars both convert booleans and safe decimal or hexadecimal integers. For example, `"true"` yields `true` and `"20"` yields `20`.
+
+Non-string input and empty keys raise `TypeError`. Missing assignments, unterminated quoted values, and section declarations that collide with an existing non-record value raise `SyntaxError`. Integers outside JavaScript's safe range raise `RangeError`.
 
 ```js
 const { ParseConfigObject } = require("memory/gamedata");
 
-const g_ParsedDescriptor = ParseConfigObject(`
+const ParsedDescriptor = ParseConfigObject(`
 [ExampleFunction]
 binary = server
 identifier_windows = "55 8B EC"
-offset_windows = 20
-enabled = true
+offset_windows = "20"
+enabled = "true"
+description = "example, #1" # comment outside the quoted value
 [[signature]]
 arguments = address, int
 `);
-const g_ExampleFunction = g_ParsedDescriptor.ExampleFunction;
-if ((g_ExampleFunction.Binary !== "server") || (g_ExampleFunction.IdentifierWindows !== "55 8B EC") || (g_ExampleFunction.OffsetWindows !== 20) || (g_ExampleFunction.Enabled !== true)) {
+const ExampleFunction = ParsedDescriptor.ExampleFunction;
+if (
+	(ExampleFunction.Binary !== "server")
+	|| (ExampleFunction.IdentifierWindows !== "55 8B EC")
+	|| (ExampleFunction.OffsetWindows !== 20)
+	|| (ExampleFunction.Enabled !== true)
+	|| (ExampleFunction.Description !== "example, #1")
+) {
 	throw new Error("Scalar GameData values were not parsed correctly.");
 }
 
-if (g_ExampleFunction.Signature.Arguments.join(",") !== "address,int") {
+if (ExampleFunction.Signature.Arguments.join(",") !== "address,int") {
 	throw new Error("Nested GameData arguments were not parsed correctly.");
 }
 ```
 
 ## Related APIs
 
+- [`entities/outputs`](entities-outputs.md)
 - [`filesystem`](filesystem.md)
 - [`globals`](globals.md)
 - [`memory/manager`](memory-manager.md)

@@ -76,9 +76,9 @@ try {
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
 
-console.log(g_Project.ProjectSourceDirectory, g_Project.ProjectBuildDirectory);
+console.log(Project.ProjectSourceDirectory, Project.ProjectBuildDirectory);
 ```
 
 ### `MODULE_NAME`
@@ -104,14 +104,14 @@ for (const strModuleName of GetModuleNames()) {
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-if (!g_Project.DoesProjectExist()) {
-	g_Project.CreateProject("Ren", "SourceJS API", "0.3.0");
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+if (!Project.DoesProjectExist()) {
+	Project.CreateProject("Ren", "SourceJS API", "0.4.0");
 }
 
-g_Project.GenerateProjectFiles();
+Project.GenerateProjectFiles();
 
-console.log(g_Project.BuildProject());
+console.log(Project.BuildProject());
 ```
 
 ### `SphinxProject.GetConfigurationText`
@@ -119,9 +119,9 @@ console.log(g_Project.BuildProject());
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-const g_strConfiguration = g_Project.GetConfigurationText("Ren", "SourceJS API", "0.3.0");
-console.log(g_strConfiguration);
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+const strConfiguration = Project.GetConfigurationText("Ren", "SourceJS API", "0.4.0");
+console.log(strConfiguration);
 ```
 
 ### `SphinxProject.CreateProject`
@@ -129,9 +129,9 @@ console.log(g_strConfiguration);
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-if (!g_Project.DoesProjectExist()) {
-	g_Project.CreateProject("Ren", "SourceJS API", "0.3.0");
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+if (!Project.DoesProjectExist()) {
+	Project.CreateProject("Ren", "SourceJS API", "0.4.0");
 }
 ```
 
@@ -140,13 +140,13 @@ if (!g_Project.DoesProjectExist()) {
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-if (!g_Project.DoesProjectExist()) {
-	g_Project.CreateProject("Ren", "SourceJS API", "0.3.0");
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+if (!Project.DoesProjectExist()) {
+	Project.CreateProject("Ren", "SourceJS API", "0.4.0");
 }
 
-const g_vecModuleNames = g_Project.GenerateProjectFiles();
-console.log(`${g_vecModuleNames.length} module pages written.`);
+const vecModuleNames = Project.GenerateProjectFiles();
+console.log(`${vecModuleNames.length} module pages written.`);
 ```
 
 ### `SphinxProject.GetHTMLIndexText`
@@ -154,9 +154,9 @@ console.log(`${g_vecModuleNames.length} module pages written.`);
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-const g_strHTML = g_Project.GetHTMLIndexText(["core", "players/entity", "memory/hooks"]);
-console.log(g_strHTML);
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+const strHTML = Project.GetHTMLIndexText(["core", "players/entity", "memory/hooks"]);
+console.log(strHTML);
 ```
 
 ### `SphinxProject.GetIndexText`
@@ -164,9 +164,9 @@ console.log(g_strHTML);
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-const g_strIndex = g_Project.GetIndexText("SourceJS API");
-console.log(g_strIndex);
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+const strIndex = Project.GetIndexText("SourceJS API");
+console.log(strIndex);
 ```
 
 ### `SphinxProject.GetModuleText`
@@ -174,9 +174,9 @@ console.log(g_strIndex);
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-const g_strModulePage = g_Project.GetModuleText("players/entity");
-console.log(g_strModulePage);
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+const strModulePage = Project.GetModuleText("players/entity");
+console.log(strModulePage);
 ```
 
 ### `SphinxProject.GetModulesIndexText`
@@ -184,9 +184,9 @@ console.log(g_strModulePage);
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-const g_strModulesIndex = g_Project.GetModulesIndexText(["core", "players/entity", "memory/hooks"]);
-console.log(g_strModulesIndex);
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+const strModulesIndex = Project.GetModulesIndexText(["core", "players/entity", "memory/hooks"]);
+console.log(strModulesIndex);
 ```
 
 ### `SphinxProject.DoesPackageExist`
@@ -194,10 +194,10 @@ console.log(g_strModulesIndex);
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_strPackageDirectory = "addons/sourcejs/packages/sourcejs";
-const g_Project = new SphinxProject(g_strPackageDirectory, "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-if (!g_Project.DoesPackageExist()) {
-	throw new Error(`Package directory is missing: ${g_strPackageDirectory}`);
+const strPackageDirectory = "addons/sourcejs/packages/sourcejs";
+const Project = new SphinxProject(strPackageDirectory, "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+if (!Project.DoesPackageExist()) {
+	throw new Error(`Package directory is missing: ${strPackageDirectory}`);
 }
 ```
 
@@ -206,8 +206,8 @@ if (!g_Project.DoesPackageExist()) {
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-console.log(g_Project.DoesProjectExist() ? "Documentation project exists." : "Documentation project has not been created.");
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+console.log(Project.DoesProjectExist() ? "Documentation project exists." : "Documentation project has not been created.");
 ```
 
 ### `SphinxProject.RunQuickStart`
@@ -215,9 +215,9 @@ console.log(g_Project.DoesProjectExist() ? "Documentation project exists." : "Do
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-const g_strHTMLIndexPath = g_Project.RunQuickStart("Ren", "SourceJS API", "0.3.0");
-console.log(g_strHTMLIndexPath);
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+const strHTMLIndexPath = Project.RunQuickStart("Ren", "SourceJS API", "0.4.0");
+console.log(strHTMLIndexPath);
 ```
 
 ### `SphinxProject.ValidatePackage`
@@ -225,11 +225,11 @@ console.log(g_strHTMLIndexPath);
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_strPackageDirectory = "addons/sourcejs/packages/sourcejs";
-const g_Project = new SphinxProject(g_strPackageDirectory, "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-g_Project.ValidatePackage();
+const strPackageDirectory = "addons/sourcejs/packages/sourcejs";
+const Project = new SphinxProject(strPackageDirectory, "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+Project.ValidatePackage();
 
-console.log(`Package exists: ${g_strPackageDirectory}`);
+console.log(`Package exists: ${strPackageDirectory}`);
 ```
 
 ### `SphinxProject.ValidateProject`
@@ -237,12 +237,12 @@ console.log(`Package exists: ${g_strPackageDirectory}`);
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-if (!g_Project.DoesProjectExist()) {
-	g_Project.CreateProject("Ren", "SourceJS API", "0.3.0");
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+if (!Project.DoesProjectExist()) {
+	Project.CreateProject("Ren", "SourceJS API", "0.4.0");
 }
 
-g_Project.ValidateProject();
+Project.ValidateProject();
 ```
 
 ### `SphinxProject.ValidateProjectAndPackage`
@@ -250,12 +250,12 @@ g_Project.ValidateProject();
 ```js
 const { SphinxProject } = require("autodoc");
 
-const g_Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-if (!g_Project.DoesProjectExist()) {
-	g_Project.CreateProject("Ren", "SourceJS API", "0.3.0");
+const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
+if (!Project.DoesProjectExist()) {
+	Project.CreateProject("Ren", "SourceJS API", "0.4.0");
 }
 
-g_Project.ValidateProjectAndPackage();
+Project.ValidateProjectAndPackage();
 
 console.log("Package and project are ready.");
 ```

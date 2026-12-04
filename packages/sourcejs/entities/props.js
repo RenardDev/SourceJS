@@ -2,10 +2,12 @@
 
 const { GetModule } = require("internal/runtime");
 
+const g_unMaximumEntityIndex = 0x7FFFFFFF;
+const g_unMaximumSendPropertyIntegerBitCount = 32;
+const g_unFloatByteCount = 4n;
+
 const g_EntityProperties = GetModule("entities/props");
 const g_mapProxyHooks = new Map();
-const g_unMaximumEntityIndex = 0x7FFFFFFF;
-const g_nFloatByteCount = 4n;
 
 function GetProxyValueLayout(Property) {
 	const { ReadFloat, ReadInt, ReadUInt, WriteFloat, WriteInt, WriteUInt } = require("memory/helpers");
@@ -13,7 +15,7 @@ function GetProxyValueLayout(Property) {
 	switch (Property.Type) {
 		case "int": {
 			const unBitCount = Property.BitCount;
-			if (!Number.isInteger(unBitCount) || (unBitCount < 1) || (unBitCount > 32)) {
+			if (!Number.isInteger(unBitCount) || (unBitCount < 1) || (unBitCount > g_unMaximumSendPropertyIntegerBitCount)) {
 				throw new RangeError("The SendProp does not expose a supported integer bit width.");
 			}
 
@@ -52,8 +54,8 @@ function ReadProxyValue(Layout, unOutputAddress) {
 	}
 
 	const vecComponents = [];
-	for (let unIndex = 0; unIndex < Layout.ComponentCount; ++unIndex) {
-		vecComponents.push(Layout.ReadComponent(unOutputAddress, BigInt(unIndex) * g_nFloatByteCount));
+	for (let unComponentIndex = 0; unComponentIndex < Layout.ComponentCount; ++unComponentIndex) {
+		vecComponents.push(Layout.ReadComponent(unOutputAddress, BigInt(unComponentIndex) * g_unFloatByteCount));
 	}
 
 	return vecComponents;
@@ -75,8 +77,8 @@ function WriteProxyValue(Layout, unOutputAddress, Value) {
 	}
 
 	const vecComponents = [];
-	for (let unIndex = 0; unIndex < Layout.ComponentCount; ++unIndex) {
-		const flComponent = vecValues[unIndex];
+	for (let unComponentIndex = 0; unComponentIndex < Layout.ComponentCount; ++unComponentIndex) {
+		const flComponent = vecValues[unComponentIndex];
 		if (!Number.isFinite(flComponent) || !Number.isFinite(Math.fround(flComponent))) {
 			throw new TypeError("Each SendProp component must be a finite float.");
 		}
@@ -84,18 +86,22 @@ function WriteProxyValue(Layout, unOutputAddress, Value) {
 		vecComponents.push(flComponent);
 	}
 
-	for (let unIndex = 0; unIndex < vecComponents.length; ++unIndex) {
-		Layout.WriteComponent(unOutputAddress, vecComponents[unIndex], BigInt(unIndex) * g_nFloatByteCount);
+	for (let unComponentIndex = 0; unComponentIndex < vecComponents.length; ++unComponentIndex) {
+		Layout.WriteComponent(unOutputAddress, vecComponents[unComponentIndex], BigInt(unComponentIndex) * g_unFloatByteCount);
 	}
 }
 
 function AddSendPropertyHook(nEntityIndex, strPropertyName, Callback) {
-	if (!Number.isInteger(nEntityIndex) || (nEntityIndex < 1) || (nEntityIndex > g_unMaximumEntityIndex) || (typeof strPropertyName !== "string") || (strPropertyName.length === 0) || (typeof Callback !== "function")) {
+	if (!Number.isInteger(nEntityIndex) || (nEntityIndex < 1) || (nEntityIndex > g_unMaximumEntityIndex)
+		|| (typeof strPropertyName !== "string") || (strPropertyName.length === 0)
+		|| (typeof Callback !== "function")) {
 		throw new TypeError("AddSendPropertyHook(nEntityIndex, strPropertyName, Callback) requires a positive entity index, a property name and a callback.");
 	}
 
 	const Property = g_EntityProperties.GetEntitySendProperty(nEntityIndex, strPropertyName);
-	if (!Property || (typeof Property.Address !== "bigint") || (Property.Address <= 0n) || (typeof Property.ProxyFunctionAddress !== "bigint") || (Property.ProxyFunctionAddress <= 0n)) {
+	if (!Property
+		|| (typeof Property.Address !== "bigint") || (Property.Address <= 0n)
+		|| (typeof Property.ProxyFunctionAddress !== "bigint") || (Property.ProxyFunctionAddress <= 0n)) {
 		return null;
 	}
 
@@ -117,24 +123,32 @@ function AddSendPropertyHook(nEntityIndex, strPropertyName, Callback) {
 		g_mapProxyHooks.set(unProxyAddress, Hook);
 	}
 
-	const ModifyProxyResult = (Payload) => {
+	const ModifyProxyResult = (HookPayload) => {
 		// The ABI is (prop, struct base, input, DVariant output, element, object ID).
-		const vecArguments = Payload.Arguments;
-		const unOutputAddress = vecArguments[3];
-		if ((vecArguments[0] !== unPropertyAddress) || (vecArguments[5] !== nEntityIndex) || (typeof unOutputAddress !== "bigint") || (unOutputAddress <= 0n)) {
+		const unPropertyArgumentIndex = 0;
+		const unOutputArgumentIndex = 3;
+		const unElementArgumentIndex = 4;
+		const unObjectIDArgumentIndex = 5;
+
+		const vecArguments = HookPayload.Arguments;
+		const unOutputAddress = vecArguments[unOutputArgumentIndex];
+		if ((vecArguments[unPropertyArgumentIndex] !== unPropertyAddress)
+			|| (vecArguments[unObjectIDArgumentIndex] !== nEntityIndex)
+			|| (typeof unOutputAddress !== "bigint") || (unOutputAddress <= 0n)) {
 			return;
 		}
 
-		const Value = Callback({
+		const ReplacementValue = Callback({
 			EntityIndex: nEntityIndex,
-			ElementIndex: vecArguments[4],
+			ElementIndex: vecArguments[unElementArgumentIndex],
 			PropertyName: strPropertyName,
 			Value: ReadProxyValue(Layout, unOutputAddress),
 		});
-		if ((Value !== undefined) && (Value !== null)) {
-			WriteProxyValue(Layout, unOutputAddress, Value);
+		if ((ReplacementValue !== undefined) && (ReplacementValue !== null)) {
+			WriteProxyValue(Layout, unOutputAddress, ReplacementValue);
 		}
 	};
+
 	if (!Hook.Post(ModifyProxyResult)) {
 		return null;
 	}

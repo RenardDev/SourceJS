@@ -6,6 +6,7 @@
 
 - [Location and purpose](#location-and-purpose)
 - [Import](#import)
+- [Global console](#global-console)
 - [Exports](#exports)
 - [`MessageSeverity`](#messageseverity)
 - [`OutputReturn`](#outputreturn)
@@ -30,6 +31,42 @@ The implementation lives in [`packages/sourcejs/core.js`](../../packages/sourcej
 const { AutomaticUnload, CaptureServerOutput, OutputReturn } = require("core");
 ```
 
+## Global console
+
+Every V8 context receives its own global `console` object before SourceJS
+packages are loaded. Its methods synchronously format their arguments and send
+one diagnostic record through the SourceJS logger on the game thread; they do
+not write to the SourceJS JavaScript-exception log. Object arguments use their
+JavaScript string representation, so avoid passing secrets or large objects.
+
+| Method | Result and severity |
+| --- | --- |
+| `console.assert(bCondition, ...vecValues)` | Does nothing when `bCondition` is truthy; otherwise logs `Assertion failed` at error severity. |
+| `console.debug(...vecValues)` | Logs at the normal informational output level. |
+| `console.error(...vecValues)` | Logs at error severity. |
+| `console.info(...vecValues)` | Logs at informational severity. |
+| `console.log(...vecValues)` | Compatibility alias for informational output. |
+| `console.table(...vecValues)` | Logs the supplied values as one informational diagnostic record. |
+| `console.trace(...vecValues)` | Logs the supplied values and the current V8 stack. |
+| `console.warn(...vecValues)` | Logs at warning severity. |
+
+The methods return `undefined`. Failed value conversion is rendered as
+`<unprintable>` rather than escaping a native callback. `console.trace()`
+captures the stack at the call site. The object is context-local, so a plugin
+unload removes its console together with the plugin's V8 context.
+
+```js
+console.assert(true, "This message is not emitted.");
+console.assert(false, "The condition was false.");
+console.debug("Detailed state", { Ready: true });
+console.error("Operation failed", new Error("controlled failure"));
+console.info("Server started");
+console.log("Compatibility informational message");
+console.table({ Players: 2, MapName: "sourcejs_test_map" });
+console.trace("Call path");
+console.warn("Fallback path selected");
+```
+
 ## Exports
 
 | Export | Kind | Signature |
@@ -39,12 +76,12 @@ const { AutomaticUnload, CaptureServerOutput, OutputReturn } = require("core");
 | [`CheckInformationOutput`](#checkinformationoutput) | Function | `CheckInformationOutput(strInformationOutput)` |
 | [`ConfigurationFile`](#configurationfile-1) | Class | `new ConfigurationFile(strFilePath, Options = {})` |
 | [`CreateChecksum`](#createchecksum) | Function | `CreateChecksum(strChecksumData, bIgnoreWhitespace = true)` |
-| [`GetCoreModules`](#getcoremodules) | Function | `GetCoreModules()` |
-| [`GetGlobalInfo`](#getglobalinfo) | Function | `GetGlobalInfo()` |
+| [`GetCoreModules`](#getcoremodules) | Function | `GetCoreModules()` returns an array of registered native module names. |
+| [`GetGlobalInfo`](#getglobalinfo) | Function | `GetGlobalInfo()` returns a fresh build and runtime information record. |
 | [`GetPublicIPAddress`](#getpublicipaddress) | Function | `GetPublicIPAddress(URLOrCallback, Callback)` or `GetPublicIPAddress(Callback)`; `URLOrCallback` accepts a non-empty URL string or `undefined` for `"https://api.ipify.org/"`, or the callback in the one-argument form. |
-| [`GetPublicPackages`](#getpublicpackages) | Function | `GetPublicPackages()` |
-| [`GetSourceEngineInterface`](#getsourceengineinterface) | Function | `GetSourceEngineInterface(strInterfaceName)` |
-| [`GetSourceJSVersion`](#getsourcejsversion) | Function | `GetSourceJSVersion()` |
+| [`GetPublicPackages`](#getpublicpackages) | Function | `GetPublicPackages()` returns an array of registered public package names. |
+| [`GetSourceEngineInterface`](#getsourceengineinterface) | Function | `GetSourceEngineInterface(strInterfaceName)` returns the interface record or `null` if the name is absent from the registry. |
+| [`GetSourceJSVersion`](#getsourcejsversion) | Function | `GetSourceJSVersion()` returns the compiled version string. |
 | [`MessageSeverity`](#messageseverity-1) | Frozen object | Numeric server-output severity values. |
 | [`OutputReturn`](#outputreturn-1) | Frozen object | Numeric server-output listener actions. |
 | [`RunIgnoringUnicodeErrors`](#runignoringunicodeerrors) | Function | `RunIgnoringUnicodeErrors(Callback, FallbackValue = "")` |
@@ -206,10 +243,10 @@ function RunTick() {
 	// Run plugin work on each game tick.
 }
 
-const g_TickSubscription = new TickSubscription("my_plugin", RunTick);
+const g_TickListenerSubscription = new TickSubscription("my_plugin", RunTick);
 
 exports.Unload = function UnloadPlugin() {
-	return TickSubscription.UnloadOwnerInstances(g_TickSubscription.Owner);
+	return TickSubscription.UnloadOwnerInstances(g_TickListenerSubscription.Owner);
 };
 ```
 
@@ -218,10 +255,10 @@ exports.Unload = function UnloadPlugin() {
 ```js
 const { ConfigurationFile } = require("core");
 
-const g_vecServerConfigurationRows = new ConfigurationFile("server.cfg", { CommentPrefix: "//" });
-console.log(`Loaded configuration: ${g_vecServerConfigurationRows.FilePath}`);
+const vecServerConfigurationRows = new ConfigurationFile("server.cfg", { CommentPrefix: "//" });
+console.log(`Loaded configuration: ${vecServerConfigurationRows.FilePath}`);
 
-for (const vecTokens of g_vecServerConfigurationRows) {
+for (const vecTokens of vecServerConfigurationRows) {
 	console.log(`Command: ${vecTokens[0]}, arguments: ${vecTokens.slice(1).join(" ")}`);
 }
 ```
@@ -231,8 +268,8 @@ for (const vecTokens of g_vecServerConfigurationRows) {
 ```js
 const { ConfigurationFile } = require("core");
 
-const g_vecServerConfigurationLines = new ConfigurationFile("server.cfg", { CommentPrefix: "//", AsStrings: true });
-for (const strLine of g_vecServerConfigurationLines) {
+const vecServerConfigurationLines = new ConfigurationFile("server.cfg", { CommentPrefix: "//", AsStrings: true });
+for (const strLine of vecServerConfigurationLines) {
 	console.log(`Config source: ${strLine}`);
 }
 ```
@@ -243,16 +280,16 @@ for (const strLine of g_vecServerConfigurationLines) {
 const { CaptureServerOutput, MessageSeverity, OutputReturn } = require("core");
 const { ExecuteCommand } = require("commands");
 
-function CaptureServerStatusOutput(vecOutput) {
+function CaptureServerStatusOutput(vecOutputEntries) {
 	if (!ExecuteCommand("status")) {
 		throw new Error("Unable to execute the status command.");
 	}
 
-	return vecOutput.slice();
+	return vecOutputEntries.slice();
 }
 
-const g_vecCapturedOutput = CaptureServerOutput(OutputReturn.CONTINUE, CaptureServerStatusOutput);
-for (const OutputEntry of g_vecCapturedOutput) {
+const vecCapturedOutput = CaptureServerOutput(OutputReturn.CONTINUE, CaptureServerStatusOutput);
+for (const OutputEntry of vecCapturedOutput) {
 	if ((OutputEntry.Severity === MessageSeverity.WARNING) || (OutputEntry.Severity === MessageSeverity.ERROR)) {
 		console.log(`Engine issue: ${OutputEntry.Message}`);
 	}
@@ -265,16 +302,16 @@ for (const OutputEntry of g_vecCapturedOutput) {
 const { CaptureServerOutput, OutputReturn, SendConsoleMessage } = require("core");
 const { ExecuteCommand } = require("commands");
 
-function CaptureServerStatusOutput(vecOutput) {
+function CaptureServerStatusOutput(vecOutputEntries) {
 	if (!ExecuteCommand("status")) {
 		throw new Error("Unable to execute the status command.");
 	}
 
-	return vecOutput.slice();
+	return vecOutputEntries.slice();
 }
 
-const g_vecCapturedOutput = CaptureServerOutput(OutputReturn.BLOCK, CaptureServerStatusOutput);
-SendConsoleMessage(`Captured ${g_vecCapturedOutput.length} status output entries with BLOCK requested.`);
+const vecCapturedOutput = CaptureServerOutput(OutputReturn.BLOCK, CaptureServerStatusOutput);
+SendConsoleMessage(`Captured ${vecCapturedOutput.length} status output entries with BLOCK requested.`);
 ```
 
 ### `Tokenizer`
@@ -282,9 +319,9 @@ SendConsoleMessage(`Captured ${g_vecCapturedOutput.length} status output entries
 ```js
 const { Tokenizer } = require("core");
 
-const g_vecCommandTokenizer = new Tokenizer("exec \"sourcejs/gameplay.cfg\" // Load plugin settings.", { CommentPrefix: "//" });
-const [g_strCommandName, g_strConfigurationPath] = g_vecCommandTokenizer;
-console.log(`${g_strCommandName} will load ${g_strConfigurationPath}`);
+const vecCommandTokenizer = new Tokenizer("exec \"sourcejs/gameplay.cfg\" // Load plugin settings.", { CommentPrefix: "//" });
+const [strCommandName, strConfigurationPath] = vecCommandTokenizer;
+console.log(`${strCommandName} will load ${strConfigurationPath}`);
 ```
 
 ### `WeakAutomaticUnload`
@@ -331,14 +368,14 @@ exports.Unload = function UnloadPlugin() {
 ```js
 const { CheckInformationOutput, CreateChecksum } = require("core");
 
-const g_vecModuleLines = ["core", "commands", "events"];
-const g_strChecksum = CreateChecksum(g_vecModuleLines.join(""));
-const g_strInformationOutput = [
-	`Checksum: ${g_strChecksum}`,
-	...g_vecModuleLines,
+const vecModuleLines = ["core", "commands", "events"];
+const strChecksum = CreateChecksum(vecModuleLines.join(""));
+const strInformationOutput = [
+	`Checksum: ${strChecksum}`,
+	...vecModuleLines,
 	"--------------------------------",
 ].join("\n");
-console.log(`Module list checksum mismatch: ${CheckInformationOutput(g_strInformationOutput)}`);
+console.log(`Module list checksum mismatch: ${CheckInformationOutput(strInformationOutput)}`);
 ```
 
 ### `SendConsoleMessage`
@@ -356,11 +393,11 @@ SendConsoleMessage("Example message from the core console helper.");
 ```js
 const { CreateChecksum } = require("core");
 
-const g_strConfigurationText = "sv_gravity \"800\"\nsourcejs_log_level \"2\"\n";
-const g_strWhitespaceStrippedChecksum = CreateChecksum(g_strConfigurationText);
-const g_strExactChecksum = CreateChecksum(g_strConfigurationText, false);
-console.log(`Whitespace-stripped checksum: ${g_strWhitespaceStrippedChecksum}`);
-console.log(`Exact checksum: ${g_strExactChecksum}`);
+const strConfigurationText = "sv_gravity \"800\"\nsourcejs_log_level \"2\"\n";
+const strWhitespaceStrippedChecksum = CreateChecksum(strConfigurationText);
+const strExactChecksum = CreateChecksum(strConfigurationText, false);
+console.log(`Whitespace-stripped checksum: ${strWhitespaceStrippedChecksum}`);
+console.log(`Exact checksum: ${strExactChecksum}`);
 ```
 
 ### `GAME_NAME`
@@ -376,12 +413,12 @@ SendConsoleMessage(`Running on ${GAME_NAME}.`);
 ```js
 const { GetCoreModules } = require("core");
 
-const g_vecCoreModules = GetCoreModules();
-if (!g_vecCoreModules.includes("core")) {
+const vecCoreModules = GetCoreModules();
+if (!vecCoreModules.includes("core")) {
 	throw new Error("The native core module is not registered.");
 }
 
-console.log(g_vecCoreModules.join(", "));
+console.log(vecCoreModules.join(", "));
 ```
 
 ### `GetSourceEngineInterface`
@@ -390,17 +427,17 @@ console.log(g_vecCoreModules.join(", "));
 const { GetSourceEngineInterface } = require("core");
 const { GetAllInterfaceNames } = require("interfaces");
 
-const [g_strInterfaceName] = GetAllInterfaceNames();
-if (!g_strInterfaceName) {
+const [strInterfaceName] = GetAllInterfaceNames();
+if (!strInterfaceName) {
 	throw new Error("The engine exposed no interfaces.");
 }
 
-const g_ResolvedInterface = GetSourceEngineInterface(g_strInterfaceName);
-if (!g_ResolvedInterface) {
-	throw new Error(`Unable to resolve engine interface: ${g_strInterfaceName}`);
+const ResolvedInterface = GetSourceEngineInterface(strInterfaceName);
+if (!ResolvedInterface) {
+	throw new Error(`Unable to resolve engine interface: ${strInterfaceName}`);
 }
 
-console.log(`${g_ResolvedInterface.Name}: ${g_ResolvedInterface.Address}`);
+console.log(`${ResolvedInterface.Name}: ${ResolvedInterface.Address}`);
 ```
 
 ### `GetPublicIPAddress`
@@ -425,8 +462,8 @@ GetPublicIPAddress((ErrorValue, strPublicIPAddress) => {
 ```js
 const { GetPublicPackages } = require("core");
 
-const g_vecPublicPackages = GetPublicPackages();
-console.log(`Public packages (${g_vecPublicPackages.length}): ${g_vecPublicPackages.join(", ")}`);
+const vecPublicPackages = GetPublicPackages();
+console.log(`Public packages (${vecPublicPackages.length}): ${vecPublicPackages.join(", ")}`);
 ```
 
 ### `RunIgnoringUnicodeErrors`
@@ -438,8 +475,8 @@ function DecodeInvalidName() {
 	return decodeURIComponent("%E0%A4%A");
 }
 
-const g_strDecodedName = RunIgnoringUnicodeErrors(DecodeInvalidName, "<invalid UTF-8 player name>");
-console.log(g_strDecodedName);
+const strDecodedName = RunIgnoringUnicodeErrors(DecodeInvalidName, "<invalid UTF-8 player name>");
+console.log(strDecodedName);
 ```
 
 ### `GetGlobalInfo`
@@ -447,16 +484,16 @@ console.log(g_strDecodedName);
 ```js
 const { GetGlobalInfo, SendConsoleMessage } = require("core");
 
-const g_GlobalInformation = GetGlobalInfo();
-const g_strSummary = [
-	`SourceJS ${g_GlobalInformation.Version} (${g_GlobalInformation.GitCommit})`,
-	`runtime=${g_GlobalInformation.Runtime}`,
-	`game=${g_GlobalInformation.GameName}`,
-	`engine=${g_GlobalInformation.SourceEngine}/${g_GlobalInformation.SourceEngineBranch}`,
-	`SDK=${g_GlobalInformation.SDKBranch}`,
-	`target=${g_GlobalInformation.Platform}/${g_GlobalInformation.Architecture}`,
+const GlobalInformation = GetGlobalInfo();
+const strSummary = [
+	`SourceJS ${GlobalInformation.Version} (${GlobalInformation.GitCommit})`,
+	`runtime=${GlobalInformation.Runtime}`,
+	`game=${GlobalInformation.GameName}`,
+	`engine=${GlobalInformation.SourceEngine}/${GlobalInformation.SourceEngineBranch}`,
+	`SDK=${GlobalInformation.SDKBranch}`,
+	`target=${GlobalInformation.Platform}/${GlobalInformation.Architecture}`,
 ].join(", ");
-SendConsoleMessage(`${g_strSummary}.`);
+SendConsoleMessage(`${strSummary}.`);
 ```
 
 ### `MODULE_NAME`
@@ -482,9 +519,9 @@ SendConsoleMessage(`SourceJS platform: ${PLATFORM}`);
 ```js
 const { ReplaceEscapedSequences } = require("core");
 
-const g_strEscapedMessage = "Round started\\nType !help for commands.\\tHave fun!";
-const g_strMessage = ReplaceEscapedSequences(g_strEscapedMessage);
-console.log(g_strMessage);
+const strEscapedMessage = "Round started\\nType !help for commands.\\tHave fun!";
+const strMessage = ReplaceEscapedSequences(strEscapedMessage);
+console.log(strMessage);
 ```
 
 ### `CaptureServerOutput`
@@ -504,15 +541,16 @@ try {
 		throw new Error("Unable to execute the status command.");
 	}
 
-	for (const OutputEntry of g_Capture.OutputEntries) {
+	// Logging can append to the active capture.
+	for (const OutputEntry of g_Capture.OutputEntries.slice()) {
 		console.log(`[${OutputEntry.Severity}] ${OutputEntry.Message}`);
 	}
-} catch (ErrorValue) {
+} catch (CaptureError) {
 	if (!g_Capture.CloseServerOutputCapture()) {
 		throw new Error("The capture operation failed and its output listener could not be removed.");
 	}
 
-	throw ErrorValue;
+	throw CaptureError;
 }
 ```
 
@@ -577,21 +615,21 @@ if (ManagedTickSubscription.Instances.has("bootstrap") || ManagedTickSubscriptio
 	throw new Error("The example requires unused bootstrap and my_plugin owner names.");
 }
 
-const g_ManagedTickSubscription = new ManagedTickSubscription("bootstrap", HandleManagedTick);
+const TickListenerSubscription = new ManagedTickSubscription("bootstrap", HandleManagedTick);
 
-const g_unClearedBootstrapInstanceCount = ManagedTickSubscription.ClearOwnerInstances("bootstrap");
-if (g_unClearedBootstrapInstanceCount !== 1) {
+const unClearedBootstrapInstanceCount = ManagedTickSubscription.ClearOwnerInstances("bootstrap");
+if (unClearedBootstrapInstanceCount !== 1) {
 	throw new Error("Unable to clear the bootstrap unload registration.");
 }
 
-g_ManagedTickSubscription.AddUnloadInstance("my_plugin");
+TickListenerSubscription.AddUnloadInstance("my_plugin");
 
-const g_vecOwnerInstances = ManagedTickSubscription.Instances.get("my_plugin");
-if (!Array.isArray(g_vecOwnerInstances)) {
+const vecOwnerInstances = ManagedTickSubscription.Instances.get("my_plugin");
+if (!Array.isArray(vecOwnerInstances)) {
 	throw new Error("The plugin unload registry is unavailable.");
 }
 
-console.log(`Managed tick subscriptions: ${g_vecOwnerInstances.length}`);
+console.log(`Managed tick subscriptions: ${vecOwnerInstances.length}`);
 
 exports.Unload = function UnloadPlugin() {
 	return ManagedTickSubscription.UnloadOwnerInstances("my_plugin");
@@ -620,14 +658,14 @@ if (ManagedCache.Instances.has("bootstrap")) {
 	throw new Error("The example requires an unused bootstrap owner name.");
 }
 
-const g_ManagedCacheInstance = new ManagedCache("bootstrap");
+const ManagedCacheInstance = new ManagedCache("bootstrap");
 
-const g_unDetachedCount = ManagedCache.ClearOwnerInstances("bootstrap");
-if ((g_unDetachedCount !== 1) || (g_ManagedCacheInstance.Values.size !== 1)) {
+const unDetachedCount = ManagedCache.ClearOwnerInstances("bootstrap");
+if ((unDetachedCount !== 1) || (ManagedCacheInstance.Values.size !== 1)) {
 	throw new Error("Unable to detach the populated cache from its bootstrap owner.");
 }
 
-console.log(`Detached ${g_unDetachedCount} cache registration without clearing its stored value.`);
+console.log(`Detached ${unDetachedCount} cache registration without clearing its stored value.`);
 ```
 
 ### `AutomaticUnload.UnloadInstance`
@@ -665,11 +703,11 @@ if (ManagedLevelEndSubscription.Instances.has("my_plugin")) {
 	throw new Error("The example requires an unused my_plugin owner name.");
 }
 
-const g_LevelEndSubscription = new ManagedLevelEndSubscription("my_plugin", HandleLevelEnd);
-const g_bLevelEndSubscriptionUnloaded = g_LevelEndSubscription.UnloadInstance();
+const LevelEndSubscription = new ManagedLevelEndSubscription("my_plugin", HandleLevelEnd);
+const bLevelEndSubscriptionUnloaded = LevelEndSubscription.UnloadInstance();
 
-const g_unClearedLevelEndInstanceCount = ManagedLevelEndSubscription.ClearOwnerInstances("my_plugin");
-if (!g_bLevelEndSubscriptionUnloaded || (g_unClearedLevelEndInstanceCount !== 1)) {
+const unClearedLevelEndInstanceCount = ManagedLevelEndSubscription.ClearOwnerInstances("my_plugin");
+if (!bLevelEndSubscriptionUnloaded || (unClearedLevelEndInstanceCount !== 1)) {
 	throw new Error("Unable to unload and detach the level-end subscription.");
 }
 
@@ -714,19 +752,19 @@ if (ManagedTickSubscription.Instances.has("my_plugin")) {
 	throw new Error("The example requires an unused my_plugin owner name.");
 }
 
-const g_FirstTickSubscription = new ManagedTickSubscription("my_plugin", HandleManagedTick);
-const g_SecondTickSubscription = new ManagedTickSubscription("my_plugin", HandleSecondManagedTick);
-if (!g_FirstTickSubscription.Registered || !g_SecondTickSubscription.Registered) {
+const FirstTickSubscription = new ManagedTickSubscription("my_plugin", HandleManagedTick);
+const SecondTickSubscription = new ManagedTickSubscription("my_plugin", HandleSecondManagedTick);
+if (!FirstTickSubscription.Registered || !SecondTickSubscription.Registered) {
 	const unFailedRegistrationCleanupCount = ManagedTickSubscription.UnloadOwnerInstances("my_plugin");
 	throw new Error(`Unable to register both tick subscriptions; cleaned ${unFailedRegistrationCleanupCount} owner registrations.`);
 }
 
-const g_unUnloadedInstanceCount = ManagedTickSubscription.UnloadOwnerInstances("my_plugin");
-if ((g_unUnloadedInstanceCount !== 2) || g_FirstTickSubscription.Registered || g_SecondTickSubscription.Registered) {
-	throw new Error(`Expected to unload 2 tick subscriptions, unloaded ${g_unUnloadedInstanceCount}.`);
+const unUnloadedInstanceCount = ManagedTickSubscription.UnloadOwnerInstances("my_plugin");
+if ((unUnloadedInstanceCount !== 2) || FirstTickSubscription.Registered || SecondTickSubscription.Registered) {
+	throw new Error(`Expected to unload 2 tick subscriptions, unloaded ${unUnloadedInstanceCount}.`);
 }
 
-console.log(`Unloaded ${g_unUnloadedInstanceCount} tick subscriptions.`);
+console.log(`Unloaded ${unUnloadedInstanceCount} tick subscriptions.`);
 ```
 
 ### `Tokenizer.GetTokenHash`
@@ -734,9 +772,9 @@ console.log(`Unloaded ${g_unUnloadedInstanceCount} tick subscriptions.`);
 ```js
 const { Tokenizer } = require("core");
 
-const g_vecCommandTokenizer = new Tokenizer("exec \"sourcejs/gameplay.cfg\"", { CommentPrefix: "//" });
-const g_strChecksum = g_vecCommandTokenizer.GetTokenHash();
-console.log(`Command checksum: ${g_strChecksum}`);
+const vecCommandTokenizer = new Tokenizer("exec \"sourcejs/gameplay.cfg\"", { CommentPrefix: "//" });
+const strChecksum = vecCommandTokenizer.GetTokenHash();
+console.log(`Command checksum: ${strChecksum}`);
 ```
 
 ### `Tokenizer.toString`
@@ -744,8 +782,8 @@ console.log(`Command checksum: ${g_strChecksum}`);
 ```js
 const { Tokenizer } = require("core");
 
-const g_vecCommandTokenizer = new Tokenizer("exec \"sourcejs/gameplay.cfg\" // Plugin settings.", { CommentPrefix: "//" });
-console.log(`Stored command: ${g_vecCommandTokenizer.toString()}`);
+const vecCommandTokenizer = new Tokenizer("exec \"sourcejs/gameplay.cfg\" // Plugin settings.", { CommentPrefix: "//" });
+console.log(`Stored command: ${vecCommandTokenizer.toString()}`);
 // Stored command: exec "sourcejs/gameplay.cfg"
 ```
 
@@ -784,25 +822,25 @@ if (WeakTickSubscription.Instances.has("bootstrap") || WeakTickSubscription.Inst
 	throw new Error("The example requires unused bootstrap and my_plugin owner names.");
 }
 
-const g_WeakTickSubscription = new WeakTickSubscription("bootstrap", HandleWeakTick);
+const g_WeakTickListenerSubscription = new WeakTickSubscription("bootstrap", HandleWeakTick);
 
-const g_unClearedBootstrapReferenceCount = WeakTickSubscription.ClearOwnerInstances("bootstrap");
-if (!g_WeakTickSubscription.Registered || (g_unClearedBootstrapReferenceCount !== 1)) {
+const unClearedBootstrapReferenceCount = WeakTickSubscription.ClearOwnerInstances("bootstrap");
+if (!g_WeakTickListenerSubscription.Registered || (unClearedBootstrapReferenceCount !== 1)) {
 	throw new Error("Unable to establish the bootstrap weak tick subscription.");
 }
 
-g_WeakTickSubscription.AddUnloadInstance("my_plugin");
+g_WeakTickListenerSubscription.AddUnloadInstance("my_plugin");
 
-const g_mapOwnerReferences = WeakTickSubscription.Instances.get("my_plugin");
-if (!(g_mapOwnerReferences instanceof Map) || (g_mapOwnerReferences.size !== 1)) {
+const mapOwnerReferences = WeakTickSubscription.Instances.get("my_plugin");
+if (!(mapOwnerReferences instanceof Map) || (mapOwnerReferences.size !== 1)) {
 	throw new Error("The plugin weak unload registry is unavailable.");
 }
 
-console.log(`Weak registrations: ${g_mapOwnerReferences.size}`);
+console.log(`Weak registrations: ${mapOwnerReferences.size}`);
 
 exports.Unload = function UnloadPlugin() {
 	const unUnloadedInstanceCount = WeakTickSubscription.UnloadOwnerInstances("my_plugin");
-	if ((unUnloadedInstanceCount !== 1) || g_WeakTickSubscription.Registered) {
+	if ((unUnloadedInstanceCount !== 1) || g_WeakTickListenerSubscription.Registered) {
 		throw new Error(`Expected to unload 1 weak tick subscription, unloaded ${unUnloadedInstanceCount}.`);
 	}
 
@@ -845,18 +883,18 @@ if (WeakTickSubscription.Instances.has("my_plugin")) {
 	throw new Error("The example requires an unused my_plugin owner name.");
 }
 
-const g_WeakTickSubscriptionInstance = new WeakTickSubscription("my_plugin", HandleWeakTick);
-if (!g_WeakTickSubscriptionInstance.Registered) {
+const WeakTickSubscriptionInstance = new WeakTickSubscription("my_plugin", HandleWeakTick);
+if (!WeakTickSubscriptionInstance.Registered) {
 	const unClearedReferenceCount = WeakTickSubscription.ClearOwnerInstances("my_plugin");
 	throw new Error(`Unable to register the weak tick subscription; cleared ${unClearedReferenceCount} owner reference.`);
 }
 
-const g_unUnloadedInstanceCount = WeakTickSubscription.UnloadOwnerInstances("my_plugin");
-if ((g_unUnloadedInstanceCount !== 1) || g_WeakTickSubscriptionInstance.Registered) {
-	throw new Error(`Expected to unload 1 live weak subscription, unloaded ${g_unUnloadedInstanceCount}.`);
+const unUnloadedInstanceCount = WeakTickSubscription.UnloadOwnerInstances("my_plugin");
+if ((unUnloadedInstanceCount !== 1) || WeakTickSubscriptionInstance.Registered) {
+	throw new Error(`Expected to unload 1 live weak subscription, unloaded ${unUnloadedInstanceCount}.`);
 }
 
-console.log(`Unloaded ${g_unUnloadedInstanceCount} live weak subscription.`);
+console.log(`Unloaded ${unUnloadedInstanceCount} live weak subscription.`);
 ```
 
 ## Safe use
@@ -866,7 +904,8 @@ console.log(`Unloaded ${g_unUnloadedInstanceCount} live weak subscription.`);
 - Treat each executable example as a separate plugin/module, not one concatenated script. Owner names must belong exclusively to that example; never clear an unrelated owner's registrations. Transfer examples assume no reentrant registry changes. Their exact-count assertions describe a single run, not a guarantee that repeated unload calls return the same count.
 - Constructors register ownership before subclass initialization and listener registration finish. A later exception may leave a partially initialized registered instance; initialize cleanup state before external calls and arrange recovery for failed construction. Weak registration does not keep an instance alive or guarantee resource cleanup by garbage collection; retain it until explicit cleanup.
 - Do not mutate the `AutomaticUnload.Instances` or `WeakAutomaticUnload.Instances` registries directly; use the lifecycle methods.
-- The callback form of `CaptureServerOutput()` attempts listener removal exactly once after the callback returns or throws, without awaiting a returned promise. A cleanup failure after a successful callback propagates; if both fail, an `AggregateError` preserves the callback failure followed by the cleanup failure. The manual form must call `CloseServerOutputCapture()` on success and failure paths and check its status; a false result does not prove the listener was removed. A persistent capture keeps appending entries without a size limit until closed, so bound its lifetime and avoid logging recursively from captured work.
+- Close manual captures on success and failure paths and check the removal result. A capture keeps appending entries until it
+  closes. Iterate a snapshot if you log captured entries while the listener is still active, since logging can append entries.
 - The native SDK logging callback contains C++ exceptions from message conversion, event dispatch, and forwarding. It reports failure directly to `stderr` because the engine-backed logger can reenter the same callback. The affected output may be lost; this boundary does not roll back native logging-state transitions or prove live-engine behavior.
 - `ConfigurationFile` reads synchronously, skips rows without tokens, and applies escape replacement before tokenization. Its path fallback does not enforce containment within `CONFIG_ROOT` from `paths`. Use trusted paths; this helper is not a filesystem sandbox. `null` disables comments only in `Tokenizer`, not in `ConfigurationFile`.
 - Token arrays are mutable, but changing their elements does not update `SourceText`, `toString()`, or `GetTokenHash()`. Tokenization accepts unmatched quotes; do not treat it as strict syntax validation. Default checksum input removes whitespace even inside quoted text; a matching checksum does not establish command equivalence or authenticity.

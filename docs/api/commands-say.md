@@ -47,6 +47,10 @@ console.log(RegisterCommand, RegisterCommandFilter, SayCommand, SayTeamCommand, 
 
 Pass `true` to run a filter before ordinary chat filters, regardless of plugin load order. Each phase preserves registration order. A blocking result stops both later filters and named chat callbacks for `say`, `say_team`, and incoming `say_squad` where supported. Squad chat sets `TeamOnly` to `true`; this does not change the engine's recipients for unblocked messages. To remove an early filter, pass the original callback and `true`. Existing one-argument calls keep their behavior.
 
+At startup SourceJS logs the stock chat commands it hooked. `SharedVTableWith` means the command uses an already installed hook; its messages are still handled once. SourceJS does not create `say_squad` on games that do not register it.
+
+When one pair of double quotes encloses the entire chat message, SourceJS ignores that wrapper for named trigger lookup and command arguments. Separately quoted tokens do not count as one wrapper. The callback still receives the original `Message` and `Raw` values; use `Command.Name` to distinguish matched triggers such as `!rollhealth` and `/rollhealth`.
+
 Some engines dispatch stock chat without invoking the server plugin's `ClientCommand` callback. SourceJS uses `ConCommand::Dispatch` for each registered game-DLL chat command it can hook, resolving the virtual slot from the SDK declaration without checking the game name. If the hook is unavailable, including on legacy console SDKs, SourceJS handles chat through `ClientCommand` when the engine delivers it. When a hook is installed, the client callback leaves chat filtering to that hook so filters only run once.
 
 Pass the original function to `UnregisterCommand` to remove only that callback. Omitting it **or passing a non-function value** selects removal of all callbacks registered under that name in the current runtime. A missing name or unmatched callback returns `false`; check the result during cleanup.
@@ -64,8 +68,8 @@ const { Command, HANDLED } = require("commands");
 const { RegisterCommand, SayCommand, UnregisterCommand } = require("commands/say");
 
 function MarkReady(CommandPayload) {
-	const SayCommandValue = new Command(CommandPayload);
-	if (!SayCommand(SayCommandValue.Index, "Ready for the next round.")) {
+	const ChatCommand = new Command(CommandPayload);
+	if (!SayCommand(ChatCommand.Index, "Ready for the next round.")) {
 		throw new Error("Unable to send the ready response.");
 	}
 

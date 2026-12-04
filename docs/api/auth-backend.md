@@ -81,7 +81,7 @@ class MemoryBackend extends Backend {
 MemoryBackend.BackendName = "memory";
 MemoryBackend.Options = { Label: "default" };
 
-const g_BackendInstance = new MemoryBackend({ Label: "example" });
+const BackendInstance = new MemoryBackend({ Label: "example" });
 
 function RunBackendOperation(CallbackAction) {
 	return new Promise((Resolve, Reject) => {
@@ -97,13 +97,13 @@ function RunBackendOperation(CallbackAction) {
 }
 
 async function RunBackendExample() {
-	await RunBackendOperation((Callback) => g_BackendInstance.Load({}, Callback));
+	await RunBackendOperation((Callback) => BackendInstance.Load({}, Callback));
 
 	try {
-		console.log(g_BackendInstance.Name, g_BackendInstance.Loaded, g_BackendInstance.Options);
-		console.log(await RunBackendOperation((Callback) => g_BackendInstance.Synchronize({}, Callback)));
+		console.log(BackendInstance.Name, BackendInstance.Loaded, BackendInstance.Options);
+		console.log(await RunBackendOperation((Callback) => BackendInstance.Synchronize({}, Callback)));
 	} finally {
-		await RunBackendOperation((Callback) => g_BackendInstance.Unload({}, Callback));
+		await RunBackendOperation((Callback) => BackendInstance.Unload({}, Callback));
 	}
 }
 
@@ -167,8 +167,8 @@ class AuditBackend extends Backend {
 
 AuditBackend.BackendName = "audit";
 
-const g_Audit = new AuditBackend();
-const g_mapParent = new ParentPermissions("moderator");
+const Audit = new AuditBackend();
+const Parent = new ParentPermissions("moderator");
 
 function RunBackendOperation(CallbackAction) {
 	return new Promise((Resolve, Reject) => {
@@ -184,15 +184,15 @@ function RunBackendOperation(CallbackAction) {
 }
 
 async function RunAuditExample() {
-	await RunBackendOperation((Callback) => g_Audit.Load({}, Callback));
+	await RunBackendOperation((Callback) => Audit.Load({}, Callback));
 
 	try {
-		await RunBackendOperation((Callback) => g_Audit.PermissionAdded(g_mapParent, "sourcejs.kick", 1, {}, Callback));
-		await RunBackendOperation((Callback) => g_Audit.PermissionRemoved(g_mapParent, "sourcejs.kick", 1, {}, Callback));
-		await RunBackendOperation((Callback) => g_Audit.ParentAdded(g_mapParent, "guest", {}, Callback));
-		await RunBackendOperation((Callback) => g_Audit.ParentRemoved(g_mapParent, "guest", {}, Callback));
+		await RunBackendOperation((Callback) => Audit.PermissionAdded(Parent, "sourcejs.kick", 1, {}, Callback));
+		await RunBackendOperation((Callback) => Audit.PermissionRemoved(Parent, "sourcejs.kick", 1, {}, Callback));
+		await RunBackendOperation((Callback) => Audit.ParentAdded(Parent, "guest", {}, Callback));
+		await RunBackendOperation((Callback) => Audit.ParentRemoved(Parent, "guest", {}, Callback));
 	} finally {
-		await RunBackendOperation((Callback) => g_Audit.Unload({}, Callback));
+		await RunBackendOperation((Callback) => Audit.Unload({}, Callback));
 	}
 }
 

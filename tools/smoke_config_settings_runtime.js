@@ -180,9 +180,9 @@ function RestoreRuntimeEnvironment() {
 	}
 }
 
-const g_ConfigurationRuntime = CreateFileRuntime("cfg/sourcejs");
+const g_ConfigurationRuntime = CreateFileRuntime("addons/sourcejs/configs");
 const g_SettingsRuntime = CreateFileRuntime("addons/sourcejs/data/settings");
-const g_CoreSettingsRuntime = CreateFileRuntime("addons/sourcejs/data/settings", { ConfigurationRoot: "cfg/sourcejs" });
+const g_CoreSettingsRuntime = CreateFileRuntime("addons/sourcejs/data/settings", { ConfigurationRoot: "addons/sourcejs/configs" });
 // This callback model exercises package integration, not native workers or drivers.
 const g_SOCIRuntime = CreateSettingsSOCIMock();
 
@@ -288,7 +288,7 @@ async function RunSmokeTest() {
 		Manager.AddCommandConfigEntry("sjs_generated_command", "Generated command", { Arguments: ["alpha", "beta"] });
 
 		const strGeneratedPath = Manager.WriteConfig();
-		AssertEqual(strGeneratedPath, "cfg/sourcejs/generated/example.cfg", "ConfigManager resolved path");
+		AssertEqual(strGeneratedPath, "addons/sourcejs/configs/generated/example.cfg", "ConfigManager resolved path");
 		Assert(Configuration.DoesFileExist(strGeneratedPath), "ConfigManager writes through the native config object");
 
 		const vecExecutionResults = Manager.ExecuteConfig();

@@ -1,14 +1,30 @@
 # `require("soci")`
 
-> Warning: this reference is intentionally detailed. Use the contents list to open only the operation or workflow needed for the current task.
+> AI processing note: this page covers session ownership, bound SQL
+> parameters, result conversion, and callback-based transactions.
 
-`soci` is the asynchronous native database module backed directly by [SOCI](https://github.com/SOCI/soci). Every operation runs on its own worker thread and delivers its result through a callback on the game thread. Each runtime accepts at most 128 outstanding asynchronous requests across the shared request queue, not per module or session; blocking requests use a dedicated worker outside that queue limit. Invalid arguments or requests rejected by the queue throw synchronously, while database failures are reported through the callback. SourceJS requires both the SQLite3 and MySQL backends at build time; the MySQL backend is also used for MariaDB servers.
+`soci` runs each database request on a worker and delivers the result on
+the game thread. A runtime shares its limit of 128 outstanding asynchronous
+requests across native modules. Blocking requests use a dedicated worker
+outside that queue limit. Invalid arguments and rejected submissions throw
+synchronously. Database failures go to the callback. SourceJS requires the
+SQLite3 and MySQL backends, and uses the MySQL backend for MariaDB servers.
+See [SOCI](https://github.com/SOCI/soci).
 
-If argument or option getters remove the calling JavaScript context, request admission throws synchronously before starting a worker or retaining the callback for delivery. This applies to asynchronous and blocking requests.
+If an argument or option getter removes the calling JavaScript context,
+admission throws before starting the worker or retaining the callback.
+This applies in both modes.
 
-Each game-frame pump uses the number of completions ready at entry as its ordinary drain-loop budget. This does not bound reentrant completion delivery, individual callback duration or blocking waits, and does not guarantee that every request queued by a callback waits for the next frame.
+The game-frame pump caps its outer drain at the number of completions
+ready at entry. Callback work, reentrant delivery, and blocking waits can
+take additional game-thread time. A request submitted by a callback can
+complete in the same frame.
 
-Every connection is represented by a positive numeric handle owned by the SourceJS runtime context that created it. Plugin contexts are isolated by plugin name and cannot use one another's handles; the main runtime has its own owner scope. SourceJS releases plugin-owned handles when that plugin unloads and main-runtime handles during runtime shutdown. Explicit `Close(hSessionHandle, Options, Callback)` is still required so database resources are released at the point intended by the caller.
+Each connection has a positive numeric handle owned by the creating
+plugin or the main runtime. SourceJS checks ownership when a handle is
+used and cleans it up on plugin unload or runtime shutdown. Call
+`Close(nSOCISessionHandle, Options, Callback)` to control when the session
+closes.
 
 ## Contents
 
@@ -48,62 +64,86 @@ const {
 
 | Export | Callback result | Purpose |
 | --- | --- | --- |
-| `Connect(strConnectionString, strBackendName?, Options, Callback)` | Positive integer handle | Opens a SOCI session scoped to the current runtime owner. |
-| `Close(hSessionHandle, Options, Callback)` | `boolean` | Releases a live handle owned by the current runtime owner; callback result is `false` when the resolved handle is not live or belongs to another owner. |
-| `Execute(hSessionHandle, strSQL, Parameters?, Options, Callback)` | `bigint` | Executes a statement; callback result is its affected-row count. |
-| `Query(hSessionHandle, strSQL, Parameters?, Options, Callback)` | `object[]` | Executes a row-producing statement; callback result contains all rows. |
-| `GetBackendName(hSessionHandle, Options, Callback)` | `string` | Callback result is SOCI's name for the active backend. |
-| `LastInsertId(hSessionHandle, strTable, Options, Callback)` | `bigint` | Callback result is the backend's most recent generated ID for a table. |
-| `GetNextSequenceValue(hSessionHandle, strSequence, Options, Callback)` | `bigint` | Callback result is the next value from a backend-supported sequence. |
-| `Begin(hSessionHandle, Options, Callback)` | `true` | Starts a transaction. |
-| `Commit(hSessionHandle, Options, Callback)` | `true` | Commits the active transaction. |
-| `Rollback(hSessionHandle, Options, Callback)` | `true` | Rolls back the active transaction. |
-| `Reconnect(hSessionHandle, Options, Callback)` | `true` | Asks SOCI to reconnect the existing session. |
-| `IsConnected(hSessionHandle, Options, Callback)` | `boolean` | Callback result reports the session's connection state. |
+| `Connect(strSOCIConnectionString, strSOCIBackendName?, Options, Callback)` | Positive integer handle | Opens a session scoped to the current runtime owner. |
+| `Close(nSOCISessionHandle, Options, Callback)` | `boolean` | Releases a live handle owned by the caller. Returns `false` through the callback for an absent or foreign-owner handle. |
+| `Execute(nSOCISessionHandle, strSQLQuery, Parameters?, Options, Callback)` | `bigint` | Executes a statement and delivers its affected-row count. |
+| `Query(nSOCISessionHandle, strSQLQuery, Parameters?, Options, Callback)` | `object[]` | Executes a row-producing statement and delivers all rows. |
+| `GetBackendName(nSOCISessionHandle, Options, Callback)` | `string` | Delivers SOCI's name for the active backend. |
+| `LastInsertId(nSOCISessionHandle, strSOCITableName, Options, Callback)` | `bigint` | Delivers the backend's most recent generated ID for the table. |
+| `GetNextSequenceValue(nSOCISessionHandle, strSOCISequenceName, Options, Callback)` | `bigint` | Delivers the next value from a backend-supported sequence. |
+| `Begin(nSOCISessionHandle, Options, Callback)` | `true` | Starts a transaction. |
+| `Commit(nSOCISessionHandle, Options, Callback)` | `true` | Commits the active transaction. |
+| `Rollback(nSOCISessionHandle, Options, Callback)` | `true` | Rolls back the active transaction. |
+| `Reconnect(nSOCISessionHandle, Options, Callback)` | `true` | Reconnects the existing session through SOCI. |
+| `IsConnected(nSOCISessionHandle, Options, Callback)` | `boolean` | Reports the session's connection state. |
 
-Every method requires a trailing non-array `Options` object and a `Callback` function, even when no option is set. `Options.Blocking` is optional; missing, `null`, or `undefined` means `false`. When `true`, the game thread waits for that request and still invokes its required callback before returning. Callbacks receive `(RequestError, Result)`, with `RequestError` set to `null` on success. Invalid arguments throw before scheduling; database failures are delivered through the callback. All functions are native bindings. There is no JavaScript facade, fallback implementation or compatibility alias.
+Each method takes a trailing non-array `Options` object and `Callback`
+function. Pass `{}` when using defaults. A missing, `null`, or `undefined`
+`Blocking` means `false`. When `true`, the game thread waits for the worker
+and invokes the callback before returning. `Callback(RequestError, Result)`
+receives `null` as `RequestError` on success. Argument errors throw before
+scheduling and database errors go to the callback.
 
-All methods return `undefined` directly in either mode. Callback return values are ignored, including returned Promises: blocking mode waits for the worker and synchronous callback invocation, not for later asynchronous work started by that callback. A thrown callback exception is logged; the request is not retried.
+Methods normally return `undefined` in either mode. The callback completes
+the request when invoked. Work started by a callback continues under its
+own lifetime, even if the callback returns a Promise. The runtime logs a
+thrown callback exception.
 
 ## Sessions And Backends
 
 ```text
-Connect(strConnectionString, strBackendName?, Options, Callback)
+Connect(strSOCIConnectionString, strSOCIBackendName?, Options, Callback)
 ```
 
-`strConnectionString` must be a non-empty string. Passing an explicit backend is the clearest form:
+Pass a non-empty `strSOCIConnectionString`. With an explicit backend,
+use the connection-string form for that backend.
 
 | Database | Backend | Connection-string example |
 | --- | --- | --- |
 | SQLite3 | `"sqlite3"` | `"dbname=addons/sourcejs/data/plugin.sqlite3"` |
-| MySQL | `"mysql"` | `"db=sourcejs user=sourcejs password=secret host=127.0.0.1 port=3306"` |
+| MySQL | `"mysql"` | `"db=sourcejs user=sourcejs password=<password> host=127.0.0.1 port=3306"` |
 | MariaDB | `"mysql"` | The same key/value form accepted by SOCI's MySQL backend. |
 
-When `strBackendName` is omitted, nullish or an empty string, SourceJS calls SOCI's connection-string-only session constructor. Backend selection and connection-string syntax are then entirely SOCI-defined. SQLite3 and MySQL/MariaDB are the backends guaranteed by SourceJS builds.
+If `strSOCIBackendName` is omitted, nullish, or empty, SourceJS calls SOCI's
+connection-string-only constructor. SOCI then resolves the backend from
+that string.
 
-The callback result is a JavaScript `number`, not a string or object reference. `Connect()` does not pool or cache sessions: every successful call creates a new handle.
+Each successful `Connect()` creates a session and delivers a new handle as
+a JavaScript `number`.
 
-Backend registration is once-only and synchronized across connection workers; if registration throws, a later connection can retry it. `Connect()` validates the V8 handle result before inserting the session into the game-thread registry and refuses to replace an existing handle entry. `Close()` releases the native session on its worker, then removes the matching registry entry only after validating its boolean result. These publication checks do not roll back database work or extend a session's lifetime.
+Connection workers synchronize backend registration and retry it on a later
+connection if registration throws. `Connect()` validates the V8 result
+before inserting a new entry in the game-thread registry. `Close()` releases
+the native session on its worker and removes the matching registry entry
+after validating the boolean result. A failure converting the close result
+can therefore occur after the native session has closed.
 
-Each `hSessionHandle` argument accepts either a positive integer `number` or an object whose `Handle` property is such a number. A missing or malformed handle argument throws an argument-validation error. `Close()` reports `false` through its callback when the handle is not live or belongs to another runtime owner; other operations reject unknown or foreign-owner handles synchronously before scheduling.
+Each `nSOCISessionHandle` argument accepts a positive signed 32-bit
+`number` or an object whose `Handle` property holds that number. A missing or
+malformed handle throws. `Close()` delivers `false` for an unknown or
+foreign-owner handle. Other operations reject those handles before scheduling.
 
-Workers sharing a session serialize native access through that session's mutex; separate request threads do not make
-one session concurrent. Mutex acquisition is not a FIFO guarantee. Await each dependent operation and all pending
-work before closing. A transaction needs exclusive caller ownership of its session for the whole sequence, because
-the mutex protects individual operations, not the sequence between Begin and Commit/Rollback.
+Workers serialize individual operations on a session with its mutex.
+Acquisition order can differ from submission order. Await dependent
+operations and pending work before closing. Keep exclusive use of the
+session for the whole transaction, from `Begin()` through `Commit()` or
+`Rollback()`.
 
 ## Parameters
 
-The `strSQL` argument to `Execute()` and `Query()` must be a non-empty JavaScript string. Each call also requires a trailing `Options` object and `Callback` function; invalid argument types, empty SQL strings, or invalid parameter values throw before SourceJS queues the request. SQL syntax and execution errors are reported through the callback by the selected backend.
+`Execute()` and `Query()` take a non-empty `strSQLQuery` string. Invalid
+arguments or parameters throw before scheduling. The selected backend
+reports SQL syntax and execution errors through the callback.
 
-`Execute()` and `Query()` accept optional `Parameters` immediately after `strSQL`, before the required trailing `Options` and `Callback`:
+Pass optional `Parameters` after `strSQLQuery` and before `Options` and
+`Callback`. The bridge handles these forms.
 
-- `null` or `undefined` means no bound parameters;
-- an array binds positional values in array order;
-- an object binds its own string-named properties by name;
-- an empty array or object behaves as no parameters.
+- `null` or `undefined` binds no parameters.
+- An array binds positional values in array order.
+- An object binds its own string-named properties by name.
+- An empty array or object binds no parameters.
 
-Each bound value may be:
+Bound values use these types.
 
 | JavaScript value | SOCI value |
 | --- | --- |
@@ -114,22 +154,38 @@ Each bound value may be:
 | Other finite `number` | Double. |
 | Signed 64-bit `bigint` | Signed 64-bit integer. |
 
-`NaN`, infinities, objects, arrays nested as values, binary views and out-of-range `bigint` values throw. Every signed 64-bit integer parameter must be a `bigint`, even at small magnitudes. A finite `number` outside the signed 32-bit integer range binds as a double, not as an inferred 64-bit integer.
+`NaN`, infinities, objects, nested arrays, binary views, and out-of-range
+`bigint` values throw. Use `bigint` to bind a signed 64-bit integer even at
+small magnitudes. Finite `number` values outside the signed 32-bit integer
+category bind as doubles.
 
-Named parameter keys must not be empty. Placeholder spelling is backend/SOCI syntax. Parameters bind values, not SQL identifiers: table names, column names and sort directions must come from fixed SQL or a strict allowlist.
+Use non-empty parameter names and the placeholder syntax of the selected
+backend. Bind data values as parameters. Select table names, column names,
+and sort directions from fixed SQL or a strict allowlist.
 
-Parameter enumeration and reads preserve JavaScript getter exceptions rather than replacing them with generic validation errors. Named values are read before their keys are converted to text; positional traversal checks the array's current length for each entry. Conversion stages the whole collection and publishes it to the caller only after every entry succeeds, so a failed read or conversion cannot supply a partially parsed collection. These checks do not make caller-provided getters side-effect-free or roll back their effects.
+Enumeration and reads preserve JavaScript getter exceptions. The bridge
+reads each named value before converting its key to text and checks the
+current array length for each positional entry. It publishes the converted
+parameters only after all entries succeed. Getter side effects can persist
+after a failure.
 
 ## Query Results
 
-`Query()` supplies a new array containing ordinary row objects as the callback result. Column names become object keys. An unnamed column uses its zero-based column index converted to text. Duplicate column names overwrite earlier values in the same row, so aliases should be unique. A result that exceeds V8's unsigned 32-bit array-index capacity reports an error and never publishes a partial array.
+`Query()` delivers a new array of ordinary row objects. Column names become
+keys. An unnamed column uses its zero-based position as text. For duplicate
+names, the last column wins. Results larger than the maximum unsigned 32-bit
+row count fail.
 
-SQL column names/aliases are retained exactly, not converted to PascalCase automatically. Use unique PascalCase
-aliases for project-owned query records; preserve names required by an external schema.
+Column names and aliases retain their exact spelling. Use unique PascalCase
+aliases for project-owned records and preserve external schema names.
 
-Column names are retained as complete strings and installed as own data properties, including a name such as `__proto__`; inherited setters are not invoked. Native row construction returns a row only after all value conversions and property definitions succeed, preserving an existing V8 error on failure. Signed and unsigned 64-bit values are never converted through `number`.
+The bridge installs columns and checked array indexes as own data properties
+without invoking inherited setters. It publishes the array after every row,
+value, and index succeeds. Column names such as `__proto__` are data keys.
 
-The result array's indexes are also checked own data properties, not assignments through inherited setters. All twelve bindings contain C++ exceptions. Argument parsing and dispatch preserve existing V8 errors; result-conversion helpers also preserve them for the runtime's completion handler. That handler formats a conversion failure into a new callback `Error` with an `undefined` result, rather than preserving the original thrown object's identity. A failed row or index conversion does not publish a partially filled array to the callback. Scalar result conversion retains complete backend-name strings, signed 64-bit BigInts for generated IDs and sequences, and booleans for transactions, reconnection and connection state.
+The native bindings catch C++ exceptions at the boundary. Argument parsing
+and dispatch preserve existing V8 exceptions. If result conversion fails,
+the runtime delivers a new callback `Error` and an `undefined` result.
 
 | SOCI column type | JavaScript value |
 | --- | --- |
@@ -141,11 +197,13 @@ The result array's indexes are also checked own data properties, not assignments
 | Signed or unsigned 64-bit integer | `bigint` |
 | Other SOCI type | SOCI string conversion result. |
 
-Affected-row counts, generated IDs and sequence values are always returned as signed 64-bit `bigint`s. Query results also use `bigint` for signed and unsigned 64-bit columns; narrower integer columns use `number`.
+Affected-row counts, generated IDs, and sequence values use signed 64-bit
+`bigint` results. Query results also use `bigint` for unsigned 64-bit columns.
 
 ## SQLite Workflow
 
-This workflow creates a fixed schema, inserts one player with named parameters, reads the generated ID and queries the inserted row. No database is opened until the function is called.
+The workflow opens SQLite, creates a fixed schema, inserts a player with
+named parameters, and reads the row by its generated ID.
 
 ```js
 const {
@@ -171,27 +229,27 @@ function AwaitSOCIRequest(Options, StartRequest) {
 	});
 }
 
-async function StoreSQLitePlayer(strConnectionString, strPlayerName, nScore) {
+async function StoreSQLitePlayer(strSOCIConnectionString, strPlayerName, nScore) {
 	if ((typeof strPlayerName !== "string") || (strPlayerName.length === 0) || !Number.isSafeInteger(nScore)) {
 		throw new TypeError("A non-empty player name and safe integer score are required.");
 	}
 
-	const hSessionHandle = await AwaitSOCIRequest({}, (Options, Callback) => Connect(strConnectionString, "sqlite3", Options, Callback));
-	let Result = null;
+	const nSOCISessionHandle = await AwaitSOCIRequest({}, (Options, Callback) => Connect(strSOCIConnectionString, "sqlite3", Options, Callback));
+	let WorkflowResult = null;
 	let OperationError = null;
 	let bOperationFailed = false;
 
 	try {
-		await AwaitSOCIRequest({}, (Options, Callback) => Execute(hSessionHandle, "CREATE TABLE IF NOT EXISTS SourceJSPlayers (ID INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT NOT NULL, Score INTEGER NOT NULL)", Options, Callback));
+		await AwaitSOCIRequest({}, (Options, Callback) => Execute(nSOCISessionHandle, "CREATE TABLE IF NOT EXISTS SourceJSPlayers (ID INTEGER PRIMARY KEY AUTOINCREMENT, Name TEXT NOT NULL, Score INTEGER NOT NULL)", Options, Callback));
 
-		const nAffectedRowCount = await AwaitSOCIRequest({}, (Options, Callback) => Execute(hSessionHandle, "INSERT INTO SourceJSPlayers (Name, Score) VALUES (:Name, :Score)", { Name: strPlayerName, Score: nScore }, Options, Callback));
-		const nInsertID = await AwaitSOCIRequest({}, (Options, Callback) => LastInsertId(hSessionHandle, "SourceJSPlayers", Options, Callback));
-		const vecRows = await AwaitSOCIRequest({}, (Options, Callback) => Query(hSessionHandle, "SELECT ID, Name, Score FROM SourceJSPlayers WHERE ID = :ID", { ID: nInsertID }, Options, Callback));
-		Result = {
-			Connected: await AwaitSOCIRequest({}, (Options, Callback) => IsConnected(hSessionHandle, Options, Callback)),
+		const nAffectedRowCount = await AwaitSOCIRequest({}, (Options, Callback) => Execute(nSOCISessionHandle, "INSERT INTO SourceJSPlayers (Name, Score) VALUES (:Name, :Score)", { Name: strPlayerName, Score: nScore }, Options, Callback));
+		const nInsertID = await AwaitSOCIRequest({}, (Options, Callback) => LastInsertId(nSOCISessionHandle, "SourceJSPlayers", Options, Callback));
+		const vecRows = await AwaitSOCIRequest({}, (Options, Callback) => Query(nSOCISessionHandle, "SELECT ID, Name, Score FROM SourceJSPlayers WHERE ID = :ID", { ID: nInsertID }, Options, Callback));
+		WorkflowResult = {
+			Connected: await AwaitSOCIRequest({}, (Options, Callback) => IsConnected(nSOCISessionHandle, Options, Callback)),
 			AffectedRowCount: nAffectedRowCount,
 			InsertID: nInsertID,
-			BackendName: await AwaitSOCIRequest({}, (Options, Callback) => GetBackendName(hSessionHandle, Options, Callback)),
+			BackendName: await AwaitSOCIRequest({}, (Options, Callback) => GetBackendName(nSOCISessionHandle, Options, Callback)),
 			Rows: vecRows,
 		};
 	} catch (RequestError) {
@@ -200,14 +258,14 @@ async function StoreSQLitePlayer(strConnectionString, strPlayerName, nScore) {
 	}
 
 	try {
-		const bClosed = await AwaitSOCIRequest({}, (Options, Callback) => Close(hSessionHandle, Options, Callback));
+		const bClosed = await AwaitSOCIRequest({}, (Options, Callback) => Close(nSOCISessionHandle, Options, Callback));
 		if (bClosed !== true) {
 			throw new Error("Close did not confirm release of the SQLite session.");
 		}
 	} catch (CloseError) {
 		const vecErrors = bOperationFailed ? [OperationError, CloseError] : [CloseError];
 		const CompletionError = new AggregateError(vecErrors, "SQLite workflow could not confirm session cleanup.", { cause: bOperationFailed ? OperationError : CloseError });
-		CompletionError.SessionHandle = hSessionHandle;
+		CompletionError.SessionHandle = nSOCISessionHandle;
 		throw CompletionError;
 	}
 
@@ -215,28 +273,35 @@ async function StoreSQLitePlayer(strConnectionString, strPlayerName, nScore) {
 		throw OperationError;
 	}
 
-	return Result;
+	return WorkflowResult;
 }
 
 module.exports = { StoreSQLitePlayer };
 ```
 
-The caller chooses the database file through `strConnectionString`, for example `"dbname=addons/sourcejs/data/my-plugin.sqlite3"`. Keep plugin-owned databases under a plugin-owned data path and do not share table ownership accidentally.
+Choose a database the plugin owns through `strSOCIConnectionString`,
+such as `"dbname=addons/sourcejs/data/my-plugin.sqlite3"`.
 
-The workflow attempts Close exactly once after a successful Connect, even if a later operation fails. Confirmed
-cleanup preserves an original operation failure unchanged. Unconfirmed cleanup rejects with an AggregateError
-containing every failure and the SessionHandle, so the owner can investigate or retry cleanup in the same runtime
-context. That handle is not a guarantee the session remains live; Close may already have released it before result
-conversion failed. Do not replay the insert to recover from a cleanup or later metadata failure: it may already be committed.
+After connecting, the workflow attempts `Close()` once even if later work
+fails. Confirmed cleanup preserves the original failure. If cleanup cannot
+be confirmed, `AggregateError` carries the failures and `SessionHandle`.
+Investigate the handle in its owner context, since result conversion can fail
+after the native close. A later metadata or cleanup failure can occur after
+the insert commits.
 
 ## Transactions
 
-`Begin()`, `Commit()` and `Rollback()` operate on the supplied session; each requires `Options` and `Callback`, whose result is `true` after SOCI succeeds. SourceJS does not create an automatic rollback wrapper.
+`Begin()`, `Commit()`, and `Rollback()` each take a session, `Options`, and
+`Callback`. They deliver `true` when SOCI succeeds. The caller coordinates
+the transaction and explicitly rolls back if work fails.
 
-This transfer uses positional parameter arrays, verifies both affected-row counts and preserves both failures in an
-AggregateError with the original failure as cause if rollback also fails, without mutating thrown values:
+The transfer binds positional parameters and checks both affected-row counts
+before committing. If rollback also fails, `AggregateError` carries both
+failures and uses the original one as its cause.
 
-`unSourceID` and `unDestinationID` are positive signed 64-bit `bigint` IDs, matching the generated-ID result type. `unAmount` is a positive safe-integer `number` for this example's integer score column. Validation completes before the transaction starts.
+Pass positive signed 64-bit `bigint` values for `unSourceID` and
+`unDestinationID`, matching the generated ID type. `unAmount` is a positive
+safe-integer `number`. Validation runs before `Begin()`.
 
 ```js
 const {
@@ -259,23 +324,25 @@ function AwaitSOCIRequest(Options, StartRequest) {
 	});
 }
 
-async function TransferScore(hSessionHandle, unSourceID, unDestinationID, unAmount) {
+async function TransferScore(nSOCISessionHandle, unSourceID, unDestinationID, unAmount) {
 	const nMaximumSQLInteger = (1n << 63n) - 1n;
 
-	if ((typeof unSourceID !== "bigint") || (unSourceID <= 0n) || (unSourceID > nMaximumSQLInteger) || (typeof unDestinationID !== "bigint") || (unDestinationID <= 0n) || (unDestinationID > nMaximumSQLInteger) || !Number.isSafeInteger(unAmount) || (unAmount <= 0)) {
+	if ((typeof unSourceID !== "bigint") || (unSourceID <= 0n) || (unSourceID > nMaximumSQLInteger)
+		|| (typeof unDestinationID !== "bigint") || (unDestinationID <= 0n) || (unDestinationID > nMaximumSQLInteger)
+		|| !Number.isSafeInteger(unAmount) || (unAmount <= 0)) {
 		throw new TypeError("Player IDs must be positive signed 64-bit BigInts, and the amount must be a positive safe integer.");
 	}
 
-	await AwaitSOCIRequest({}, (Options, Callback) => Begin(hSessionHandle, Options, Callback));
+	await AwaitSOCIRequest({}, (Options, Callback) => Begin(nSOCISessionHandle, Options, Callback));
 
 	try {
-		const nRemovedRowCount = await AwaitSOCIRequest({}, (Options, Callback) => Execute(hSessionHandle, "UPDATE SourceJSPlayers SET Score = Score - :Amount WHERE ID = :ID AND Score >= :Minimum", [unAmount, unSourceID, unAmount], Options, Callback));
-		const nAddedRowCount = await AwaitSOCIRequest({}, (Options, Callback) => Execute(hSessionHandle, "UPDATE SourceJSPlayers SET Score = Score + :Amount WHERE ID = :ID", [unAmount, unDestinationID], Options, Callback));
+		const nRemovedRowCount = await AwaitSOCIRequest({}, (Options, Callback) => Execute(nSOCISessionHandle, "UPDATE SourceJSPlayers SET Score = Score - :Amount WHERE ID = :ID AND Score >= :Minimum", [unAmount, unSourceID, unAmount], Options, Callback));
+		const nAddedRowCount = await AwaitSOCIRequest({}, (Options, Callback) => Execute(nSOCISessionHandle, "UPDATE SourceJSPlayers SET Score = Score + :Amount WHERE ID = :ID", [unAmount, unDestinationID], Options, Callback));
 		if ((nRemovedRowCount !== 1n) || (nAddedRowCount !== 1n)) {
 			throw new Error("Score transfer did not update both players.");
 		}
 
-		const bCommitted = await AwaitSOCIRequest({}, (Options, Callback) => Commit(hSessionHandle, Options, Callback));
+		const bCommitted = await AwaitSOCIRequest({}, (Options, Callback) => Commit(nSOCISessionHandle, Options, Callback));
 
 		return {
 			Committed: bCommitted,
@@ -284,7 +351,7 @@ async function TransferScore(hSessionHandle, unSourceID, unDestinationID, unAmou
 		};
 	} catch (TransactionError) {
 		try {
-			await AwaitSOCIRequest({}, (Options, Callback) => Rollback(hSessionHandle, Options, Callback));
+			await AwaitSOCIRequest({}, (Options, Callback) => Rollback(nSOCISessionHandle, Options, Callback));
 		} catch (RollbackError) {
 			throw new AggregateError([TransactionError, RollbackError], "Score transfer failed and rollback also failed.", { cause: TransactionError });
 		}
@@ -296,13 +363,17 @@ async function TransferScore(hSessionHandle, unSourceID, unDestinationID, unAmou
 module.exports = { TransferScore };
 ```
 
-The handle remains caller-owned and open after this function. DDL transaction behavior and isolation rules depend on the selected database backend.
-Do not share the session with unrelated requests during this sequence. A failed rollback leaves transaction state
-unconfirmed; the owner must recover or release that session before reusing it.
+Use the session exclusively for this sequence. The caller owns cleanup
+after the transfer. If rollback fails, recover or close the session before
+using it again. Schema changes and transaction isolation follow the chosen
+database backend.
 
 ## Connection Recovery
 
-`IsConnected()` reports SOCI's current state through its callback. `Reconnect()` reuses the existing handle and connection parameters; its callback result is `true` after the backend reconnects. Both methods require `Options` and `Callback`.
+`IsConnected()` reports the connection state through its callback.
+`Reconnect()` uses the session's existing handle and connection parameters.
+It delivers `true` when the backend reconnects. Both methods take `Options`
+and `Callback`.
 
 ```js
 const {
@@ -323,14 +394,15 @@ function AwaitSOCIRequest(Options, StartRequest) {
 	});
 }
 
-async function EnsureSessionConnection(hSessionHandle) {
-	if (await AwaitSOCIRequest({}, (Options, Callback) => IsConnected(hSessionHandle, Options, Callback))) {
+async function EnsureSessionConnection(nSOCISessionHandle) {
+	if (await AwaitSOCIRequest({}, (Options, Callback) => IsConnected(nSOCISessionHandle, Options, Callback)) === true) {
 		return false;
 	}
 
-	await AwaitSOCIRequest({}, (Options, Callback) => Reconnect(hSessionHandle, Options, Callback));
+	await AwaitSOCIRequest({}, (Options, Callback) => Reconnect(nSOCISessionHandle, Options, Callback));
 
-	if (!await AwaitSOCIRequest({}, (Options, Callback) => IsConnected(hSessionHandle, Options, Callback))) {
+	const bConnected = await AwaitSOCIRequest({}, (Options, Callback) => IsConnected(nSOCISessionHandle, Options, Callback));
+	if (bConnected !== true) {
 		throw new Error("The SOCI session remained disconnected after Reconnect().");
 	}
 
@@ -340,11 +412,18 @@ async function EnsureSessionConnection(hSessionHandle) {
 module.exports = { EnsureSessionConnection };
 ```
 
-`false` means no reconnect was needed; `true` means the function reconnected and verified the session. Query failures are not retried automatically because replaying a write may duplicate side effects.
+`false` means the session was already connected. `true` means the helper
+reconnected and observed a connected session. Reconnect restores the
+connection for future work. A write that reported failure can have taken
+effect, so check its outcome before replaying it.
 
 ## Generated IDs And Sequences
 
-`LastInsertId(hSessionHandle, strTable, Options, Callback)` and `GetNextSequenceValue(hSessionHandle, strSequence, Options, Callback)` delegate to backend capabilities. Each requires `Options` and `Callback`. Their identifier arguments are non-empty strings, not bound SQL values. A backend that does not implement the requested operation reports its failure through the callback.
+`LastInsertId(nSOCISessionHandle, strSOCITableName, Options, Callback)` and
+`GetNextSequenceValue(nSOCISessionHandle, strSOCISequenceName, Options, Callback)`
+delegate to the selected backend. Pass non-empty identifiers from the
+application schema. If the backend lacks the operation, the callback
+receives an error.
 
 ```js
 const {
@@ -365,27 +444,31 @@ function AwaitSOCIRequest(Options, StartRequest) {
 	});
 }
 
-async function ReserveSequenceValue(hSessionHandle, strSequenceName) {
-	if ((typeof strSequenceName !== "string") || (strSequenceName.length === 0)) {
+async function ReserveSequenceValue(nSOCISessionHandle, strSOCISequenceName) {
+	if ((typeof strSOCISequenceName !== "string") || (strSOCISequenceName.length === 0)) {
 		throw new TypeError("A non-empty sequence name is required.");
 	}
 
 	return {
-		SequenceValue: await AwaitSOCIRequest({}, (Options, Callback) => GetNextSequenceValue(hSessionHandle, strSequenceName, Options, Callback)),
-		BackendName: await AwaitSOCIRequest({}, (Options, Callback) => GetBackendName(hSessionHandle, Options, Callback)),
+		SequenceValue: await AwaitSOCIRequest({}, (Options, Callback) => GetNextSequenceValue(nSOCISessionHandle, strSOCISequenceName, Options, Callback)),
+		BackendName: await AwaitSOCIRequest({}, (Options, Callback) => GetBackendName(nSOCISessionHandle, Options, Callback)),
 	};
 }
 
 module.exports = { ReserveSequenceValue };
 ```
 
-SQLite and MySQL/MariaDB schemas normally use auto-increment IDs and `LastInsertId()`. Call `GetNextSequenceValue()` only for a connected backend and schema that actually provide named sequences.
-A reserved sequence value is already consumed if the later GetBackendName request fails; that failure does not
-return the value or roll back sequence advancement. Retrying may consume another value.
+SQLite and MySQL/MariaDB commonly use auto-increment IDs and
+`LastInsertId()`. Use `GetNextSequenceValue()` when the connected backend
+and schema provide named sequences. If the later `GetBackendName()` request
+fails, the sequence may already have advanced. Retrying can consume another
+value.
 
 ## MySQL And MariaDB Workflow
 
-MariaDB uses the `"mysql"` backend name. This workflow inserts a JSON audit payload into a fixed table and returns the stored row. Credentials remain a caller-owned connection string and are never embedded in the module.
+MariaDB uses the `"mysql"` backend name. Supply a connection string at
+runtime. The workflow inserts a JSON audit payload into a fixed table and
+returns the stored row.
 
 ```js
 const {
@@ -410,7 +493,7 @@ function AwaitSOCIRequest(Options, StartRequest) {
 	});
 }
 
-async function InsertMariaDBAudit(strConnectionString, strEventName, Payload) {
+async function InsertMariaDBAudit(strSOCIConnectionString, strEventName, Payload) {
 	const unMaximumEventNameLength = 128;
 
 	if ((typeof strEventName !== "string") || (strEventName.length === 0) || (strEventName.length > unMaximumEventNameLength)) {
@@ -422,21 +505,21 @@ async function InsertMariaDBAudit(strConnectionString, strEventName, Payload) {
 		throw new TypeError("The audit payload must have a JSON representation.");
 	}
 
-	const hSessionHandle = await AwaitSOCIRequest({}, (Options, Callback) => Connect(strConnectionString, "mysql", Options, Callback));
-	let Result = null;
+	const nSOCISessionHandle = await AwaitSOCIRequest({}, (Options, Callback) => Connect(strSOCIConnectionString, "mysql", Options, Callback));
+	let WorkflowResult = null;
 	let OperationError = null;
 	let bOperationFailed = false;
 
 	try {
-		await AwaitSOCIRequest({}, (Options, Callback) => Execute(hSessionHandle, `CREATE TABLE IF NOT EXISTS SourceJSAudit (ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, EventName VARCHAR(${unMaximumEventNameLength}) NOT NULL, PayloadJSON LONGTEXT NOT NULL)`, Options, Callback));
+		await AwaitSOCIRequest({}, (Options, Callback) => Execute(nSOCISessionHandle, `CREATE TABLE IF NOT EXISTS SourceJSAudit (ID BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, EventName VARCHAR(${unMaximumEventNameLength}) NOT NULL, PayloadJSON LONGTEXT NOT NULL)`, Options, Callback));
 
-		const nAffectedRowCount = await AwaitSOCIRequest({}, (Options, Callback) => Execute(hSessionHandle, "INSERT INTO SourceJSAudit (EventName, PayloadJSON) VALUES (:EventName, :PayloadJSON)", { EventName: strEventName, PayloadJSON: strPayloadJSON }, Options, Callback));
-		const nInsertID = await AwaitSOCIRequest({}, (Options, Callback) => LastInsertId(hSessionHandle, "SourceJSAudit", Options, Callback));
-		const vecRows = await AwaitSOCIRequest({}, (Options, Callback) => Query(hSessionHandle, "SELECT ID, EventName, PayloadJSON FROM SourceJSAudit WHERE ID = :ID", { ID: nInsertID }, Options, Callback));
-		Result = {
+		const nAffectedRowCount = await AwaitSOCIRequest({}, (Options, Callback) => Execute(nSOCISessionHandle, "INSERT INTO SourceJSAudit (EventName, PayloadJSON) VALUES (:EventName, :PayloadJSON)", { EventName: strEventName, PayloadJSON: strPayloadJSON }, Options, Callback));
+		const nInsertID = await AwaitSOCIRequest({}, (Options, Callback) => LastInsertId(nSOCISessionHandle, "SourceJSAudit", Options, Callback));
+		const vecRows = await AwaitSOCIRequest({}, (Options, Callback) => Query(nSOCISessionHandle, "SELECT ID, EventName, PayloadJSON FROM SourceJSAudit WHERE ID = :ID", { ID: nInsertID }, Options, Callback));
+		WorkflowResult = {
 			AffectedRowCount: nAffectedRowCount,
 			InsertID: nInsertID,
-			BackendName: await AwaitSOCIRequest({}, (Options, Callback) => GetBackendName(hSessionHandle, Options, Callback)),
+			BackendName: await AwaitSOCIRequest({}, (Options, Callback) => GetBackendName(nSOCISessionHandle, Options, Callback)),
 			Rows: vecRows,
 		};
 	} catch (RequestError) {
@@ -445,14 +528,14 @@ async function InsertMariaDBAudit(strConnectionString, strEventName, Payload) {
 	}
 
 	try {
-		const bClosed = await AwaitSOCIRequest({}, (Options, Callback) => Close(hSessionHandle, Options, Callback));
+		const bClosed = await AwaitSOCIRequest({}, (Options, Callback) => Close(nSOCISessionHandle, Options, Callback));
 		if (bClosed !== true) {
 			throw new Error("Close did not confirm release of the MariaDB session.");
 		}
 	} catch (CloseError) {
 		const vecErrors = bOperationFailed ? [OperationError, CloseError] : [CloseError];
 		const CompletionError = new AggregateError(vecErrors, "MariaDB audit could not confirm session cleanup.", { cause: bOperationFailed ? OperationError : CloseError });
-		CompletionError.SessionHandle = hSessionHandle;
+		CompletionError.SessionHandle = nSOCISessionHandle;
 		throw CompletionError;
 	}
 
@@ -460,38 +543,50 @@ async function InsertMariaDBAudit(strConnectionString, strEventName, Payload) {
 		throw OperationError;
 	}
 
-	return Result;
+	return WorkflowResult;
 }
 
 module.exports = { InsertMariaDBAudit };
 ```
 
-`JSON.stringify()` errors and unsupported top-level values are rejected before the connection opens. Database migrations should be versioned instead of relying on `CREATE TABLE IF NOT EXISTS` as a complete schema migration system.
+`JSON.stringify()` errors and unsupported top-level values reject the
+workflow before opening a connection. Use versioned migrations for changes
+to the schema.
 
-The example uses a signed BIGINT ID to match LastInsertId's signed 64-bit result contract. Existing schemas are not
-changed by CREATE TABLE IF NOT EXISTS. The close/error/SessionHandle recovery rules are the same as in the SQLite
-workflow: a successful insert can remain committed if a later query, metadata request or cleanup fails. Do not replay
-the insert to retry cleanup. Character-set and backend errors still arrive through the native callback.
+The table uses a signed `BIGINT` ID to match `LastInsertId()`. Follow the
+same close and handle recovery rules as in the SQLite workflow. A later
+query, metadata, or cleanup error can occur after the insert commits.
+Character-set and backend failures arrive through the native callback.
 
 ## Errors Security And Lifecycle
 
-Validation and request-queue failures throw synchronously. SOCI failures are reported through the required error-first callback; a Promise adapter such as the one in the examples can convert those callback errors into rejections. Important operational rules:
+Validation and queue failures throw synchronously. SOCI failures reach the
+error-first callback. The examples adapt that callback to Promise rejection.
 
-- Every operation requires a registered SourceJS runtime context. Plugin contexts use their plugin name as the owner; the main runtime uses its dedicated owner scope. Any other context throws before accessing a session.
-- Each accepted request runs on its own worker thread and delivers its callback on the game thread. `Options.Blocking: true` waits for that worker on the game thread but still requires and invokes the callback; keep blocking use out of hot hooks, commands and per-frame listeners.
-- Always bind untrusted values. Never concatenate player text, tokens or request data into SQL.
-- Use fixed or allowlisted identifiers because parameters cannot bind table and column names.
-- Do not log connection strings containing passwords.
-- Attempt `Close(hSessionHandle, Options, Callback)` once on every owned workflow exit and verify its result. Preserve
-  original and cleanup failures together; retain an unconfirmed handle for explicit owner recovery instead of losing it.
-- Keep transactions short; always handle rollback failure as a distinct error path.
-- Treat returned row objects as current query results, not live database views.
-- Owner teardown releases leaked sessions: plugin unload handles plugin-owned sessions, and runtime shutdown handles main-runtime sessions. This emergency cleanup is not a substitute for explicit ownership.
-- If `Connect()` exhausts SourceJS's process-local positive handle range while converting a successful connection result, it reports that failure through the required callback and creates no handle.
+- Requests require a registered SourceJS context. A plugin uses its own
+  owner scope, and the main runtime uses a dedicated scope.
+- Workers execute requests. The runtime delivers callbacks on the game
+  thread. Blocking waits on that thread, so reserve it for work outside
+  hot callbacks.
+- Bind player text and request values as SQL parameters. Use fixed or
+  allowlisted table and column names. Keep credentials out of logs.
+- After a successful connect, attempt
+  `Close(nSOCISessionHandle, Options, Callback)` on each workflow exit and
+  check its result. Preserve work and cleanup failures, and retain an
+  unconfirmed handle for owner recovery.
+- Keep transactions short and handle rollback failure separately. Treat
+  returned rows as query snapshots.
+- Handle exhaustion during result conversion causes `Connect()` to report
+  an error through its callback.
 
-`Close()` reports `false` through its callback for an already closed or foreign handle. Other operations reject unknown or foreign-owner handles before scheduling. Session handles are transient and must not be stored across plugin reloads.
+Session handles last for their owner context. Plugin unload releases its
+sessions, and runtime shutdown releases main-runtime sessions. Obtain new
+handles after plugin reload.
 
-Operations sharing one session are serialized by that session's mutex; use separate sessions for independent work and sequence dependent statements through callbacks. Do not assume submission order makes concurrently queued statements or whole transactions atomic. Context unload discards pending callbacks without cancelling running workers; shutdown waits for those workers before disposing the JavaScript environment. Configure bounded database waits and timeouts so teardown can finish.
+Use separate sessions for independent work and sequence dependent statements
+through callbacks. Context unload discards pending callbacks. Running workers
+can continue, and shutdown joins them before disposing the JavaScript
+environment. Configure bounded database waits so teardown can finish.
 
 ## Related Modules
 

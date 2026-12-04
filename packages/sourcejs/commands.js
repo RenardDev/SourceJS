@@ -1,8 +1,16 @@
 "use strict";
 
-const { BLOCK, CONTINUE, CommandReturn, HANDLED, MAX_COMMAND_LENGTH, CommandsRuntime } = require("internal/commands");
+const {
+	BLOCK,
+	CONTINUE,
+	CommandReturn,
+	HANDLED,
+	MAX_COMMAND_LENGTH,
+	CommandsRuntime,
+} = require("internal/commands");
 
 const g_strInvalidPayloadFieldsErrorMessage = "Native command payload fields are invalid.";
+const g_strInvalidPayloadArgumentsErrorMessage = "Native command arguments must be strings.";
 
 class Command {
 	constructor(NativePayload) {
@@ -37,18 +45,18 @@ class Command {
 
 		const unArgumentCount = vecNativeArguments.length;
 		if (!Number.isSafeInteger(unArgumentCount) || (unArgumentCount < 0)) {
-			throw new TypeError("Native command arguments must be strings.");
+			throw new TypeError(g_strInvalidPayloadArgumentsErrorMessage);
 		}
 
 		const vecArguments = [];
 		for (let unArgumentIndex = 0; unArgumentIndex < unArgumentCount; ++unArgumentIndex) {
 			if (!Object.prototype.hasOwnProperty.call(vecNativeArguments, unArgumentIndex)) {
-				throw new TypeError("Native command arguments must be strings.");
+				throw new TypeError(g_strInvalidPayloadArgumentsErrorMessage);
 			}
 
 			const strArgument = vecNativeArguments[unArgumentIndex];
 			if (typeof strArgument !== "string") {
-				throw new TypeError("Native command arguments must be strings.");
+				throw new TypeError(g_strInvalidPayloadArgumentsErrorMessage);
 			}
 
 			Object.defineProperty(vecArguments, unArgumentIndex, { value: strArgument, writable: true, configurable: true, enumerable: true });
@@ -130,14 +138,15 @@ Object.defineProperty(Command, "MAX_COMMAND_LENGTH", {
 });
 
 const g_CommandsAPI = {
-	BLOCK: BLOCK,
-	CONTINUE: CONTINUE,
-	CommandReturn: CommandReturn,
-	HANDLED: HANDLED,
-	MAX_COMMAND_LENGTH: MAX_COMMAND_LENGTH,
-	Command: Command,
+	BLOCK,
+	CONTINUE,
+	CommandReturn,
+	HANDLED,
+	MAX_COMMAND_LENGTH,
+	Command,
 	ExecuteCommand: CommandsRuntime.ExecuteServerCommand,
 	RegisterCommand: CommandsRuntime.RegisterCommand,
 	UnregisterCommand: CommandsRuntime.UnregisterCommand,
 };
+
 module.exports = g_CommandsAPI;

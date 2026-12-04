@@ -55,38 +55,37 @@ const { Command } = require("commands");
 const { PlayerCommandRegistrationManager } = require("commands/player");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ClientCommandModule = GetCommandModuleRuntime("client");
+const ClientCommandModule = GetCommandModuleRuntime("client");
+const mapCommandCallbacks = new WeakMap();
 
-const g_mapCommandCallbacks = new WeakMap();
-
-const g_ClientCommandRegistrationRuntime = Object.freeze({
+const ClientCommandRegistrationRuntime = Object.freeze({
 	Register(strCommandName, Callback) {
-		let NativeCallback = g_mapCommandCallbacks.get(Callback);
+		let NativeCallback = mapCommandCallbacks.get(Callback);
 		if (NativeCallback === undefined) {
 			const NativeCommandCallback = (CommandPayload) => Callback(new Command(CommandPayload));
-			g_mapCommandCallbacks.set(Callback, NativeCommandCallback);
+			mapCommandCallbacks.set(Callback, NativeCommandCallback);
 			NativeCallback = NativeCommandCallback;
 		}
 
-		return g_ClientCommandModule.RegisterClientCommand(strCommandName, NativeCallback);
+		return ClientCommandModule.RegisterClientCommand(strCommandName, NativeCallback);
 	},
 	Unregister(strCommandName, Callback) {
-		const NativeCallback = g_mapCommandCallbacks.get(Callback);
+		const NativeCallback = mapCommandCallbacks.get(Callback);
 		if (NativeCallback === undefined) {
 			return false;
 		}
 
-		return g_ClientCommandModule.UnregisterClientCommand(strCommandName, NativeCallback);
+		return ClientCommandModule.UnregisterClientCommand(strCommandName, NativeCallback);
 	},
 });
 
 function UnloadPlugin() {
-	if (!g_RegistrationManager.UnloadAll()) {
+	if (!RegistrationManager.UnloadAll()) {
 		throw new Error("Unable to unload all player command registrations.");
 	}
 }
 
-const g_RegistrationManager = new PlayerCommandRegistrationManager(g_ClientCommandRegistrationRuntime);
+const RegistrationManager = new PlayerCommandRegistrationManager(ClientCommandRegistrationRuntime);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -98,28 +97,27 @@ const { HANDLED, Command } = require("commands");
 const { PlayerCommandRegistrationManager } = require("commands/player");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ClientCommandModule = GetCommandModuleRuntime("client");
+const ClientCommandModule = GetCommandModuleRuntime("client");
+const mapCommandCallbacks = new WeakMap();
 
-const g_mapCommandCallbacks = new WeakMap();
-
-const g_ClientCommandRegistrationRuntime = Object.freeze({
+const ClientCommandRegistrationRuntime = Object.freeze({
 	Register(strCommandName, Callback) {
-		let NativeCallback = g_mapCommandCallbacks.get(Callback);
+		let NativeCallback = mapCommandCallbacks.get(Callback);
 		if (NativeCallback === undefined) {
 			const NativeCommandCallback = (CommandPayload) => Callback(new Command(CommandPayload));
-			g_mapCommandCallbacks.set(Callback, NativeCommandCallback);
+			mapCommandCallbacks.set(Callback, NativeCommandCallback);
 			NativeCallback = NativeCommandCallback;
 		}
 
-		return g_ClientCommandModule.RegisterClientCommand(strCommandName, NativeCallback);
+		return ClientCommandModule.RegisterClientCommand(strCommandName, NativeCallback);
 	},
 	Unregister(strCommandName, Callback) {
-		const NativeCallback = g_mapCommandCallbacks.get(Callback);
+		const NativeCallback = mapCommandCallbacks.get(Callback);
 		if (NativeCallback === undefined) {
 			return false;
 		}
 
-		return g_ClientCommandModule.UnregisterClientCommand(strCommandName, NativeCallback);
+		return ClientCommandModule.UnregisterClientCommand(strCommandName, NativeCallback);
 	},
 });
 
@@ -128,16 +126,16 @@ function HandleModeratorStatusCommand() {
 }
 
 function UnloadPlugin() {
-	if (!g_RegistrationManager.UnloadAll()) {
+	if (!RegistrationManager.UnloadAll()) {
 		throw new Error("Unable to unload all player command registrations.");
 	}
 }
 
-const g_RegistrationManager = new PlayerCommandRegistrationManager(g_ClientCommandRegistrationRuntime);
-g_RegistrationManager.Register(["sjs_moderator_status"], HandleModeratorStatusCommand, "sourcejs.moderator");
+const RegistrationManager = new PlayerCommandRegistrationManager(ClientCommandRegistrationRuntime);
+RegistrationManager.Register(["sjs_moderator_status"], HandleModeratorStatusCommand, "sourcejs.moderator");
 
-const g_ManagerState = { RegistrationCount: g_RegistrationManager.Registrations.size, UsesClientRuntime: g_RegistrationManager.Runtime === g_ClientCommandRegistrationRuntime };
-console.log(JSON.stringify(g_ManagerState));
+const ManagerState = { RegistrationCount: RegistrationManager.Registrations.size, UsesClientRuntime: RegistrationManager.Runtime === ClientCommandRegistrationRuntime };
+console.log(JSON.stringify(ManagerState));
 
 exports.Unload = UnloadPlugin;
 ```
@@ -149,28 +147,27 @@ const { BLOCK, HANDLED, Command } = require("commands");
 const { PlayerCommandRegistrationManager } = require("commands/player");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ClientCommandModule = GetCommandModuleRuntime("client");
+const ClientCommandModule = GetCommandModuleRuntime("client");
+const mapCommandCallbacks = new WeakMap();
 
-const g_mapCommandCallbacks = new WeakMap();
-
-const g_ClientCommandRegistrationRuntime = Object.freeze({
+const ClientCommandRegistrationRuntime = Object.freeze({
 	Register(strCommandName, Callback) {
-		let NativeCallback = g_mapCommandCallbacks.get(Callback);
+		let NativeCallback = mapCommandCallbacks.get(Callback);
 		if (NativeCallback === undefined) {
 			const NativeCommandCallback = (CommandPayload) => Callback(new Command(CommandPayload));
-			g_mapCommandCallbacks.set(Callback, NativeCommandCallback);
+			mapCommandCallbacks.set(Callback, NativeCommandCallback);
 			NativeCallback = NativeCommandCallback;
 		}
 
-		return g_ClientCommandModule.RegisterClientCommand(strCommandName, NativeCallback);
+		return ClientCommandModule.RegisterClientCommand(strCommandName, NativeCallback);
 	},
 	Unregister(strCommandName, Callback) {
-		const NativeCallback = g_mapCommandCallbacks.get(Callback);
+		const NativeCallback = mapCommandCallbacks.get(Callback);
 		if (NativeCallback === undefined) {
 			return false;
 		}
 
-		return g_ClientCommandModule.UnregisterClientCommand(strCommandName, NativeCallback);
+		return ClientCommandModule.UnregisterClientCommand(strCommandName, NativeCallback);
 	},
 });
 
@@ -187,13 +184,13 @@ function RejectAdministratorStatus(ClientCommand) {
 }
 
 function UnloadPlugin() {
-	if (!g_RegistrationManager.UnloadAll()) {
+	if (!RegistrationManager.UnloadAll()) {
 		throw new Error("Unable to unload all player command registrations.");
 	}
 }
 
-const g_RegistrationManager = new PlayerCommandRegistrationManager(g_ClientCommandRegistrationRuntime);
-g_RegistrationManager.Register(["sjs_admin_status"], ShowAdministratorStatus, "sourcejs.admin", RejectAdministratorStatus);
+const RegistrationManager = new PlayerCommandRegistrationManager(ClientCommandRegistrationRuntime);
+RegistrationManager.Register(["sjs_admin_status"], ShowAdministratorStatus, "sourcejs.admin", RejectAdministratorStatus);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -205,28 +202,27 @@ const { HANDLED, Command } = require("commands");
 const { PlayerCommandRegistrationManager } = require("commands/player");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ClientCommandModule = GetCommandModuleRuntime("client");
+const ClientCommandModule = GetCommandModuleRuntime("client");
+const mapCommandCallbacks = new WeakMap();
 
-const g_mapCommandCallbacks = new WeakMap();
-
-const g_ClientCommandRegistrationRuntime = Object.freeze({
+const ClientCommandRegistrationRuntime = Object.freeze({
 	Register(strCommandName, Callback) {
-		let NativeCallback = g_mapCommandCallbacks.get(Callback);
+		let NativeCallback = mapCommandCallbacks.get(Callback);
 		if (NativeCallback === undefined) {
 			const NativeCommandCallback = (CommandPayload) => Callback(new Command(CommandPayload));
-			g_mapCommandCallbacks.set(Callback, NativeCommandCallback);
+			mapCommandCallbacks.set(Callback, NativeCommandCallback);
 			NativeCallback = NativeCommandCallback;
 		}
 
-		return g_ClientCommandModule.RegisterClientCommand(strCommandName, NativeCallback);
+		return ClientCommandModule.RegisterClientCommand(strCommandName, NativeCallback);
 	},
 	Unregister(strCommandName, Callback) {
-		const NativeCallback = g_mapCommandCallbacks.get(Callback);
+		const NativeCallback = mapCommandCallbacks.get(Callback);
 		if (NativeCallback === undefined) {
 			return false;
 		}
 
-		return g_ClientCommandModule.UnregisterClientCommand(strCommandName, NativeCallback);
+		return ClientCommandModule.UnregisterClientCommand(strCommandName, NativeCallback);
 	},
 });
 
@@ -239,14 +235,14 @@ function HandleModeratorMapCommand() {
 }
 
 function UnloadPlugin() {
-	if (!g_RegistrationManager.UnloadAll()) {
+	if (!RegistrationManager.UnloadAll()) {
 		throw new Error("Unable to unload all player command registrations.");
 	}
 }
 
-const g_RegistrationManager = new PlayerCommandRegistrationManager(g_ClientCommandRegistrationRuntime);
-g_RegistrationManager.Register(["sjs_moderator_reload"], HandleModeratorReloadCommand, "sourcejs.moderator.reload");
-g_RegistrationManager.Register(["sjs_moderator_map"], HandleModeratorMapCommand, "sourcejs.moderator.map");
+const RegistrationManager = new PlayerCommandRegistrationManager(ClientCommandRegistrationRuntime);
+RegistrationManager.Register(["sjs_moderator_reload"], HandleModeratorReloadCommand, "sourcejs.moderator.reload");
+RegistrationManager.Register(["sjs_moderator_map"], HandleModeratorMapCommand, "sourcejs.moderator.map");
 
 exports.Unload = UnloadPlugin;
 ```
@@ -258,28 +254,27 @@ const { HANDLED, Command } = require("commands");
 const { PlayerCommandRegistrationManager } = require("commands/player");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ClientCommandModule = GetCommandModuleRuntime("client");
+const ClientCommandModule = GetCommandModuleRuntime("client");
+const mapCommandCallbacks = new WeakMap();
 
-const g_mapCommandCallbacks = new WeakMap();
-
-const g_ClientCommandRegistrationRuntime = Object.freeze({
+const ClientCommandRegistrationRuntime = Object.freeze({
 	Register(strCommandName, Callback) {
-		let NativeCallback = g_mapCommandCallbacks.get(Callback);
+		let NativeCallback = mapCommandCallbacks.get(Callback);
 		if (NativeCallback === undefined) {
 			const NativeCommandCallback = (CommandPayload) => Callback(new Command(CommandPayload));
-			g_mapCommandCallbacks.set(Callback, NativeCommandCallback);
+			mapCommandCallbacks.set(Callback, NativeCommandCallback);
 			NativeCallback = NativeCommandCallback;
 		}
 
-		return g_ClientCommandModule.RegisterClientCommand(strCommandName, NativeCallback);
+		return ClientCommandModule.RegisterClientCommand(strCommandName, NativeCallback);
 	},
 	Unregister(strCommandName, Callback) {
-		const NativeCallback = g_mapCommandCallbacks.get(Callback);
+		const NativeCallback = mapCommandCallbacks.get(Callback);
 		if (NativeCallback === undefined) {
 			return false;
 		}
 
-		return g_ClientCommandModule.UnregisterClientCommand(strCommandName, NativeCallback);
+		return ClientCommandModule.UnregisterClientCommand(strCommandName, NativeCallback);
 	},
 });
 
@@ -288,13 +283,13 @@ function HandleAuditStatusCommand() {
 }
 
 function UnloadPlugin() {
-	if (!g_RegistrationManager.Unregister(g_AuditRegistration)) {
+	if (!RegistrationManager.Unregister(AuditRegistration)) {
 		throw new Error("Unable to unregister the audit-status command.");
 	}
 }
 
-const g_RegistrationManager = new PlayerCommandRegistrationManager(g_ClientCommandRegistrationRuntime);
-const g_AuditRegistration = g_RegistrationManager.Register(["sjs_audit_status"], HandleAuditStatusCommand, "sourcejs.audit");
+const RegistrationManager = new PlayerCommandRegistrationManager(ClientCommandRegistrationRuntime);
+const AuditRegistration = RegistrationManager.Register(["sjs_audit_status"], HandleAuditStatusCommand, "sourcejs.audit");
 
 exports.Unload = UnloadPlugin;
 ```

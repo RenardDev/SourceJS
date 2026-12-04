@@ -8,7 +8,7 @@
 
 ## Table of Contents
 
-- [Reference Projects](#reference-projects)
+- [SDK](#sdk)
 - [Core Decision](#core-decision)
   - [Native GameData Contracts](#native-gamedata-contracts)
   - [Native Translation Contracts](#native-translation-contracts)
@@ -46,11 +46,11 @@ by SourceJS.
 
 ## SDK
 
-- HL2SDK: <https://github.com/alliedmodders/hl2sdk>, with per-game branches
+Set `HL2SDK_ROOT` in CMake to the [HL2SDK checkout](https://github.com/alliedmodders/hl2sdk) for the target game branch.
 
 ## Core Decision
 
-SourceJS owns the full runtime stack:
+SourceJS hosts the plugin and extension runtimes inside the Source 1 dedicated server.
 
 ```mermaid
 flowchart TD
@@ -73,11 +73,9 @@ flowchart TD
   O --> L
 ```
 
-The runtime does not use a generic JavaScript native bridge. Each native module
-is a real V8 object installed by `src/sourcejs/modules/ModuleBindings.cpp`.
-The canonical CommonJS package in `packages/sourcejs` exposes those objects
-directly where possible and implements higher-level JavaScript ownership,
-collections and lifecycle only where that behavior is genuinely package-side.
+`src/sourcejs/modules/ModuleBindings.cpp` installs native modules as V8 objects.
+The CommonJS modules in `packages/sourcejs` expose the bindings and implement
+package-level ownership, collections and lifecycle where needed.
 
 Native extensions register C++ callbacks for one private V8 isolate per
 load. `src/sourcejs/V8Runtime.cpp` reserves `extensions/<name>/<module>`
@@ -87,10 +85,10 @@ across isolates; it does not compile extension-supplied source.
 SourceJS modules should be native-first. If an API depends on Source SDK,
 engine interfaces, Detours, SOCI, redis++ or cpr, the callable implementation
 lives in C++. Methods absent from the selected SDK are omitted at compile time.
-Synchronous native calls report failures through V8; asynchronous external-I/O
-APIs deliver failures through their documented callback contract. JS package
-files may shape import ergonomics and pure value objects, but they must not
-recreate SDK objects or hide missing runtime APIs behind fake substitutes.
+Synchronous native calls can throw through V8. Asynchronous external-I/O APIs
+can throw while validating arguments and report request failures through their
+documented callback contract. JavaScript packages handle imports and pure value
+objects. SDK wrappers and branch availability come from the native bindings.
 
 SourceJS provides these runtime systems:
 
@@ -111,406 +109,336 @@ type descriptors are documented in [`memory/manager`](api/memory-manager.md).
 
 For the virtual-slot patcher and its validation rules, see [Native GameData](native-gamedata.md).
 
-Private native GameData helpers preserve the original V8 error when property
-lookup, branch/platform selection or JSON parsing fails; they stop traversal
-instead of treating the failure as a missing field. Native INI parsing creates
-checked own data properties, so inherited setters cannot intercept entries,
-and preserves the complete key text. The native int32 string resolver rejects
-trailing bytes (including embedded NUL) and out-of-range values before committing
-its output. Address-record traversal likewise stops on failed getters or
-selection instead of trying the next field; module and symbol names containing
-NUL are rejected before native string lookup. Invalid BigInt identifiers cannot
-fall back to symbol lookup. Native binary records have checked own `Name`,
-`Path`, `Address` and `Size` properties; the JavaScript facade exposes `Size` as
-`ByteCount` and preserves BigInt addresses. Native binary-list entries, callable
-options, file-list records and array entries, and the loaded file's `Path` also
-use checked own data properties. Native manager value/function exports are
-installed through checked own properties; the established public
-`GetPackagedGameDataRootPath` export remains available. A resolved named signature
-is not reinterpreted as a raw byte pattern;
-an explicit record `Address` retains precedence. Genuine missing optional fields
-keep their existing null/skip results, while getter or selection errors stop
-before another section or address fallback is tried. These native callback
-boundaries translate C++ failures without replacing an already caught V8 error.
-Direct symbol lookup rejects embedded NUL in both binary and symbol names.
-An unresolved binary, pattern match, symbol or identifier keeps its null result;
-a real identifier-conversion error is propagated instead of becoming null.
-Native file enumeration retains its error-code policy: unavailable roots are
-skipped, permission-denied entries may be skipped, and other traversal errors may
-leave a partial list. Scanning checks the complete address
-range before byte access; this arithmetic check does not guarantee that the
-module remains mapped or readable. These are internal parsing/failure contracts,
-not replacements for the JavaScript GameData loader's documented format and
-selection rules.
+Native GameData helpers preserve the original V8 error when a property getter,
+branch or platform selection, or JSON parsing fails. Those errors stop traversal.
+Absent optional fields can still produce `null` or be skipped. Native callback
+boundaries translate C++ failures while preserving any earlier V8 exception.
+
+INI parsing preserves complete keys and creates checked own data properties.
+The signed 32-bit integer parser checks the full input for trailing bytes and
+range errors before committing its output. Module and symbol lookups reject
+embedded NUL in their names. Invalid `bigint` identifiers fail before symbol
+lookup. An explicit record `Address` takes precedence. Named signature resolution
+precedes byte-pattern fallback. Unresolved binary, pattern, symbol and identifier
+lookups return `null`. Conversion errors propagate to the caller.
+
+Native binary records have checked own `Name`, `Path`, `Address` and `Size`
+properties. The JavaScript facade exposes `Size` as `ByteCount` and preserves
+`bigint` addresses. Binary and file-list entries, callable options, the loaded
+file's `Path` and native manager exports also use checked own properties to
+bypass inherited setters. The public `GetPackagedGameDataRootPath` export remains
+available.
+
+Native file enumeration skips unavailable roots, may skip permission-denied
+entries and can return a partial list after other traversal errors. Scanning
+checks the entire address range before reading bytes. The caller still needs a
+module that remains mapped and readable. See [`memory/gamedata`](api/memory-gamedata.md)
+for the JavaScript loader's file format and selection rules.
 
 ### Native Translation Contracts
 
-Private translation text-file helpers reject empty/NUL-containing paths and
-translate C++ failures to `false`. Reads use bounded binary blocks and commit
-the output only after complete success, including successful empty-file reads.
-Writes check the byte count before stream-size conversion, create required parent
-directories, and check the flushed stream result. They retain truncating-write
-semantics: a failed write can leave a partial file, not an atomic replacement.
-The ensure helper preserves an existing path without overwriting it. Existing
-language-file keys and language-code spellings remain unchanged.
+Private text-file helpers reject empty paths and paths with embedded NUL. C++
+failures return `false`. Reads use bounded binary blocks and publish the full
+value only after success, including for an empty file. Writes check the byte
+count before converting it to the stream-size type, create required parent
+directories and check the stream after flushing. A failed truncating write can
+leave a partial file. The ensure helper leaves existing paths intact. All file
+I/O is synchronous, including best-effort creation of default configuration
+and server-override files.
 
-Native translation INI parsing stages phrase/default updates before committing
-them after a complete parse; a failed stream does not publish partial overrides.
-Alias configuration similarly retains built-in defaults when parsing fails.
-Malformed records still use the existing skip policy, and successful server
-overrides still merge with the main file. Raw paths containing NUL are rejected
-before lexical normalization can remove the invalid component; loading such a
-path yields empty file metadata/phrases with the selected default language.
-Language-state exports use checked own data properties and complete alias keys,
-so inherited setters do not intercept their construction. Native formatting
-stops on failed enumeration/getters/string conversion, preserves the original
-V8 error, and translates native C++ failures rather than returning partial text.
-Successful UTF8 conversion preserves complete strings, including embedded NUL;
-scanning resumes after inserted text for the same placeholder. Later keys still
-follow the original enumeration order and can match text inserted by earlier
-replacements. These are private native contracts, not a change to language
-selection precedence or file syntax.
+INI parsing stages phrase and default-language updates until the entire stream
+has been parsed successfully. Alias configuration keeps the built-in defaults
+if parsing fails. The loader skips malformed records and merges successful
+server overrides into the main file. It rejects paths containing NUL before
+normalization. A rejected path of this kind yields empty file metadata and
+phrases with the selected default language.
 
-Native translation phrase/file records and phrase-key arrays likewise use
-checked own data properties with complete dynamic names. The native
-`GetLanguages`, `GetLanguage`, `GetDefaultLanguage`, `GetFallbackLanguage`,
-`SetDefaultLanguage`, `LoadFile`, `GetPhrase`, `GetPhraseKeys`, and `GetText`
-callbacks contain C++ failures and preserve caught V8 errors. String reads
-validate UTF8 conversion before committing the complete value. Native
-`GetLanguage`/`GetPhrase` retain `null` for genuinely missing values, not for
-conversion/build failures. Updating the default language commits its resolved
-code before enabling the override. `GetPhraseKeys` reports an unrepresentable
-array size; `GetText` preserves a delegated formatting error before attempting
-to export text.
-Existing configuration/file IO remains synchronous, including best-effort
-creation of default configuration and server-override files.
+Formatting stops if enumeration, a getter or string conversion fails. It
+preserves the original V8 error and translates C++ failures before publishing
+a result. Successful UTF-8 conversion preserves complete strings, including
+embedded NUL. Each placeholder scan resumes after the inserted text. Keys are
+processed in enumeration order, so a later key can match text inserted by an
+earlier replacement.
 
-Native `HasPhrase` and `FormatText` also check UTF8 reads and contain native
-failures. The four successful phrase/language decisions remain boolean results;
-a missing phrase is resolved before inspecting its optional language argument.
-`FormatText` preserves a delegated formatting error before creating its result
-string. Translation installation retains all eleven callbacks and their runtime
-data, using checked own function properties rather than inherited setters.
+Language-state, phrase and file records and phrase-key arrays use checked own
+data properties with complete dynamic names. Installation publishes eleven
+native callbacks and their runtime data through checked own function properties.
+These callbacks translate C++ failures and preserve caught V8 errors. String
+reads check UTF-8 conversion before committing a value. `GetLanguage` and
+`GetPhrase` return `null` when the requested value is absent. `SetDefaultLanguage`
+commits the resolved code before enabling the override. `GetPhraseKeys` reports
+an array size that V8 cannot represent. `GetText` and `FormatText` propagate
+formatting errors before creating a result string.
+
+`HasPhrase` returns `false` for a missing phrase before inspecting its optional
+language argument. For an existing phrase, omitted or `undefined` language
+returns `true`. A supplied language string must resolve to a language with text
+for that phrase to return `true`. See [`translations`](api/translations.md) for
+the file format and public selection rules.
 
 ### Native String-Table And Download Contracts
 
-Native string-table property getters, property installation, descriptor builds,
-`GetAllStringTables`, `FindStringTable`, and `GetString` have matching V8/native
-error boundaries. Table names are staged from complete UTF8 input and reject
-embedded NUL before native C-string lookup. Genuine missing tables and invalid
-string indexes retain `null`; failed conversion or result construction is not
-reported as absence. Enumeration writes checked own array elements. The five
-enumerable read-only, non-deletable native properties retain their selectors and
-exact `bigint` address. Descriptors borrow the engine-owned table; these checks
-neither extend its lifetime nor detect stale addresses after table destruction.
-Discard descriptors before teardown and reacquire them after recreation.
+String-table installation, native getters, descriptor construction and the
+`GetAllStringTables`, `FindStringTable` and `GetString` callbacks translate C++
+failures and preserve caught V8 errors. Table names preserve complete UTF-8 input
+and reject embedded NUL before native lookup. Nullable reads return `null` for
+absent tables or indices outside the table. Malformed input and failures during
+conversion or result construction propagate as errors. Enumeration creates
+checked own array elements. The five native properties remain enumerable,
+read-only and non-configurable. The table address is an exact `bigint`.
+Descriptors borrow the engine-owned table. Discard them before teardown and
+reacquire them after the table is recreated.
 
-Required-string index validation, required reads, string insertion, acquiring the
-downloadables table, string-array construction, and the downloadable table/list,
-tracked-list and index callbacks also translate native failures through matching
-V8 boundaries. Invalid-index diagnostic conversion retains an existing JavaScript
-exception. Required reads keep their nonnegative integral native-int contract
-and throw for missing/null/empty entries. Insertion validates complete UTF8/NUL
-input before the SDK call, retaining both SDK `AddString` signatures and results.
-Download-path normalization and private lookup/insertion helpers reject embedded
-NUL before filesystem or native C-string use. Result arrays use checked own indexed
-data properties; construction failures are not partial successful snapshots.
-Tracking allocation can fail after an irreversible engine insertion; no rollback
-or new table-lifetime guarantee is implied.
+Required reads accept nonnegative integers within the native `int` range.
+They throw for absent tables and missing, null or empty entries. If converting
+an invalid index for diagnostics throws, that exception is preserved. String
+insertion validates UTF-8 and rejects NUL before calling the appropriate SDK
+`AddString` signature. Download-path normalization, lookup and insertion reject
+NUL before filesystem or native string use. Downloadable queries and mutations
+translate C++ failures and preserve existing V8 exceptions. Result arrays use
+checked own data properties and publish only after construction succeeds.
+A tracking allocation can fail after the engine has already added the entry.
 
-Downloadable presence/add/untrack/directory/restore callbacks and their installer
-have matching V8/native failure boundaries. Paths are fully decoded and reject
-NUL before transformation or mutation. Untracking a directory and restoration
-bound the tracking-list size to the native signed-int count before mutation.
-Directory traversal remains best-effort with error-code entry skips and iterator
-failure stops; collected candidates are sorted and deduplicated before SDK calls.
-No transactional rollback, full filesystem snapshot or asynchronous traversal is
-introduced. Installation defines checked own data properties and preserves the
-ten callback bindings, runtime data and exact engine `downloadables` spelling.
+Directory untracking and restoration validate the tracking-list size against
+the native signed `int` range before modifying state. Directory traversal runs
+synchronously. It can skip individual entries and stop on iterator failure.
+Collected paths are sorted and deduplicated before SDK calls. Individual engine
+insertions stay in effect if a later operation fails. Installation preserves the
+ten downloadable callback bindings, their runtime data and the engine's exact
+`downloadables` table name. See [`stringtables`](api/stringtables.md) and
+[`stringtables/downloads`](api/stringtables-downloads.md) for public results and
+lifetime.
 
 ### Native GameRules Contracts
 
-The game-rules BigInt-address builder also preserves caught V8 failures and
-translates native failures; successful addresses retain the exact unsigned
-`uintptr_t` to `uint64_t` conversion, including `0n` for a null address. This
-validates result construction, not the lifetime or accessibility of engine memory.
+GameRules callbacks translate C++ failures and preserve caught V8 errors.
+Address results use an exact unsigned `uintptr_t` to `uint64_t` conversion,
+with `0n` for a null address. The caller must ensure that engine memory remains
+live and accessible.
 
-Game-rules property-name, offset and address helpers, metadata construction and
-the integer, boolean, character and floating-point accessors and string-address
-getter retain matching V8/native failure frames.
-Names use full-length UTF-8, reject embedded NUL and commit outputs only on
-success; pure send-table lookup stages the record before moving it to its output.
-The property-info builder defines the same nine PascalCase own data properties.
-Its recursive collector reports failure and checks own indexed array writes;
-the sole external caller stops before publishing an incomplete result. Existing
-null-child/depth-32 traversal skips and signed-int offset skips remain unchanged,
-while array-index exhaustion is reported instead of silently truncating success.
-These scalar getters reuse the checked byte-copy reader, including complete
-representable-range validation. Integer, boolean, character and floating-point
-setters validate the full field range and input before byte-copying a write.
-Delegated V8 failures stop before mutation, and checked result construction
-precedes publication. Integer results remain Numbers through 32 bits and exact
-BigInts for 64 bits; both 64-bit numeric converters require lossless BigInt input.
-The character setter checks the full UTF-8 byte count, accepts exactly one byte
-(including a single NUL) and rejects multibyte or NUL-plus-trailing data.
-The string-address getter validates the address field, not the pointee length.
-These checks do not provide mapping, permissions, object-lifetime, native scalar
-representation, send-table snapshot or actual property-width validation.
+Property names preserve full UTF-8 input and reject embedded NUL. Metadata
+lookup commits its output only after success. Each property-info record has
+nine checked PascalCase own data properties. Recursive collection visits depths
+through 32 and skips null children and offsets outside the signed `int` range.
+Array-index exhaustion or an own indexed write failure stops the caller before
+it publishes the result.
 
-Game-rules inline-buffer, stored-address and Vector/float-component helpers also
-retain matching V8/native failure frames. Buffer scans/copies validate the full
-claimed maximum/capacity, and stored-address access uses checked scalar byte copies.
-Both C-string setters decode full UTF-8 and reject embedded NUL before writing;
-string-address text and its field range are validated before map access, then a
-non-throwing string swap replaces the stored text before its address is written.
-Vector conversion stages its output; whole-Vector writes retain alignment checks
-and validate the full representable range before native assignment. The view
-builder checks each V8 result immediately, creates its exact BigInt Address as an
-own data property and stops before publishing a partial failed view. Live float
-metadata retains alignment/full-range checks and scalar byte-copy access.
-These remain borrowed engine fields: no mapping, lifetime, access-fault rollback
-or multi-write atomicity is established.
+Scalar getters use checked byte copies over the full representable range.
+Integer, boolean, character and floating-point setters validate the input and
+the field range before writing. Integer results use `number` through 32 bits
+and `bigint` at 64 bits. Both 64-bit setters require a lossless `bigint`. The
+character setter accepts exactly one UTF-8 byte, including a single NUL. The
+string-address getter checks the address field. The referenced string must
+have its own valid storage. Select the accessor for the field width and
+representation on the active SDK and use live storage with the permissions
+required by the operation.
 
-Color-component and object-float parsing likewise preserve JavaScript errors and
-translate native exceptions in matching failure frames. Output components are
-committed only after validation; Color and Interval setters stage all components
-before checking the complete representable destination range and assigning.
-Live color-byte metadata requires a non-null External address and a complete
-representable scalar range. Its reads/writes use byte copies; byte writes retain
-the strict integer-Number contract from 0 through 255. Color, Interval and
-Quaternion builders validate whole SDK extents before taking member addresses,
-check each V8 result and install an own exact BigInt Address, never an inherited
-setter. Failed installation does not publish a partial successful view. The
-original SDK layouts, alignment and borrowed-storage lifetime obligations remain.
+Inline string scans and copies check the full declared bound or capacity.
+Stored addresses use checked scalar byte copies. Both C-string setters decode
+full UTF-8 input and reject embedded NUL. The string-address setter validates
+text and field range before accessing the backing map. A nonthrowing swap
+replaces the retained string before its address is written to the field.
 
-The remaining GameRules queries and Quaternion/Edict handlers use matching
-V8/native-exception failure frames and check delegated results before publishing.
-Quaternion writes validate all four finite-float components before checking
-destination alignment and the complete representable SDK range, then assigning.
-Edict field reads/writes check the complete address-sized range before byte
-copies; field alignment is not required. Null, free or unresolved Edicts still
-produce the getter's null result. The nullable setter preserves native lookup
-results, including a null address with successful true status. These checks do
-not validate actual capacity, pointee lifetime, mapping or protect against OS faults.
-The function installer checks each native function/name/property result and
-defines own data properties with the original callback and runtime data.
-All 47 registrations keep their names and order. The first failure stops
-installation; already defined properties are not rolled back.
+Vector conversion stages its output. Whole-Vector assignment checks alignment
+and the full representable SDK range. Live float components also check alignment
+and their full range and use scalar byte copies. The view builder checks each
+V8 result and defines `Address` as an exact `bigint` own property before
+publishing a complete view.
+
+Color and Interval setters stage all components before checking the destination
+range and assigning. Live color-byte operations require a non-null V8 External
+address and a complete representable byte range. They use byte copies and accept
+only integer `number` values from 0 through 255 on writes. Color, Interval and
+Quaternion views validate the whole SDK extent before taking member addresses.
+Their builders check each V8 result and define an exact `bigint` `Address` as an
+own property. A failed view build stops before publication.
+
+Quaternion writes validate four finite-float components, then check alignment
+and the full SDK range before assigning. Edict fields use byte copies over the
+complete address-sized range and can be unaligned. Getters return `null` for
+null, free or unresolved Edicts. The setter can write a null address and return
+`true`. Views borrow engine storage. Range checks establish address arithmetic
+bounds only, so callers must honor the SDK layout and storage lifetime. Writes
+can take effect individually before a later step fails.
+
+The installer checks each function, name and property result. It creates own
+function properties in the established order for all 47 registrations. The
+first failure stops installation and leaves earlier properties in place. See
+[`engines/gamerules`](api/engines-gamerules.md) for the public contracts.
 
 ### Native Studio Contracts
 
-Studio model records, address publication and primitive property accessors use
-matching V8/native-exception failure frames. Handle conversion stages output;
-model methods check delegated results before publishing. Handle/method fields
-and exact BigInt addresses use checked own data-property installation, without
-inherited setters. SDK handle widths, invalid-sentinel behavior and old-console
-method availability are unchanged. Float/signed-integer accessors validate
-alignment and complete representable scalar ranges before scalar byte copies.
-Conversion failures stop before writes. Null C-string addresses remain valid
-null results, distinct from metadata/conversion failures. These checks do not
-validate actual storage extent, mapping, lifetime or protect against OS faults.
+Studio bindings translate C++ failures and preserve caught V8 errors. Handle
+conversion stages its output and model methods check delegated results before
+publishing. Model records install checked own properties for handles, methods
+and exact `bigint` addresses. Handle widths, invalid sentinels and method
+availability follow the selected SDK. Primitive accessors check alignment
+and complete scalar ranges before copying bytes. Failed conversion stops a
+write. A null C-string address returns `null`. Metadata or conversion errors
+propagate.
 
-Studio math and bone view constructors check alignment and complete representable
-fixed-record ranges before field access. Integer arrays check count multiplication
-and nonempty byte ranges, retaining the nonnull zero-count policy. Address
-extraction stages lossless BigInt output; header/hitbox-set/sequence resolution
-checks fixed-record ranges. Checked own-property installers attach matrix rows
-and bone nested views/methods only after delegated success. Failures stop
-construction; numeric checks do not validate SDK relative offsets, actual storage,
-mapping or lifetime.
+Math, bone, bone-controller, hitbox, attachment, header and sequence builders
+check fixed-record range and alignment before field access. Integer arrays
+check count multiplication and the full nonempty range. Their input addresses
+must be non-null even when the count is zero. Address extraction stages its
+lossless `bigint` output. Matrix rows, nested vectors and child views or methods
+are attached as checked own properties after delegated construction succeeds.
 
-Studio bone-controller, hitbox and attachment builders apply the same failure
-frames and aligned whole fixed-record range checks before SDK field access.
-Nested hitbox vectors and attachment matrices use checked own-property installs.
-Unsigned integer accessors preserve strict uint32 conversion and validate scalar
-alignment/ranges before byte-copy reads/writes. Collection index/operation helpers
-stage successful outputs; header resolution propagates delegated exceptions
-before constructing fallback diagnostics. These checks do not validate relative
-offsets, string capacities, actual storage, mappings or borrowed lifetimes.
+Unsigned integer accessors retain strict `uint32_t` conversion. Signed scalar
+accessors use integral `number` values through 32 bits and exact `bigint` for
+64-bit values. Collection index and operation helpers stage successful outputs.
+Header, hitbox-set and sequence resolution propagate delegated exceptions before
+constructing fallback diagnostics.
 
-Studio hitbox-set builders validate whole aligned, representable fixed records
-and install methods as checked own properties. Indexed model/header callbacks
-check delegated results before SDK access or publication, retaining null results
-for out-of-range indexes. Nested hitbox lookup checks the set record before the
-SDK reads its count. Hitbox enumeration checks count multiplication and nonempty
-table alignment/ranges before iteration, then installs checked own array entries.
-Empty tables do not resolve a first element. Hitbox-set/sequence resolution
-preserves delegated errors before fallback diagnostics. Numeric checks still do
-not establish SDK-relative-offset validity, storage extent, mapping or lifetime.
+Indexed model and header callbacks return `null` for out-of-range indices and
+stop on delegated failure before SDK access or publication. Nested hitbox
+lookup validates the aligned set record before reading its count. Hitbox
+enumeration checks count multiplication and nonempty table alignment and range.
+Array entries and methods are written as checked own properties.
 
-Studio header collections apply count-to-byte overflow and aligned representable
-nonempty-table checks for all five record families. Own entries/methods and
-operation metadata are checked before publication; empty tables do not resolve
-their first record. Sequence animation lookup validates dimensions, index
-arithmetic, relative-address arithmetic and the representable aligned short-table
-prefix through the selected element before SDK access. Weight lookup checks the
-whole header/selected-float ranges and reads scalar bytes. Borrowed SDK storage
-and valid relative offsets remain preconditions; numeric checks prove neither.
+All five header collection families check count-to-byte overflow and nonempty
+table alignment and range. Empty tables skip first-record lookup. The builders
+verify operation metadata and own entries before publication. Sequence animation
+lookup checks dimensions, index and relative-address arithmetic, and the aligned
+table range through the selected `short` before calling the SDK. Weight lookup
+checks the whole header range and selected `float` range before copying scalar
+bytes.
 
-Studio Header/Sequence builders check complete fixed-record ranges before field
-access and install checked own vector members/methods. Sequence header lookup
-uses checked signed relative-address arithmetic; its resulting header is validated
-by the header builder. Signed SDK scalar accessors check complete ranges, copy
-scalar bytes and commit writes only after conversion: up-to-32-bit values use
-integral Numbers, while 64-bit values use exact BigInts. V8 failures propagate
-before fallback diagnostics without returning partial records. Live readable or
-writable SDK storage and valid relative offsets remain caller preconditions.
+Sequence header lookup checks signed relative-address arithmetic and passes the
+resulting address to the header builder for range validation. Views borrow SDK
+storage. Correct relative offsets, string capacities, record extents and access
+permissions remain requirements when using them.
 
-Studio cache lookup/reference/header callbacks contain V8 and C++ exception
-boundaries. Lookup strings reject embedded NUL bytes before the SDK call. A small
-noncopyable owner immediately holds a FindMDL reference until result publication;
-failed publication attempts one native release, logging cleanup exceptions without
-replacing the original failure. Cache exports and SDK data-type constants use
-checked own properties and retain their branch-specific availability. The compiled
-cache-reference fixture tests the actual owner with a fake SDK on 32/64-bit targets;
-neither it nor the source-contract audit exercises a live V8/engine cache.
+Cache lookup strings reject embedded NUL before the SDK call. A noncopyable
+owner holds a `FindMDL` reference until result publication. If publication
+fails, the owner attempts one native release and logs cleanup exceptions while
+preserving the original error. The compiled cache-reference fixture exercises
+that owner with an SDK double on 32-bit and 64-bit targets.
 
-Studio model-type/flag constants and invalid indexes also use checked own data
-properties. Their installer contains V8/C++ failure boundaries while preserving
-selected-SDK numeric values and conditional flag availability.
+Cache exports and SDK data-type constants, model-type and flag constants, and
+invalid indices use checked own properties. Numeric values and availability
+follow the selected SDK. See [`studio`](api/studio.md) and
+[`studio/cache`](api/studio-cache.md) for public results and reference ownership.
 
 ### Native Physics Contracts
 
-Physics receiver resolution reads public `Address` BigInts instead of treating a
-JavaScript object as a numeric address. Address getters, entity-object resolution,
-and the gravity ConVar query preserve V8 failures and translate C++ exceptions.
-Entity-object enumeration stages matching objects and commits its output once;
-native counts and lists must remain stable on the game thread during each snapshot.
-Physics vector/angle, strict scalar and operation-metadata conversions likewise
-contain V8/C++ failure boundaries and commit outputs only after validation.
-Live component getters validate external metadata and propagate failures after
-SDK queries before publishing position, angle, velocity, inertia or mass-center values.
-Live component setters preserve untouched transform/velocity components, use
-non-teleporting position updates and reject writes to inverse inertia/mass center.
-Setter and record-construction boundaries preserve V8 failures and translate C++
-exceptions; native accessor installation and own data-property publication are
-checked before returning a record, without invoking inherited setters. SDK mutations
-remain immediate and are not rolled back after a later failure.
-Inverse-inertia/mass-center builders and object boolean/numeric state callbacks
-also contain V8/C++ failure boundaries. Queries stage SDK values before V8
-allocation/publication; setter defaults, strict conversions, enum bounds and
-optional sphere-radius capability detection retain their existing contracts.
-GameData address callbacks and inertia/position/velocity record queries also
-propagate V8/C++ failures; null game data remains `0n`, with strict native-width
-BigInt updates. Position options stop at the first getter failure, preserving
-successful read order and positional overrides. The setter may query current
-pose before validating inputs, but mutates only after successful parsing.
-Velocity parsing stages both values before committing caller-owned outputs,
-preserving omitted components and ordinary argument-failure diagnostics.
-Velocity mutation, force/torque, vector-transform and collision/contact-recheck
-callbacks likewise propagate V8/C++ failures before reporting success or publishing
-a result. Contact queries check own `Hit`/`Point`/`Object` publication without
-inherited setters; the point is a snapshot and absent contacts remain nullable.
-Wrapping a contact object does not validate or extend its borrowed native lifetime.
-Collide-address/name/inverse-mass/energy queries, trigger/hinge updates and debug
-output also contain V8/C++ failure boundaries. Physics-object construction checks
-nested views, callback metadata, function creation and own field/method publication,
-preserving SDK-specific availability, registration order, defaults and null collide
-addresses (`0n`). These checks do not roll back native mutations or extend lifetimes.
-Environment gravity metadata/accessors/builders, gravity/air-density operations and
-active-object queries/lookup also propagate V8/C++ failures. Component edits preserve
-untouched gravity values and SDK-specific call signatures. Active-object enumeration
-rejects negative counts/null entries, installs own array indexes and returns only a
-complete array; empty lists and nullable entity lookups keep their existing meaning.
-SDK counts and borrowed lists must remain stable while they are being enumerated.
-Environment simulation queries, factories and method installers contain the same
-failure boundaries. Failed conversions, SDK calls or wrapping stop before nullable
-lookup results or completed wrappers are published. Environment construction checks
-own `Index`/`Address`/`Gravity` fields and every available own method, preserving the
-strict BigInt address contract, required-lookup behavior and SDK registration order.
-Foreign addresses still require valid live native storage; no ownership is acquired.
-Entity-object callbacks, object/interface address factories and interface access
-likewise stop on V8/C++ failures before returning nullable results or wrappers.
-Entity-object arrays check count narrowing/null entries and own indexed publication.
-Interface wrappers check own BigInt `Address` and method installation; their method
-still resolves the live SDK interface rather than dispatching through foreign storage.
-Read-only interface access, strict BigInt inputs and borrowed lifetimes are unchanged.
-Physics module installation checks own function creation/publication and the live
-interface accessor, preserving registration order and runtime/undefined callback data.
-Installation failures propagate but do not roll back fields already installed.
-The physics source-contract test checks these boundaries and rejected mutations,
-not live V8/SDK storage validity, synchronization, or native object lifetime.
+Physics callbacks preserve caught V8 errors and translate C++ failures. Receiver
+resolution reads the public `Address` as a `bigint`. Vector, angle, strict scalar
+and operation-metadata conversions stage their outputs until validation succeeds.
+Native record builders check accessor and own-property installation. Entity-object
+enumeration stages the complete result and needs stable SDK counts and lists on
+the game thread.
+
+Live component getters validate external metadata before invoking the SDK and
+check results before publishing. Position and velocity component setters preserve
+untouched components. Position component writes use non-teleporting updates.
+Inverse inertia and mass center are read-only. SDK mutations take effect immediately
+and can remain in effect after a later error.
+Object queries stage SDK values before V8 allocation. Setters enforce their
+strict conversions and enum bounds, with selected-SDK availability for features
+such as sphere radius. A null GameData address is `0n`. Updates require a `bigint`
+that fits the native address width. Position options stop at the first getter
+failure, in their established order with positional overrides. A setter may
+read the current pose before input validation. It mutates only after successful
+parsing. Velocity parsing stages both vectors before committing outputs and
+preserves omitted components.
+Velocity, force, torque, vector-transform and collision or contact operations
+check delegated results before publication. Contact queries publish checked own
+`Hit`, `Point` and `Object` fields. `Point` is a detached snapshot. `Object`
+borrows the contacted object and is `null` when the SDK supplies none. A null
+collide address is `0n`. Physics-object construction checks nested views,
+callback metadata, function creation and own field and method publication.
+Availability and registration order follow the selected SDK.
+Environment gravity edits preserve untouched components and use the selected
+SDK's call signature. Active-object enumeration rejects negative counts and null
+entries, checks own array indices and returns only a complete array. An empty
+list returns an empty array. Optional entity lookups can return `null` on absence.
+Conversion, SDK and wrapping failures propagate. Environment construction checks
+own `Index`, `Address` and `Gravity` fields and each available method. Wrapping a
+foreign `bigint` address borrows storage. The caller must supply a live object.
+Entity-object arrays validate count narrowing and null entries before checked
+own indexed publication. Interface wrappers publish a `bigint` `Address` and
+invoke methods through the current SDK interface. Module installation checks
+each own function and the read-only interface accessor, preserving registration
+order and runtime or `undefined` callback data. A failure leaves earlier fields
+in place. The source-contract test exercises failure-boundary checks through
+source mutations. See [`physics`](api/physics.md) for live-object usage and
+lifetime requirements.
 
 ### Native Manager Contracts
 
-Autodoc discovery and plugin name/selector parsing, list queries and record construction
-also contain V8/C++ failure boundaries. Ordinary autodoc empty fallbacks remain empty;
-enumeration failures do not publish partial lists. Plugin parsers commit validated outputs,
-and plugin arrays/records use checked own properties instead of inherited setters.
-Their source-contract tests cover these paths and mutations, not live V8/SDK execution.
+Autodoc discovery, plugin selector parsing and list construction translate C++
+failures and preserve caught V8 errors. Autodoc can return an empty result for
+an ordinary miss. Enumeration failures stop before publishing a partial list.
+Plugin parsers commit validated values, and list and record builders publish
+checked own properties.
 
-Plugin/extension lifecycle callbacks check failures around parsing and manager calls
-before publishing results; these boundaries do not roll back lifecycle side effects.
-Extension lists use checked own indexes and retain strict string selectors. External
-resource runtime, positive integer `Handle` and required-string parsing preserve V8
-errors and commit outputs only on success; `Handle` reads still allow existing getters.
-The core runtime's empty plugin name remains valid. These checks do not extend lifetimes.
+Plugin and extension lifecycle callbacks check parsing and manager-call results
+before publishing a value. Earlier lifecycle side effects can remain after a
+later error. Extension selectors are strings, and extension arrays use checked
+own indices. Native resource parsing validates the runtime, positive integer
+`Handle` values and required strings before committing outputs. Reading
+`Handle` can invoke an existing getter, whose exception is preserved. The core
+runtime accepts an empty plugin name. See [`plugins/manager`](api/plugins-manager.md)
+and [`extensions`](api/extensions.md) for lifecycle and ownership rules.
 
 ### Native External-IO Contracts
 
-External optional string/boolean/signed-integer parsing and SOCI parameter conversion
-also preserve V8 errors across nested parsers and contain C++ exceptions. Optional
-nullish string arguments clear their output; nullish optional properties retain defaults.
-Validated outputs and complete SOCI parameter collections are committed only on success.
-SOCI retains positional arrays and own named keys, existing getter order, finite numbers,
-lossless signed 64-bit BigInts and SQL null indicators. Signed 64-bit results stay BigInt.
-Source-contract mutation tests are not live V8, database, worker or callback execution.
+Optional argument parsers and SOCI parameter conversion preserve nested V8 errors
+and translate C++ failures. A nullish optional string argument clears its output.
+Nullish optional properties retain defaults. Parsers publish only validated outputs
+and complete SOCI parameter collections. SOCI accepts positional arrays and own named
+keys in their established getter order. It retains finite `number` values, lossless
+signed 64-bit `bigint` values and SQL null indicators. Signed 64-bit result values
+are `bigint`.
 
-Shared request-mode parsing and dispatch also check V8/C++ failures before admission
-and result publication; `Options` and `Callback` remain mandatory in both execution modes.
-The runtime accepts requests only from its live root or registered plugin contexts;
-rejected contexts start no worker and retain no callback.
-The game-thread result converter checks the stored result type and converted V8 value.
-SOCI session lookup remains game-thread-owned without waiting on a worker's mutex.
-SOCI row construction uses complete column names and checked own properties, preserving
-64-bit BigInts and rejecting incomplete rows without invoking inherited setters.
-These boundaries add no request rollback, native lifetime or cancellation guarantee.
+Requests require `Options` and `Callback` in both execution modes. Dispatch admits
+work only from a live root or registered plugin context. A rejected request leaves
+no worker or callback registered. Result conversion checks the stored type and the
+converted V8 value on the game thread. Completed native work can remain in effect
+if result publication fails.
 
-SOCI Connect/Close/Execute/Query callbacks include argument parsing in their native
-exception boundaries. Backend registration is synchronized once across workers;
-Connect validates the V8 handle before checked registry insertion, while Close validates
-its boolean result before removing only the matching session entry. Close's explicit
-session cleanup and statement execution stay on workers. Query builds checked own indexes
-and publishes an array only when every row succeeds; this does not roll back database work.
+SOCI session lookup is game-thread-owned and avoids taking the worker's session
+mutex. Backend registration synchronizes once across workers. `Connect` validates
+its V8 handle result before registry insertion. `Close` validates the boolean result
+before removing only the matching session entry. Explicit session cleanup and
+statement execution run on workers. Query results use complete column names and
+checked own row and array properties. The callback receives the array only after
+every row is built successfully.
 
-Backend-name, generated-ID, sequence, Begin/Commit/Rollback, Reconnect and IsConnected callbacks also contain
-parsing and dispatch failures. Their single-value converters remain under shared result
-validation, preserving text, signed 64-bit BigInts and booleans. Their operation lambdas
-lock sessions on workers and release locks before callback delivery; request order is not promised.
+Backend-name, generated-ID, sequence, transaction, reconnect and status callbacks
+use shared result validation for text, signed 64-bit `bigint` values and booleans.
+Workers release session locks before callback delivery. Callers must coordinate
+dependent requests because completion order can vary.
 
-Socket connection lookup contains native exceptions and preserves V8 failures before
-registry access, including handle getters. It remains game-thread confined without waiting
-for the socket mutex or native IO; workers retain the connection and validate handle state.
-
-All four socket callbacks also contain parsing/dispatch failures. Send validates byte
-snapshots before admission. Connect validates its JS handle before non-replacing registry
-insertion; Close validates its boolean before matching-entry removal. Same-direction IO
-locks stay on workers and are released before callbacks; completed IO is not rolled back.
+Socket lookup propagates handle-getter and parsing failures before reading the
+registry. Lookup is game-thread-confined and avoids the socket mutex and native
+I/O. Workers retain the connection and check its handle state. `Send` validates
+the byte snapshot before admission. `Connect` validates the JavaScript handle
+before inserting a new registry entry. `Close` validates its boolean result
+before removing only the matching entry. Same-direction I/O locks stay on workers
+and are released before callbacks. See [`soci`](api/soci.md) and
+[`socket`](api/socket.md) for request, lifetime and completion behavior.
 
 ## Code Style
 
-All C++, JavaScript, scripts, examples and generated source must follow
-[CODE_STYLE_GUIDE.md](../CODE_STYLE_GUIDE.md).
+[CODE_STYLE_GUIDE.md](../CODE_STYLE_GUIDE.md) governs project-owned source,
+scripts, templates, generated source and executable documentation. The repository's
+ownership and compatibility exceptions apply before formatting.
 
-Practical defaults for SourceJS:
-
-- Use tabs for code indentation.
-- Use K&R / 1TBS braces, with braces on every branch.
-- Use west const for simple C++ scalars and adjacent const for compound types:
-  `const int nSize`, `Type const& Value`, `Type const* pValue`.
-- Use explicit systems-style names such as `unSize`, `strName`, `vecBytes`,
-  `bEnabled`, `m_unField`.
-- Use explicit C++ types by default; use `auto` only for approved iterator,
-  range, complex-pointer, domain-value, and lambda cases. Keep ownership-bearing
-  types explicit.
-- Keep files ordered top-to-bottom by dependency: includes/configuration, aliases
-  and layout types, constants, dependent types and constant/trivial state, leaf
-  helpers, lower-to-higher implementations, orchestration and entry points.
-- Generated code and generated examples must follow the same style.
+Keep dependency order visible from includes and aliases through data layout,
+constants, helpers and entry points. Use tabs and K&R / 1TBS braces in source.
+Name values using their actual categories, such as `unSize`, `strName`, `vecBytes`,
+`bEnabled` and `m_unField`. In C++, use west `const` for simple scalars and keep
+compound qualifiers next to the type they qualify (`const int nResult`,
+`Type const& Value`, `Type const* pValue`). Use the guide's specific cases for
+`auto` and keep ownership-bearing types explicit.
 
 ## Runtime Layout
 
-The packaged install layout is:
+Install the package under the game's directory. Each build supplies the VSP binary
+for its target platform. The following tree shows the shared layout and both
+possible binary names.
 
 ```text
 game/
@@ -524,8 +452,11 @@ game/
         sourcejs/             # packaged branch-aware module data
       docs/
         sourcejs/             # installed project and API documentation
-      extensions/             # empty in the runtime ZIP; install compiled extensions here
-      gamedata/               # managed startup snapshot and custom GameData
+      configs/                # SourceJS configuration and authorization files
+      extensions/             # install compiled extensions here
+      gamedata/               # GameData location for the runtime and server additions
+      logs/                   # populated by SourceJS at runtime
+      LICENSE
       package-manifest.json
       packages/
         sourcejs/             # canonical CommonJS SDK
@@ -533,22 +464,16 @@ game/
         server-administration/
         server-protection/
         disabled/
-  cfg/
-    sourcejs/
-  logs/
-    sourcejs/
-  resource/
-    sourcejs/
-  sound/
-    sourcejs/
+      translations/           # SourceJS translation catalogs
 ```
 
-The `.vdf` can start as:
+The installed `addons/sourcejs.vdf` uses the binary path without a platform
+extension.
 
 ```text
 "Plugin"
 {
-    "file" "addons/sourcejs/bin/sourcejs"
+	"file"	"addons/sourcejs/bin/sourcejs"
 }
 ```
 
@@ -556,33 +481,30 @@ The `.vdf` can start as:
 
 ```text
 src/sourcejs/
-  SourceJSPlugin.cpp          # IServerPluginCallbacks and sjs ConCommand
-  Application.cpp             # lifetime coordinator
-  EngineInterfaces.cpp        # engine/game interface lookup
-  V8Runtime.cpp               # V8 platform, isolate, context and callbacks
-  SourceSDKKeyValues.cpp      # direct selected-SDK KeyValues adapter
-  modules/ModuleBindings.cpp  # Native V8 modules
-  PluginManager.cpp
-  ExtensionManager.cpp
-  CommandDispatcher.cpp
-  RuntimePaths.cpp
-  public/ISourceJSExtension.h
+  SourceJSPlugin.cpp           # IServerPluginCallbacks and sjs ConCommand
+  Application.cpp              # runtime lifecycle
+  EngineInterfaces.cpp         # engine/game interface lookup
+  V8Runtime.cpp                # V8 platform, isolate, context and callbacks
+  modules/ModuleBindings.cpp   # native V8 modules
+  SourceSDKKeyValues.cpp       # selected-SDK KeyValues adapter
+  PluginManager.cpp            # JavaScript plugin loading and lifecycle
+  ExtensionManager.cpp         # native extension loading and lifecycle
+  CommandDispatcher.cpp        # command dispatch
+  RuntimePaths.cpp             # installed runtime paths
+  public/ISourceJSExtension.h  # native extension ABI
 ```
 
-One `sourcejs` binary exports the VSP interface and contains the V8 host. Plugin
-isolation and extension lifecycle are managed inside that binary, without a
-separate loader/core pair.
+The `sourcejs` module exports the VSP interface. It also hosts V8, manages
+per-plugin contexts and coordinates the native extension lifecycle.
 
 ## SDK Branch ABI
 
-Every target links only libraries from its selected `hl2sdk` checkout. CMake
-rejects platform/architecture pairs not supported by that branch: L4D2 is x86
-only, while TF2 and other dual-ABI branches build both where their pinned SDK
-contains complete server libraries. Source 2 branches without a VSP interface
-are excluded. There is no cross-game x64 provider and no local tier
-implementation. CS:GO remains x86: its pinned SDK contains some Linux x64
-client libraries, but no complete x64 server tier set, so SourceJS neither
-configures nor publishes that target.
+Each target gets its SDK libraries from the selected `hl2sdk` checkout. CMake
+checks the [supported platform and architecture matrix](sdk-support.md). L4D2
+and Source 1 CS:GO targets are x86. TF2 and other dual-ABI branches supply both
+architectures where the pinned SDK has complete server libraries. CS:GO's Linux
+x64 client libraries do not provide the required x64 server tier libraries.
+SourceJS requires the Source 1 VSP interface.
 
 `SourceSDKKeyValues.cpp` is a thin adapter over the selected branch's
 `KeyValues`, `IFileSystem` and `CUtlBuffer` APIs. Tree operations,
@@ -590,63 +512,59 @@ configures nor publishes that target.
 from that same branch's `tier1` library, preserving branch-specific signatures
 and behavior.
 
-For GNU C++20, CMake derives a generated `utlsymbol.h` include overlay from the
-selected checkout and adds an explicit `CUtlSymbol` conversion to the old
-inline `HasElement` comparison when needed. This resolves C++20 comparison
-rewriting without changing the SDK checkout, replacing Valve types, or linking
-code from another branch.
+For GNU C++20, CMake generates a `utlsymbol.h` include overlay from the selected
+checkout when the old inline `HasElement` comparison needs an explicit
+`CUtlSymbol` conversion. The build uses the generated header and leaves the SDK
+checkout intact.
 
-`IServerTools` is declared only by the selected branch's
-`toolframework/itoolentity.h`. Its `VSERVERTOOLS_INTERFACE_VERSION` therefore
-resolves to `VSERVERTOOLS001` on L4D2 and `VSERVERTOOLS003` on current TF2,
-including the branch-specific entity pointer signatures. SourceJS does not
-declare a local interface vtable or force a shared version string.
+The selected branch's `toolframework/itoolentity.h` defines `IServerTools`
+and its branch-specific entity pointer signatures. Its
+`VSERVERTOOLS_INTERFACE_VERSION` is `VSERVERTOOLS001` on L4D2 and
+`VSERVERTOOLS003` on the pinned TF2 branch. SourceJS uses those declarations
+and version strings directly.
 
-`require("engines/server")` returns the SDK-specific native module directly.
-`GetServer()` exposes the engine-owned live `IServer` object and its `IClient`
-objects without a JavaScript wrapper or snapshot. Branches that publish
-`IVEngineServer::GetIServer()` call that method directly. L4D2 resolves the same
-engine-owned singleton using `sdktools.games` from the managed GameData snapshot.
+`require("engines/server")` returns the selected SDK's native V8 module.
+`GetServer()` publishes a borrowed wrapper for the live engine-owned `IServer`.
+The server wrapper exposes live `IClient` objects. SourceJS calls
+`IVEngineServer::GetIServer()` directly where the selected SDK provides it. L4D2
+resolves the singleton using `sdktools.games` from the managed GameData snapshot.
 Linux resolves `Signatures.sv`.
 Linux x86 reads `linux`; Linux x64 prefers `linux64` and falls back to `linux`.
 Windows x86 validates the GameData `Keys.CreateFakeClient_Windows` pattern and
 reads `Offsets.sv.windows`. The loader checks stream failures before passing
 comment-stripped text to the selected SDK parser. Windows x86 checks readable
-committed ranges and offset arithmetic
-before copying the vtable slot or signature bytes; these checks do not extend
-the engine-owned objects' lifetime or prevent concurrent memory changes.
-If the branch file cannot be loaded or lacks the required library/signature,
-the resolver attempts `engine.ep2.txt` from the same GameData source. L4D2 Windows x86 requires
-its branch-specific signature and does not use that fallback. macOS is not a
-supported build target.
+committed ranges and offset arithmetic before copying the vtable slot or
+signature bytes. The engine retains ownership and can change that memory.
+If the branch file cannot be loaded or lacks the required library or signature,
+the resolver attempts `engine.ep2.txt` from the same GameData source. L4D2 Windows
+x86 requires its branch-specific signature. Builds target Windows and Linux.
 
-`GetGlobalVariables()` exposes live `CGlobalVars` accessors and does not
-substitute cached values for an unavailable interface.
+`GetGlobalVariables()` exposes live `CGlobalVars` accessors. Use the accessors
+while native global storage is available.
 
 The module's `IVEngineServer` callbacks implement level changes; map/precache
 checks; BSP PVS and area queries; area-portal state; edict lifetime; sentence
 APIs; view/light/decal operations; player net-channel inspection; ambient sound
 emission; client commands/console printing; fake-client state; authentication;
 and engine metadata.
-These operations do not have JavaScript substitutes or cached defaults;
-argument validation and SDK availability errors originate in the V8 binding.
+The V8 binding validates arguments and reports unavailable SDK operations.
 PVS data crosses the V8 boundary as `Uint8Array`.
 `GetPlayerNetworkChannelInformation()` reads the selected SDK's live
 `INetChannelInfo` through `IVEngineServer::GetPlayerNetInfo()`.
-`GetPlayerInfo()` serializes the selected branch's real `player_info_t`; optional
-members such as L4D2's `xuid` are detected from that SDK declaration.
+`GetPlayerInformation()` copies fields from the selected branch's `player_info_t`.
+The SDK declaration determines whether optional members such as L4D2's `xuid`
+are available.
 `GetTextMessage()` serializes the engine-owned `client_textmessage_t`, while
 save-state and adjacent-entity loads call `LoadGameState`/`LoadAdjacentEntities`
 directly. Transmit bitsets, `CCheckTransmitInfo`, `PVSInfo_t`, shared edict
 change state and `IChangeInfoAccessor` are read from the selected SDK structures
-and exposed through live native views with BigInt addresses. Spatial partitions
+and exposed through live native views with `bigint` addresses. Spatial partitions
 and moved-solid notifications call the selected `IVEngineServer` overload.
-Passing a `KeyValues` to `ClientCommandKeyValues()` transfers ownership to the
-engine and invalidates
-every SourceJS handle for that native tree before the engine deletes it. The
-accumulated PVS buffer is owned by native code so the address passed to
-`ResetPVS` remains valid for subsequent `AddOriginToPVS` calls. SDK branches
-that omit optional methods do not expose those methods to JavaScript.
+`ExecuteClientCommandKeyValues()` transfers an owned `KeyValues` hierarchy to
+SDK `ClientCommandKeyValues()` and invalidates SourceJS handles for that tree
+before the engine deletes it. Native code owns the accumulated PVS buffer so
+the address passed to `ResetPVS` remains valid for subsequent `AddOriginToPVS`
+calls. Optional exports depend on the selected SDK declarations.
 
 SDK-specific `IVEngineServer` methods use the same compile-time selection.
 SourceJS exposes server Steam identity/version, extended fake clients,
@@ -654,29 +572,30 @@ matchmaking end-game, launch options, user-ID loading state, engine logging and
 timescale directly when the selected branch declares them. The same native
 visitor layer covers menu/low-violence/reslist flags, split-screen edicts,
 single-player shared memory, achievement managers, pause/session/refresh calls
-and the branch's real `IServerGameDLL` hibernation method. The grouping comes
-from the checked-out SDK header rather than historical game labels; current
-L4D2 headers, for example, declare launch/user/loading/log, timescale and
-split-screen methods. A method absent from a branch is omitted at compile time.
+and the branch's `IServerGameDLL` hibernation method. Availability is determined
+at compile time. The pinned L4D2 headers, for example, declare launch options,
+user-ID loading state, logging, timescale and split-screen methods.
 Blade/CS:GO paint-map, XUID, active-app, noclip, choreo latency, cross-play,
 instance-baseline and queued-reservation methods follow the same rule. Paint-map
 RLE data crosses V8 as `Uint32Array`, backed by the SDK's
 `CUtlVector<unsigned int>`. The 64-bit XUID values are returned as JavaScript
 `bigint`.
 
-Source 1 targets use the SDK's server-side `GAME_DLL` declarations.
-`Entity(nEntityIndex).CallInput()` includes the selected `game/server/cbase.h` and invokes
-`CBaseEntity::AcceptInput()` as a virtual C++ method; SourceJS does not declare
-`inputdata_t` locally or encode per-game `AcceptInput` vtable indices.
+Source 1 targets use the SDK's server-side `GAME_DLL` declarations. The
+`Entity(nEntityIndex).CallInput()` binding uses `CBaseEntity` and `inputdata_t`
+from the selected SDK's `game/server/cbase.h` and invokes the virtual
+`CBaseEntity::AcceptInput()` method.
 
-`ICvar` is resolved through `CreateInterface` with `CVAR_INTERFACE_VERSION`,
-not through `ConnectTier1Libraries()` or `g_pCVar`.
+`ICvar` is resolved through `CreateInterface` with `CVAR_INTERFACE_VERSION` or
+`VENGINE_CVAR_INTERFACE_VERSION`, as supplied by the selected SDK. See
+[`engines/server`](api/engines-server.md) for branch-dependent exports and native
+ownership rules.
 
 ## VSP Entrypoint
 
-The plugin exports a singleton implementing `IServerPluginCallbacks`. This
-selected-callback declaration is an excerpt, not a standalone header; SDK method
-spellings such as `UnPause` are retained:
+The module exports a singleton implementing `IServerPluginCallbacks`. Its
+`Load()` delegates runtime startup to `Application::Load()`. This excerpt shows
+selected callback declarations with the SDK's exact spellings, including `UnPause`.
 
 ```cpp
 class CSourceJSPlugin : public IServerPluginCallbacks {
@@ -707,187 +626,182 @@ public:
 };
 ```
 
-The full declaration in `src/sourcejs/SourceJSPlugin.h` also carries the
-branch-conditional callbacks declared by the selected SDK, including edict,
-query-CVar and network-crypt hooks. Game-event listeners are owned by their
-actual subsystems rather than added to the VSP class as a second base.
-
-The L4D2 SourceJS target uses the selected SDK's branch definitions.
+The [full declaration](../src/sourcejs/SourceJSPlugin.h) also includes the
+selected SDK's query-CVar callback and compatibility virtuals for edict,
+client-connect and network-crypt notifications. The declaration order preserves
+the VSP callback slots. Runtime subsystems own their game-event listeners.
 
 ## Selected SDK Interfaces
 
-The interface registry resolves the interfaces declared by the selected SDK.
-The L4D2 target includes:
+`EngineInterfaces::Connect()` requests these L4D2 interfaces from the engine
+and game-server factories, in acquisition order:
 
 - `IVEngineServer`
 - `IGameEventManager2`
-- `IServerPluginHelpers`
-- `IEngineTrace`
 - `IEngineSound`
-- `IUniformRandomStream`
-- `IFileSystem`
+- `IEngineTrace`
 - `INetworkStringTableContainer`
-- `IPhysics`
-- `IPhysicsCollision`
-- `IPhysicsSurfaceProps`
-- `IMDLCache`
-- `IVoiceServer`
-- `IPlayerInfoManager`
-- `IBotManager`
 - `IServerGameDLL`
+- `IServerGameEnts`
 - `IServerGameClients`
 - `IServerTools`
-- `IServerGameEnts`
-- `CGlobalVars`
+- `IMDLCache`
+- `IFileSystem`
+- `IServerPluginHelpers`
+- `IVoiceServer`
+- `IPhysics`
+- `IPlayerInfoManager`
 - `ICvar`
 
-Failure to resolve an interface required by a selected target fails `Load()` and
-prints its precise name. Optional interfaces and their dependent APIs are omitted
-when the selected SDK does not declare them.
+The runtime borrows `CGlobalVars` from `IPlayerInfoManager::GetGlobalVars()` when
+the manager is available. Startup fails if either factory is missing or
+`IVEngineServer` cannot be resolved. The latter error identifies the interface
+version it requested. Additional lookups depend on SDK declarations, and each
+API defines how an unavailable optional interface is reported.
 
 ## V8 Host Model
 
-SourceJS embeds V8, not Node.js. Node built-ins such as `fs`, `net`, `process`
-and npm resolution are unavailable unless SourceJS explicitly implements a
-compatible module.
-
-Current model:
+SourceJS embeds V8 and provides its own CommonJS-style resolver. Node built-ins
+such as `fs`, `net` and `process`, and npm resolution, require a compatible
+SourceJS implementation.
 
 - One `v8::Platform`.
-- One `v8::Isolate`.
+- One `v8::Isolate` for the host and its plugins. Each loaded native extension
+  has a separate isolate; see [Extension Model](#extension-model).
 - One host control `v8::Context` and one isolated `v8::Context` per plugin.
-- A plugin context receives its own CommonJS cache, global object, native module
-  bindings, `module` and `exports`. These registries are per-plugin state, not a
-  security sandbox for native operations.
+- Each plugin context has its own global object, CommonJS cache, native module
+  bindings, `module` and `exports`. These isolate JavaScript state. Native
+  operations still run inside the server process.
 - Main-thread-only access to Source Engine APIs.
 - Built-in `sourcejs` global object.
-- CommonJS-style resolver for the internal native root `require("source")`,
-  the explicit `require("sourcejs/<module>")` prefix and bare SourceJS modules
-  such as `require("core")`, `require("cvars")`,
-  `require("entities/entity")`, `require("players/entity")` and
-  `require("memory/hooks")`.
+- Package imports use `require("sourcejs/<module>")` or bare names such as
+  `require("core")`, `require("cvars")` and `require("entities/entity")`.
+  The internal native root is available as `require("source")`.
 - Plugin entry points and their local modules may use `require("./file")` or
   `require("./directory")`. These imports resolve to `.js` or `index.js`
-  inside that plugin's own directory and use a per-plugin cache. Parent-relative
-  imports are rejected, and resolved paths may not escape the plugin root.
-- `source/` is not a supported import prefix. SourceJS keeps the explicit
-  `sourcejs/` namespace plus bare package names instead of adding compatibility
-  aliases.
+  inside that plugin's own directory and use a per-plugin cache. Explicit file
+  extensions and parent (`..`) components are rejected, and resolved paths
+  may not escape the plugin root.
 - Hook/listener callbacks stored as V8 persistent function handles.
 - Exceptions caught and printed through the SourceJS logger.
 
-V8 initialization is game-thread confined and one-shot for this host. Calling
-`Initialize()` on the active runtime is idempotent. Failures before the native V8
-initialization attempt may be retried; after that attempt, a failed startup or
-completed shutdown requires a server-process restart. Native-host hot reload is
-not supported. Reloading JavaScript plugins within the active runtime is separate
-and remains supported.
+V8 initialization runs on the game thread. `Initialize()` returns success if
+called on the active runtime. A failure before calling `v8::V8::Initialize()`
+can be retried. After that call, failed startup or completed shutdown requires
+a server-process restart. JavaScript plugins can reload within an active runtime.
 
-A C++ cleanup exception leaves `Shutdown()` incomplete and propagates to its
-caller; it must not be reported as a successful shutdown. During destruction, or
-if V8 disposal itself fails, SourceJS logs an error and terminates rather than
-releasing resources whose remaining lifetimes cannot be established.
+`Shutdown()` propagates C++ cleanup exceptions to the caller. A cleanup exception
+in the destructor or a failed V8 disposal is fatal. SourceJS logs the failure
+before terminating.
 
-The bundled `.js` files are runtime package files for SourceJS's CommonJS-style
-resolver. Plugins load them with imports such as `require("core")` and
-`require("cvars")`. Bundled package modules also use these absolute SourceJS
-module names; they do not use `./` or `../` imports. SourceJS has no parallel
-`.cjs` or `.d.ts` package format.
+Bundled packages use named imports without the `.js` suffix. The resolver tries
+a matching `.js` file, then the directory's `index.js` inside the package root.
+When `index.js` is selected, the directory import and explicit index import
+share a module instance per context. For example, `require("entities")` and
+`require("entities/index")` return the same exports. Package entry points use
+`.js`, and relative imports are reserved for plugin-local modules.
 
-Native-only modules may intentionally skip package files. `soci`, `redis`,
-`cpr` and `socket` are installed directly on `globalThis.sourcejs`, so each
-`require(...)` first misses a package `.js` file and then returns the native
-module object.
+For `soci`, `redis`, `cpr` and `socket`, no package file is present. `require()`
+returns the native module from `globalThis.sourcejs` after package lookup.
+`websocket` has a JavaScript package that wraps its native module. Uncached
+requests in `extensions/<name>/...` resolve through the native extension registry.
 
-The native-module fallback considers only own namespace properties; inherited values and inherited getters are not module exports. Own getters remain supported, and an exception while checking or reading an own export propagates rather than becoming an unknown-module error. Package lookup still takes precedence. Package compilation, execution, and property-access exceptions stop fallback unchanged. Nonthrowing package-construction failures report a JavaScript error identifying `RequirePackageModule`, the module, and the failed operation. A missing package still permits native-module fallback; an existing package that cannot be read does not.
+A missing package permits native-module fallback. A read, compilation, execution
+or property-access failure stops resolution. Nonthrowing construction failures
+report `RequirePackageModule`, the module name and the operation that failed.
+The fallback looks up own properties of the native namespace, including own
+getters. An exception while checking or reading such a property propagates.
 
-Circular CommonJS imports can observe provisional `exports` while a wrapper executes. Failed execution or reading `module.exports` removes that provisional cache entry before propagating the error; C++ failures during this phase also remove it before reaching the callback boundary. The loader does not retain a reference to a cache entry across JavaScript execution, which may clear the cache. This does not extend a plugin runtime's lifetime or make unloading it during a callback safe.
+Circular CommonJS imports can observe provisional `exports` during evaluation.
+If execution or reading `module.exports` fails, the loader removes that cache
+entry before propagating the JavaScript or C++ failure. It looks up the cache
+entry again after JavaScript runs because JavaScript can clear the cache. Keep
+the plugin runtime loaded throughout its callback.
 
-Plugin-local module names and parent-script metadata reject embedded null bytes
-before filesystem resolution; UTF-8 conversion preserves the full input length.
+Plugin-local module names and parent-script metadata preserve full UTF-8 input
+and reject embedded NUL before filesystem resolution. `require("./module")`
+rejects any `..` path component. After resolving symlinks or junctions, the file
+must remain inside the current plugin directory. Package files must resolve inside
+`addons/sourcejs/packages/sourcejs`. Running plugins retain the server process's
+filesystem permissions. Keep install directories writable only by trusted operators.
 
-The native `require()` callback preserves a JavaScript exception already caught during package lookup even if a C++ exception then unwinds that lookup. Otherwise, it translates C++ exceptions to `RequireCallback failed with a C++ exception.` without exposing underlying exception text. This boundary does not make expired native objects safe or recover from fatal V8 out-of-memory termination.
+The native `require()` callback preserves a caught JavaScript exception even if
+C++ unwinds during lookup. A C++ exception on its own becomes
+`RequireCallback failed with a C++ exception.` The message omits the underlying
+exception text.
 
-Native runtime event dispatch snapshots callback context/function handles before
-invocation. Registry changes during dispatch affect later emissions; callbacks
-already captured still run. These local handles borrow the active V8 handle
-scope and do not make unloading a plugin runtime during a callback safe.
+Native event dispatch snapshots callback context and function handles before
+invocation. Registry changes affect later emissions. Dispatch still visits
+callbacks captured for the current emission. The handles borrow the active V8
+scope, and the plugin runtime must stay loaded throughout dispatch.
 
-The native permission-result parser reads case-sensitive `Allowed`,
-`RejectMessage`, `Reason` and `Message` properties; legacy lowercase keys are
-ignored. The packaged client-connect wrapper accepts only `Allowed` and
-`RejectMessage`. Property-getter exceptions are logged and stop that result's
-message fallback without undoing an earlier veto. The permission method's
-boolean is the allow/veto decision, not an execution status; every normal return
-commits the final message, empty when no rejection message was supplied.
+The native permission-result parser reads the case-sensitive keys `Allowed`,
+`RejectMessage`, `Reason` and `Message`. The packaged client-connect wrapper
+accepts `Allowed` and `RejectMessage`. If a getter throws, the parser logs the
+exception and stops looking up message fields for that result. An earlier veto
+still applies. The boolean result is the allow or veto decision. Each normal
+return commits the final rejection message or an empty string.
 
-Game-event registration prepares the C++ callback handles and registry entry
-before calling SDK `AddListener`. A rejected or throwing registration removes
-that owned entry. This cleanup does not claim to undo arbitrary SDK side effects.
+Game-event registration prepares the C++ handles and registry entry before
+calling SDK `AddListener`. If SDK registration fails or throws, SourceJS removes
+the owned entry. Any side effects inside the SDK call can remain.
 
-Removing the last game-event callback retains its original map node and V8
-handles until listener rebuilding succeeds. A failed or throwing rebuild restores
-that record and attempts to rebuild the original subscriptions. Restoration
-failures are diagnosed; an original C++ exception is preserved. This is not an
-atomic SDK transaction: a failed restoration can leave subscriptions incomplete.
+Removing the last callback for an event retains its map node and V8 handles until
+listener rebuilding succeeds. If the rebuild fails or throws, SourceJS restores
+the record and attempts to restore the original SDK subscriptions. Any restore
+failure is logged and can leave subscriptions incomplete. The original C++
+exception, if present, propagates.
 
-Native `FireGameEvent` uses the same borrowed-handle snapshot as runtime events.
-The active event token is removed after dispatch, including C++ exception paths.
-A token collision is rejected without overwriting another active event. C++
-exceptions are diagnosed and contained at the SDK callback boundary; fatal V8
-termination and unloading a plugin runtime during its callback remain unsupported.
+`FireGameEvent` uses the same borrowed-handle snapshot. It removes the active
+event token after dispatch, including on C++ exception paths. A token collision
+leaves the other event's token in place. The SDK callback boundary catches and
+logs C++ exceptions. A fatal V8 failure can still terminate the process.
 
-The `IsEventEmpty`, `GetEventBoolean`, `GetEventInteger`, `GetEventUInt64`,
-`GetEventFloat`, `GetEventString`, `SetEventBoolean`, `SetEventInteger`,
-`SetEventUInt64`, `SetEventFloat` and `SetEventString` native
-V8 callbacks translate C++ exceptions to fixed operation-specific JavaScript
-errors. Their failure reporter does not construct a native `std::string` and
-contains secondary C++ exceptions; V8 may still allocate or terminate fatally.
-Failed callback-data reads preserve the original pending V8 exception rather
-than replacing it with a runtime/token validation error.
+Event-argument getters and setters, including `IsEventEmpty`, translate C++
+exceptions to fixed operation-specific JavaScript errors. Their reporter uses
+fixed strings and contains secondary C++ exceptions. V8 may still allocate or
+terminate fatally. Failed callback-data reads preserve the pending V8 exception.
 
-Native game-event key/string argument helpers read the full UTF-8 byte length
-and reject embedded NUL instead of passing a truncated C string to the SDK.
-Empty string values remain valid; keys must be non-empty. Output strings are
-committed only after validation succeeds.
+Game-event keys and string values preserve the full UTF-8 input length and reject
+embedded NUL before the SDK call. String values may be empty. Keys must be
+nonempty. Output strings are committed after validation succeeds.
 
 Server, client and say-command dispatch snapshot callback handles before each
-callback phase. Mutations do not alter the snapshot currently being invoked.
-Client/say filters run from their own snapshot; command callbacks are resolved
-after the filters, so a filter's command-registration changes can affect that
-same dispatch's command phase. Newly added filters wait for a later dispatch.
-This does not make unloading the plugin runtime from its own callback safe.
+phase. Client and say filters run first. Their command-registration changes
+can affect command callbacks in the same dispatch because those callbacks are
+resolved after filtering. Newly registered filters run on a later dispatch.
+The plugin must remain loaded throughout each callback.
 
-Failed server-command registration removes a newly inserted command record and
-unregisters any SDK address before destroying its owner. Existing commands and
-callbacks survive a failed attempt to add another callback. Client/say-command
-callback registration also removes empty records on storage failure without
-discarding existing listeners. Removing the final client-command callback
-recreates an owned server command without client flags;
-on replacement failure, the previous owner is restored and re-registration is
-attempted. Callback removal is already committed, and SDK restoration can fail;
-this is not an atomic rollback of all engine state. Restoration failures are
-diagnosed, and a later server-command registration retries an inactive command.
+Failed server-command registration removes a newly inserted record and
+unregisters any SDK address before destroying the owner. Prior commands and
+callbacks survive a failed attempt to add another callback. Client and
+say-command registration removes empty records on storage failure while keeping
+prior listeners. Removing the last client-command callback recreates an owned
+server command without client flags. If replacement fails, SourceJS restores the
+previous owner and attempts to register it again. The callback remains removed,
+and re-registration can fail. The failure is logged and a later server-command
+registration retries an inactive command.
 
-Runtime getters require the runtime's own isolate and owning thread. Foreign
-isolates are rejected before stored V8 handles are accessed. `GetSourceJSObject`
-returns the active plugin's object when available, otherwise the existing root
-object; it returns an empty handle when neither exists, without allocating a
-replacement. `GetContext` returns the stored root context, not the active plugin
-context. Returned handles borrow their V8 handle scope. `GetCurrentPluginName`
-preserves its output on failure; successful root-context lookup commits an empty
-name, while successful plugin-context lookup commits the registered plugin name.
+Runtime getters require the owning thread and isolate. `GetSourceJSObject()`
+returns the active plugin's object when available, then the existing root object,
+then an empty handle. `GetContext()` returns the stored root context. Returned
+handles borrow their V8 scope. `GetCurrentPluginName()` commits the registered
+plugin name for a plugin context or an empty name for the root context.
+It preserves its output on failure.
+
+`Application::Load()` runs the [SourceJS package entry point](../packages/sourcejs/index.js)
+in the root runtime with an application startup marker to call
+`AnnounceAvailableUpdate()`. A regular `require("sourcejs")` exposes the lazy
+package exports. C++ registers entity lifecycle listeners during startup and
+installs player command hooks on the game thread when players and subscribers
+are present. The engine's level shutdown callback releases the per-map hooks.
 
 ## Mandatory External Libraries
 
-SOCI with SQLite3 and MySQL/MariaDB backends, redis++ and cpr are required build
-dependencies. `CMakeLists.txt` calls `find_package(SOCI CONFIG REQUIRED)`,
-`find_package(redis++ CONFIG REQUIRED)` and `find_package(cpr CONFIG REQUIRED)`
-unconditionally. A SourceJS build without those packages is invalid.
-
-SOCI backend targets exported by the dependency package are linked natively as
-well. CI installs `soci[mysql,sqlite3]`, so `require("soci")` can open SQLite,
-MySQL and MariaDB sessions without JavaScript emulation.
+CMake requires SOCI with both SQLite3 and MySQL/MariaDB backend targets. It also
+requires redis++, CPR, libcurl 8.16 or later with `WS` and `WSS`, RapidJSON,
+OpenSSL Crypto and zlib. CI requests `soci[mysql,sqlite3]` and `curl[websockets]`.
+See [External Libraries](external-libraries.md) for dependency setup.
 
 The native module surface is:
 
@@ -898,57 +812,57 @@ The native module surface is:
   list, set and publish operations through `sw::redis::Redis`.
 - `require("cpr")`: HTTP/HTTPS requests through CPR, with redirects, cookies,
   authentication, binary request bodies and raw response bytes.
-- `require("socket")`: TCP client `Connect`, `Close`, `Send` and `Receive`
-  operations over bytes, not text; see [Socket API](api/socket.md).
+- `require("socket")` provides TCP client `Connect`, `Close`, `Send` and `Receive`
+  operations over bytes. See [Socket API](api/socket.md).
+- `require("websocket")` wraps the libcurl-backed client and serializes requests
+  per connection. See [WebSocket API](api/websocket.md).
 
-Every asynchronous operation in these four modules requires a trailing
-`Options` object and `Callback`, even when the options object is empty. The
-optional `Options.Blocking` boolean defaults to `false`. Each request runs on
-its own dedicated thread; callbacks are delivered on the game thread. With
-`Blocking: true`, the game thread waits for that request and the same callback
-is invoked on the game thread before the native method returns.
+Native I/O requests in these modules require a trailing `Options` object and
+`Callback`. `Options.Blocking` defaults to `false`. Each admitted native request
+runs on a dedicated worker and delivers its callback on the game thread. With
+`Blocking: true`, the game thread waits for that worker and invokes the callback
+before the native method returns.
 
-Task and result-conversion failures are delivered as `Callback(Error, undefined)`;
-successful requests use `Callback(null, Result)`. A conversion that leaves a V8
-exception is a failure even if it also supplies a value. Callback delivery owns
-its registration outside the registry before formatting errors or invoking user
-code; callbacks may enqueue requests, but the normal completion pump remains bounded
-to its initial completion count. The internal `WaitForAsyncRequest` control can
-instead wait for and deliver one selected pending result in the current context,
-without pumping or waiting for unrelated requests. `SQLBackend.Open` uses this
-through its internal `WaitForRequest` bridge when a blocking caller joins an
-asynchronous opening; it follows that opening's connection and schema continuations
-until the caller's callback runs. See [SQL backend](api/auth-backends-sql.md).
-If an error value cannot be created, the runtime logs the
-delivery failure and releases the registration instead of passing a partial result.
+Task and conversion failures invoke `Callback(RequestError, undefined)`. Success
+invokes `Callback(null, Result)`. A pending V8 exception makes conversion fail
+even if it produced a value. Delivery takes ownership of the registration before
+formatting errors or invoking user code. The normal completion pump processes up
+to its initial completion count, including when a callback enqueues more work.
+If the runtime cannot create an error value, it logs the delivery failure and
+releases the registration.
 
-Unloading a script context removes its pending callback registrations without
-forcibly stopping the backend work; late results are discarded. A request's original
-worker stays alive until delivery or cancellation has released the callback and
-converter captures on the game thread. That worker then destroys its native result
-and task captures. Normal frame pumps reap only workers whose cleanup has finished;
-they do not wait for a native result destructor. Successfully published resource
-handles retain their module-defined ownership.
+`WaitForAsyncRequest` waits for and delivers the selected pending result in the
+current context. `SQLBackend.Open()` uses it through `WaitForRequest` when a
+blocking caller joins an asynchronous open. It follows that open's connection
+and schema continuations until the blocking caller's callback runs. See
+[SQL backend](api/auth-backends-sql.md).
 
-Runtime shutdown rejects new requests, releases pending callback/converter captures
-without invoking them, acknowledges consumption, and joins pending and retired workers.
-An active callback survives a reentrant stop and acknowledges its own result when
-delivery unwinds. Blocking requests invoke the callback before waiting for worker
-cleanup. Blocking and shutdown can therefore wait for native IO and cleanup to finish.
+Unloading a script context removes its pending callback registrations. Backend
+work can continue, and late results are discarded. After the game thread releases
+callback and converter captures, the original worker destroys its native result
+and task captures. Frame pumps reap only workers whose cleanup has finished.
+Published handles follow the owning module's resource contract.
 
-Required external-library arguments are validated in C++ before dispatch.
-Invalid inputs throw V8 errors; operation failures are reported through the
-required error-first callback. SourceJS does not substitute empty-string or
-default-value fallbacks for those calls. Native signed and unsigned 64-bit
-database and Redis values are always exposed as JavaScript `BigInt`.
+Shutdown rejects new requests and releases pending registrations and converter
+captures without calling them. It acknowledges consumption and joins pending and
+retired workers. An active callback acknowledges its result when delivery unwinds,
+even after a reentrant stop. A blocking request invokes the callback before waiting
+for worker cleanup. Both blocking execution and shutdown can wait for native I/O
+and cleanup.
 
-Plugin entries do not share globals, top-level lexical bindings, module caches or
-native resource handles. The plugin manager keeps each entry's `module.exports`
-inside its plugin context and calls exported lifecycle cleanup functions during
-unload and reload. Plugins communicate only through the internal listener/event
-channel, using serialized payloads instead of sharing mutable plugin objects.
+C++ validates required arguments before dispatch. Invalid inputs throw through V8.
+Accepted requests report operation failures through the error-first callback.
+Native 64-bit integer database and Redis values are exposed as `bigint`.
+
+Each plugin has context-local globals, top-level lexical bindings and module
+caches. External resource handles are checked against the owning context. The
+plugin manager keeps `module.exports` in the plugin context and calls its exported
+cleanup function during unload or reload. The internal listener channel serializes
+payloads between plugin contexts.
 
 ## Plugin Model
+
+Place the manifest and entry file in the plugin's own directory.
 
 ```text
 addons/sourcejs/plugins/hello/
@@ -959,27 +873,27 @@ addons/sourcejs/plugins/hello/
 ```json
 {
   "Name": "hello",
-  "Version": "1.0.0",
-  "Entry": "index.js"
+  "Entry": "index.js",
+  "Version": "1.0.0"
 }
 ```
 
-Lifecycle exports are case-sensitive CommonJS properties. `Load` is called after
-the entry script executes, and `Unload` is called before unload or reload.
-SourceJS does not install lifecycle aliases; lowercase `load`/`unload` are not
-looked up.
-
-Missing or null lifecycle exports are optional. A present non-function export,
-a failed property lookup (including a throwing getter), or a failed call makes
-loading fail. Unloading continues cleanup when reading or calling `Unload`
-fails. The return value of a successfully called lifecycle function is ignored.
-Failure diagnostics identify the module, function and failing operation.
+SourceJS looks up the case-sensitive CommonJS exports `Load` after evaluating
+the entry and `Unload` before unload or reload. Missing, `undefined` and `null`
+exports are optional. A non-function `Load` export, a throwing getter or a
+throwing `Load` call causes startup to fail. If reading or calling `Unload`
+fails, SourceJS logs the failure and continues cleanup. Lifecycle function
+return values are ignored.
 
 ```js
+const { LogInfo } = require("loggers");
+
 exports.Load = function Load() {
+	LogInfo("Hello plugin loaded.");
 };
 
 exports.Unload = function Unload() {
+	LogInfo("Hello plugin unloaded.");
 };
 ```
 
@@ -992,17 +906,16 @@ Its lifecycle and command callbacks are exercised by the
 partial startup, repeated and reentrant cleanup, and temporary public-ConVar
 restoration. These controlled-dependency tests do not prove native SDK behavior.
 
-A failed release stays owned for an explicit retry while that script context is
-still alive. This is not a promise of automatic retry after the host destroys
-the context. See [Events API](api/events.md) for game-event registration;
-engine event and key names retain their external protocol spelling.
+A failed release stays owned by the example for explicit retry while its script
+context remains alive. For game-event registrations, preserve engine event and
+key names as specified in the [Events API](api/events.md).
 
 ## Extension Model
 
-Extensions are native libraries loaded by the SourceJS core. ABI 3 creates
-one V8 isolate and context per loaded library. Calls from plugin contexts
-go through host-owned functions. No V8 handle, executable closure or
-shared buffer from the extension survives outside its isolate.
+SourceJS loads each native extension into a private V8 isolate and context.
+Plugin calls go through host-owned functions that copy supported arguments and
+results between isolates. V8 handles, executable closures and shared buffers
+remain local to their owning isolate.
 
 ```text
 addons/sourcejs/extensions/echo/
@@ -1018,164 +931,157 @@ addons/sourcejs/extensions/echo/
 {
   "Name": "echo",
   "Autoload": false,
+  "Author": "RenardDev",
   "Description": "Example SourceJS native extension manifest."
 }
 ```
 
-The directory name selects the extension name. `extension.json` may set a
-`Binary` path relative to that directory; otherwise the manager tries
-`bin/<platform>-<architecture>/<name>.<suffix>` and then
-`bin/<name>.<suffix>`. It may also set `Autoload` to `false` to require an
-explicit load; its default is `true`. `Name` and `Description` are descriptive,
-not lifecycle controls. Controls are case-sensitive: legacy `binary` or
-`autoload` keys reject the manifest before any native library is loaded, even
-alongside canonical controls. Rename them to `Binary` and `Autoload`; there are
-no aliases. Ignoring an old `autoload: false` must not enable startup loading.
-The binary override is not sandboxed: absolute and parent-relative paths are
-not rejected. Install only trusted manifests and libraries.
+The directory name identifies the extension. `Binary` overrides the library
+path relative to that directory. With no override, the manager selects
+`bin/<platform>-<architecture>/<name>.<suffix>` when it exists and otherwise
+selects `bin/<name>.<suffix>`. `Autoload` defaults to `true`. Set it to `false`
+to exclude the extension from startup loading. `Name`, `Description`,
+`Version` and `Author` are metadata.
 
-The native extension ABI is versioned independently from the manifest.
-Libraries export `SourceJS_GetNativeExtensionAPI` and report their ABI
-version, record size and matching V8 build tag. See
+The manifest keys `Binary` and `Autoload` are case-sensitive. Lowercase
+`binary` or `autoload` rejects the manifest, including when a canonical key is
+also present. A `Binary` override must be relative and contain no `..`
+components. The manifest and binary must resolve inside the extension directory.
+Install trusted native libraries because they run inside the server process.
+
+The native extension ABI is versioned independently of the manifest. ABI 3
+libraries export `SourceJS_GetNativeExtensionAPI` and report their ABI version,
+record size and matching V8 build tag. See
 [the public header](../src/sourcejs/public/ISourceJSExtension.h) and
 [extension documentation](api/extensions.md).
 
-The extension manager owns:
+The extension manager persists enabled state and autoloads enabled extensions
+outside `extensions/disabled` whose manifests allow it. It validates the native
+ABI before invoking extension code through the runtime. The extension context
+supplies the root path, SDK branch, platform, architecture and log callback.
+Native binding tables are bounded and namespaced by extension name.
 
-- direct filesystem lookup under `addons/sourcejs/extensions` for load requests;
-- an active registry containing only loaded extensions;
-- startup loading of every enabled, autoload-permitted extension present on disk;
-- persistent enabled/disabled state;
-- ABI version checks;
-- bounded native binding tables namespaced by extension name;
-- cache invalidation and permanent revocation of held functions on unload;
-- disposal of the extension isolate before closing its native library;
-- platform/architecture default binary selection;
-- a context containing root path, SDK branch, platform, architecture and log
-  callback;
-- unload during shutdown using a forward snapshot of the active registry.
+On unload, the manager invalidates cached modules and permanently revokes held
+functions. It disposes the extension isolate before closing the library. It tracks
+loaded extensions and libraries awaiting cleanup. Shutdown iterates a forward
+snapshot of the active registry so each extension can be unloaded independently.
 
 Extensions are managed with the `sjs extensions ...` command tree documented in
 [runtime-commands.md](runtime-commands.md).
 
 ## Runtime Command Model
 
-The native core registers the `sjs` server command during VSP `Load()`.
+`sjs` is registered as a server command during VSP `Load()`. On the server it
+shows the command inventory, including version, profiling, diagnostics, module
+administration, MiniFastDL and MCP.
 
-Required command groups:
-
-- `sjs`
-- `sjs version`
-- `sjs plugins ...`
-- `sjs extensions ...`
-
-Client-originated `sjs` calls use a separate dispatcher. It exposes the version
-and ten-record pages for `sjs plugins list [offset]` and
-`sjs extensions list [offset]`; mutation and module commands stay server-only.
-JavaScript client and say callbacks install a scoped console target so native
-logger output is mirrored to the issuing client without changing asynchronous
-or server-side log routing.
-
-The full command contract is documented in
-[runtime-commands.md](runtime-commands.md).
+The client dispatcher accepts `sjs`, `sjs version`, `sjs plugins list [offset]`
+and `sjs extensions list [offset]`. Lists use ten-record pages with offsets
+`0`, `10`, `20` and so on. Administrative commands require the server console.
+During JavaScript client and say callbacks, a scoped console target mirrors
+native log messages to the issuing client. The target ends with the callback
+scope. See [Runtime Commands](runtime-commands.md) for the full command reference.
 
 ## Object Lifetime Rules
 
-JS objects may hold non-owning Source Engine addresses as `BigInt` values for
-live views, but they must never free engine-owned storage.
+Live wrappers can expose a borrowed Source Engine address as an exact `bigint`.
+The engine retains ownership of its storage. Each operation requires current,
+valid storage and the native layout expected by the selected SDK. Numeric range
+checks cover address arithmetic. The caller must keep the storage mapped and
+alive for foreign-memory views and native calls.
 
-Preferred handles:
-
-- Player: engine user ID + client slot + edict index validation.
-- Entity: entity index + serial number where available.
-- ConVar: native address exposed as `BigInt` and tracked for
-  unregister/invalidation.
-- Event: copied value map unless the engine owns the original only during the
-  callback.
-
-Engine-handle APIs require a valid handle at call time, not just when a JavaScript
-wrapper is created. Numeric address/type/range checks do not prove that native
-storage remains mapped or that an object is still alive. Foreign-memory views
-and ABI calls require the caller to preserve the native lifetime and layout.
+- Player slots and edict indices can be reused. Resolve a fresh player after
+  disconnects and map changes. Use the player identity required by the API to
+  check any saved index. See [`players/entity`](api/players-entity.md).
+- For delayed entity work, use the expected serial or native handle where the
+  API supports it. An index alone identifies the current occupant of the slot.
+  See [`entities/entity`](api/entities-entity.md).
+- ConVar views borrow native state. SourceJS unregisters its owned ConVars at
+  runtime shutdown. See [`cvars`](api/cvars.md).
+- An event's native address is borrowed for the dispatch only. Retain copied
+  values when data is needed after the callback. See [`events`](api/events.md).
 
 ## Hooking And ABI Calls
 
-SourceJS has two callback systems with different jobs:
+`listeners` delivers JavaScript lifecycle and runtime events. `memory/hooks`
+uses Detours for function and vtable hooks on x86 and x86_64. The hook manager
+supports pre and post callbacks, return overrides and enable or disable state.
+A pre-hook can invoke the original through its trampoline.
 
-- `listeners` is a JS event emitter used for lifecycle-style callbacks.
-- `memory/hooks` provides native memory hooks backed by RenardDev Detours.
-
-The hook manager supports function and vtable hooks on x86 and x86_64, with pre
-and post callbacks, return override and hook enable/disable state. A pre-hook
-callback can invoke its trampoline explicitly. The public `CallFunction()` operation
-dispatches direct native calls through Detours `CallAddress()`. Hook definitions
-receive argument types, while direct calls receive argument values:
+`CallFunction()` uses Detours `CallAddress()` for direct native calls. Its
+`Arguments` contains values. Hook definitions use `Arguments` for ABI types.
+The following example checks a registered engine interface against the address
+returned by the SDK's `CreateInterface` export.
 
 ```js
 const { GetAllInterfaceNames, GetInterfaceRecord } = require("interfaces");
-const { Call } = require("memory/hooks");
+const { CallFunction } = require("memory/hooks");
 const { GetBinarySymbol } = require("memory/manager");
 
 function IsServerGameDLLInterface(strInterfaceName) {
 	return strInterfaceName.startsWith("ServerGameDLL");
 }
 
-const g_strInterfaceName = GetAllInterfaceNames().find(IsServerGameDLLInterface);
-if (typeof g_strInterfaceName !== "string") {
-	throw new Error("the current SDK does not expose a ServerGameDLL interface");
+const strInterfaceName = GetAllInterfaceNames().find(IsServerGameDLLInterface);
+if (typeof strInterfaceName !== "string") {
+	throw new Error("The current SDK does not expose a ServerGameDLL interface.");
 }
 
-const g_unCreateInterfaceAddress = GetBinarySymbol("server", "CreateInterface");
-const g_InterfaceRecord = GetInterfaceRecord(g_strInterfaceName);
-if (g_InterfaceRecord === null) {
-	throw new Error("the selected ServerGameDLL interface record is unavailable");
+const unCreateInterfaceAddress = GetBinarySymbol("server", "CreateInterface");
+const InterfaceRecord = GetInterfaceRecord(strInterfaceName);
+if (InterfaceRecord === null) {
+	throw new Error("The selected ServerGameDLL interface record is unavailable.");
 }
 
-const g_unRegisteredAddress = g_InterfaceRecord.Address;
+const unRegisteredAddress = InterfaceRecord.Address;
 
-if ((typeof g_unCreateInterfaceAddress !== "bigint") || (g_unCreateInterfaceAddress <= 0n)) {
-	throw new Error("CreateInterface could not be resolved in the server binary");
+if ((typeof unCreateInterfaceAddress !== "bigint") || (unCreateInterfaceAddress <= 0n)) {
+	throw new Error("CreateInterface could not be resolved in the server binary.");
 }
 
-if ((typeof g_unRegisteredAddress !== "bigint") || (g_unRegisteredAddress <= 0n)) {
-	throw new Error(`the ${g_strInterfaceName} registry address is invalid`);
+if ((typeof unRegisteredAddress !== "bigint") || (unRegisteredAddress <= 0n)) {
+	throw new Error(`The ${strInterfaceName} registry address is invalid.`);
 }
 
-const g_CallResult = Call({ Address: g_unCreateInterfaceAddress, Convention: "cdecl", ReturnType: "address", Arguments: [g_strInterfaceName, 0n], ReturnContext: true });
-if (g_CallResult.ReturnValue !== g_unRegisteredAddress) {
-	throw new Error("CreateInterface returned an unexpected address");
+const CallResult = CallFunction({
+	Address: unCreateInterfaceAddress,
+	Convention: "cdecl",
+	ReturnType: "address",
+	Arguments: [strInterfaceName, 0n],
+	ReturnContext: true,
+});
+if (CallResult === null) {
+	throw new Error("CreateInterface could not be called.");
+}
+
+if (CallResult.ReturnValue !== unRegisteredAddress) {
+	throw new Error("CreateInterface returned an unexpected address.");
 }
 ```
 
-The public convention inventory contains `cdecl`, `stdcall`, `thiscall` and
-`fastcall`. Direct calls ignore leading underscores; `c` normalizes to `cdecl`.
-On x86, `thiscall` requires the first argument to fit one integer word in `ECX`.
-`fastcall` uses `ECX`/`EDX` for eligible integer-word arguments; floating-point
-and 64-bit arguments stay on the stack. GCC's x86 ABI closes that register
-window after a 64-bit integer. On x86_64 the build selects the native Windows
-or System V ABI; `sysv`/`win64` are not accepted `Convention` values and cannot
-switch a running binary's ABI. Callers may provide input registers and request
-the captured output context with `ReturnContext: true`.
+`CallFunction()` accepts `cdecl`, `stdcall`, `thiscall` and `fastcall`. It
+normalizes case and leading underscores and treats `c` as `cdecl`. On x86,
+argument placement follows the selected convention and compiler ABI. On x86_64,
+the build determines the Windows or System V ABI. Callers may supply input
+registers and request the documented post-call snapshot with `ReturnContext: true`.
+See [`memory/hooks`](api/memory-hooks.md) for the signature and register contracts.
 
-The canonical CommonJS packages expose native bindings directly where possible
-and implement the JS-owned state and lifecycle required by higher-level APIs:
+The `memory/hooks` package exposes `HookType`, `PreHook` and `PostHook` along
+with native hook state, callback context and the Detours trampoline address.
+`Payload.CallHookTrampoline()` accepts replacement arguments and input registers.
+It returns `{ ReturnValue, Registers }` on success. `Registers` contains the
+captured fields supported by the active architecture.
 
-- `memory/hooks` provides `HookType`, `PreHook`, `PostHook`, hook state and
-  callback context access plus the real Detours trampoline address and callable
-  `Payload.CallHookTrampoline()`. The trampoline accepts replacement arguments and
-  input registers, then returns
-  `{ ReturnValue, Registers }` with the complete captured x86 or x86_64
-  user-call context.
-- `listeners/tick` provides `Delay`, `Repeat`, `RepeatStatus`, and
-  `GameThread` helpers driven by the VSP `GameFrame` tick.
+[`listeners/tick`](api/listeners-tick.md) provides `Delay`, `Repeat`, `RepeatStatus`
+and `GameThreadTask`, driven by the VSP `GameFrame` tick.
 
 ## API Shape
 
-Plugins import each module directly:
+Import the named APIs from their documented module paths.
 
 ```js
 const { LogInfo } = require("loggers");
-const { Call, CreateFunction } = require("memory/hooks");
+const { CallFunction, CreateFunctionHook } = require("memory/hooks");
 const { Player } = require("players/entity");
 ```
 
@@ -1189,18 +1095,17 @@ addons/sourcejs/packages/sourcejs/
     hooks.js
 ```
 
-SourceJS does not maintain parallel `.cjs` aliases or `.d.ts` declarations. The
-runtime exports and the per-module API documentation define the public contract.
+Use the runtime's CommonJS exports and the per-module API documentation for
+public signatures, results and SDK availability.
 
 ## Implementation Checkpoints
 
-1. Load as a direct VSP plugin and expose `sjs` before a map is active.
-2. Resolve the engine/game interfaces required by each SDK branch.
-3. Initialize V8, native modules and CommonJS package resolution.
-4. Auto-load enabled plugins and extensions whose manifests permit autoload.
-5. Keep plugin contexts isolated and run lifecycle cleanup on unload.
-6. Route plugin-to-plugin communication through listener/event payloads.
-7. Expose SourceJS APIs through native-first bindings and canonical
-   CommonJS packages with explicit JS-owned lifecycle and state.
-8. Package docs, examples, data files, extensions, packages and binaries for
-   each CI SDK branch/platform/architecture artifact.
+Validate the artifact for the selected SDK, platform and architecture using the
+[build verification checklist](build-l4d2.md#build-verification-checklist). The
+[VSP smoke test](build-l4d2.md#vsp-smoke-test) covers direct loading and the `sjs`
+command, and should be run on the target server branch.
+
+For lifecycle checks, verify engine interface resolution, V8 and module
+initialization, extension autoload before plugin autoload, startup script execution
+and shutdown cleanup. Check context-local CommonJS state and copied listener
+payloads with independent plugin contexts.

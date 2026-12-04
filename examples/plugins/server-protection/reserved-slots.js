@@ -5,7 +5,7 @@ const { CreateConVar, FindConVar } = require("cvars");
 const { GetMaximumHumanClients } = require("engines/server");
 const { GetAllPlayers } = require("filters/players");
 const { GetModule } = require("internal/runtime");
-const { RepeatingTickTask, TickDelay } = require("listeners/tick");
+const { Repeat, Delay } = require("listeners/tick");
 const { GetPlayerNetChannelInfo, NET_FLOW } = require("netchannel");
 const { Translate } = require("./translations");
 
@@ -15,6 +15,7 @@ const g_flAdmissionDelaySeconds = 0.1;
 const g_flVisibilityIntervalSeconds = 1;
 const g_ReservationMode = Object.freeze({ AdmitWithoutDisplacement: 0, LimitDisplacement: 2 });
 const g_KickSelectionMode = Object.freeze({ LongestConnected: 1, Random: 2 });
+
 const g_mapPendingAdmissions = new Map();
 const g_mapPendingKicks = new Map();
 let g_ReservedSlots = null;
@@ -36,13 +37,18 @@ function GetPopulation(unExcludedIndex) {
 	const unMaximumClients = GetMaximumHumanClients();
 	const unReservedSlots = Math.trunc(Number(g_ReservedSlots.Value));
 	const unPublicLimit = Math.max(0, unMaximumClients - unReservedSlots);
-	const vecHumans = (Number.isInteger(unMaximumClients) && (unMaximumClients > 0) && (unReservedSlots > 0)) ? GetAllPlayers().filter((Player) => Player.Connected && !Player.FakeClient && (Player.Index !== unExcludedIndex)) : [];
+	const vecHumans = (Number.isInteger(unMaximumClients) && (unMaximumClients > 0) && (unReservedSlots > 0))
+		? GetAllPlayers().filter((Player) => Player.Connected && !Player.FakeClient && (Player.Index !== unExcludedIndex))
+		: [];
 
 	return { MaximumClients: unMaximumClients, ReservedSlots: unReservedSlots, PublicLimit: unPublicLimit, Humans: vecHumans };
 }
 
 function IsReservationEnabled(Population) {
-	return Number.isInteger(Population.MaximumClients) && (Population.MaximumClients > 0) && Number.isInteger(Population.ReservedSlots) && (Population.ReservedSlots > 0);
+	return Number.isInteger(Population.MaximumClients)
+		&& (Population.MaximumClients > 0)
+		&& Number.isInteger(Population.ReservedSlots)
+		&& (Population.ReservedSlots > 0);
 }
 
 function RestoreVisibleCapacity() {
@@ -94,8 +100,10 @@ function GetKickScore(unClientIndex, nKickType) {
 	}
 
 	try {
-		const Information = GetPlayerNetChannelInfo(unClientIndex);
-		const flScore = (nKickType === g_KickSelectionMode.LongestConnected) ? Information?.TimeConnected : Information?.GetNetChannelAverageLatency(NET_FLOW.Outgoing);
+		const ChannelInformation = GetPlayerNetChannelInfo(unClientIndex);
+		const flScore = (nKickType === g_KickSelectionMode.LongestConnected)
+			? ChannelInformation?.TimeConnected
+			: ChannelInformation?.GetNetChannelAverageLatency(NET_FLOW.Outgoing);
 
 		return Number.isFinite(flScore) ? flScore : 0;
 	} catch {
@@ -128,8 +136,8 @@ function SelectKickTarget(vecHumans) {
 	return Target;
 }
 
-function CheckAdmission(unClientIndex, Pending) {
-	if (!g_bMapActive || (g_mapPendingAdmissions.get(unClientIndex) !== Pending)) {
+function CheckAdmission(unClientIndex, PendingAdmission) {
+	if (!g_bMapActive || (g_mapPendingAdmissions.get(unClientIndex) !== PendingAdmission)) {
 		return;
 	}
 
@@ -137,8 +145,8 @@ function CheckAdmission(unClientIndex, Pending) {
 
 	const Population = GetPopulation(0);
 	const vecHumans = Population.Humans.filter((Player) => g_mapPendingKicks.get(Player.Index) !== Player.UserID);
-	const Joining = vecHumans.find((Player) => (Player.Index === unClientIndex) && (Player.UserID === Pending.UserID));
-	if (!Joining || !IsReservationEnabled(Population) || (vecHumans.length <= Population.PublicLimit)) {
+	const JoiningPlayer = vecHumans.find((Player) => (Player.Index === unClientIndex) && (Player.UserID === PendingAdmission.UserID));
+	if (!JoiningPlayer || !IsReservationEnabled(Population) || (vecHumans.length <= Population.PublicLimit)) {
 		return;
 	}
 
@@ -146,25 +154,27 @@ function CheckAdmission(unClientIndex, Pending) {
 	const bReservedAccess = HasReservation(unClientIndex);
 
 	if (nReserveType === g_ReservationMode.LimitDisplacement) {
-		const unAdministrators = vecHumans.filter((Player) => HasReservation(Player.Index)).length;
-		if (unAdministrators >= Math.trunc(Number(g_ReserveMaximumAdministrators.Value))) {
+		const unAdministratorCount = vecHumans.filter((Player) => HasReservation(Player.Index)).length;
+		if (unAdministratorCount >= Math.trunc(Number(g_ReserveMaximumAdministrators.Value))) {
 			return;
 		}
 	}
 
 	const Target = bReservedAccess
 		? ((nReserveType === g_ReservationMode.AdmitWithoutDisplacement) ? null : SelectKickTarget(vecHumans))
-		: Joining;
+		: JoiningPlayer;
 	if (!Target) {
 		return;
 	}
 
 	const CurrentPlayer = GetPlayer(Target.Index);
-	if (!CurrentPlayer?.Connected || CurrentPlayer.FakeClient || (CurrentPlayer.UserID !== Target.UserID) || HasReservation(Target.Index)) {
+	if (!CurrentPlayer?.Connected || CurrentPlayer.FakeClient
+		|| (CurrentPlayer.UserID !== Target.UserID) || HasReservation(Target.Index)) {
 		return;
 	}
 
 	g_mapPendingKicks.set(Target.Index, Target.UserID);
+
 	let bKicked = false;
 
 	try {
@@ -189,12 +199,12 @@ function HandleReservationActive(unClientIndex) {
 	}
 
 	const unUserID = CurrentPlayer.UserID;
-	const Pending = g_mapPendingAdmissions.get(unClientIndex);
-	if (Pending?.UserID === unUserID) {
+	const PreviousAdmission = g_mapPendingAdmissions.get(unClientIndex);
+	if (PreviousAdmission?.UserID === unUserID) {
 		return;
 	}
 
-	Pending?.Delay.DisposeTickDelay();
+	PreviousAdmission?.Delay.DisposeDelay();
 	g_mapPendingAdmissions.delete(unClientIndex);
 
 	const Population = GetPopulation(0);
@@ -203,29 +213,64 @@ function HandleReservationActive(unClientIndex) {
 	}
 
 	const Admission = { UserID: unUserID, Delay: null };
-	Admission.Delay = new TickDelay(g_flAdmissionDelaySeconds, () => CheckAdmission(unClientIndex, Admission), [], true);
+	Admission.Delay = new Delay(g_flAdmissionDelaySeconds, () => CheckAdmission(unClientIndex, Admission), [], true);
 	g_mapPendingAdmissions.set(unClientIndex, Admission);
 }
 
+function ThrowReservationCleanupFailures(vecFailures, strMessage) {
+	if (vecFailures.length === 1) {
+		throw vecFailures[0];
+	}
+
+	if (vecFailures.length > 1) {
+		throw new AggregateError(vecFailures, strMessage);
+	}
+}
+
 function HandleReservationDisconnect(unClientIndex) {
-	g_mapPendingAdmissions.get(unClientIndex)?.Delay.DisposeTickDelay();
+	const PendingAdmission = g_mapPendingAdmissions.get(unClientIndex);
 	g_mapPendingAdmissions.delete(unClientIndex);
 	g_mapPendingKicks.delete(unClientIndex);
 
-	UpdateVisibleCapacity(unClientIndex);
+	const vecFailures = [];
+	try {
+		PendingAdmission?.Delay.DisposeDelay();
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
+
+	try {
+		UpdateVisibleCapacity(unClientIndex);
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
+
+	ThrowReservationCleanupFailures(vecFailures, "Reserved slot disconnect cleanup failed.");
 }
 
 function HandleReservationLevelEnd() {
 	g_bMapActive = false;
 
-	for (const { Delay } of g_mapPendingAdmissions.values()) {
-		Delay.DisposeTickDelay();
-	}
-
+	const vecPendingAdmissions = Array.from(g_mapPendingAdmissions.values());
 	g_mapPendingAdmissions.clear();
 	g_mapPendingKicks.clear();
 
-	RestoreVisibleCapacity();
+	const vecFailures = [];
+	for (const { Delay: DelayInstance } of vecPendingAdmissions) {
+		try {
+			DelayInstance.DisposeDelay();
+		} catch (Failure) {
+			vecFailures.push(Failure);
+		}
+	}
+
+	try {
+		RestoreVisibleCapacity();
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
+
+	ThrowReservationCleanupFailures(vecFailures, "Reserved slot level cleanup failed.");
 }
 
 function HandleReservationServerActivate() {
@@ -236,6 +281,7 @@ function HandleReservationServerActivate() {
 
 function LoadReservations() {
 	const unMaximumConfiguredSlots = 255;
+
 	g_ReservedSlots = CreateConVar("sjs_reserved_slots", "0", "Number of slots reserved for clients with sourcejs.reservation.", 0, 0, unMaximumConfiguredSlots);
 	g_HideSlots = CreateConVar("sjs_hide_slots", "0", "Hide unoccupied reserved slots from the server browser.", 0, 0, 1);
 	g_ReserveType = CreateConVar("sjs_reserve_type", "0", "Reserved slot policy: 0 admit, 1 make room, 2 make room until the administrator threshold.", 0, 0, g_ReservationMode.LimitDisplacement);
@@ -247,17 +293,37 @@ function LoadReservations() {
 
 	if (g_VisibleCapacity?.Exists) {
 		// Read configuration changes even on SDKs without native ConVar change events.
-		g_VisibilityTask = new RepeatingTickTask(UpdateVisibleCapacity);
-		g_VisibilityTask.StartRepeatingTickTask(g_flVisibilityIntervalSeconds);
+		g_VisibilityTask = new Repeat(UpdateVisibleCapacity);
+		g_VisibilityTask.StartRepeat(g_flVisibilityIntervalSeconds);
 		UpdateVisibleCapacity();
 	}
 }
 
 function UnloadReservations() {
-	g_VisibilityTask?.DisposeRepeatingTickTask();
+	const VisibilityTask = g_VisibilityTask;
 	g_VisibilityTask = null;
 
-	HandleReservationLevelEnd();
+	const vecFailures = [];
+	try {
+		VisibilityTask?.DisposeRepeat();
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
+
+	try {
+		HandleReservationLevelEnd();
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
+
+	ThrowReservationCleanupFailures(vecFailures, "Reserved slot unload cleanup failed.");
 }
 
-module.exports = { HandleReservationActive, HandleReservationDisconnect, HandleReservationLevelEnd, HandleReservationServerActivate, LoadReservations, UnloadReservations };
+module.exports = {
+	HandleReservationActive,
+	HandleReservationDisconnect,
+	HandleReservationLevelEnd,
+	HandleReservationServerActivate,
+	LoadReservations,
+	UnloadReservations,
+};

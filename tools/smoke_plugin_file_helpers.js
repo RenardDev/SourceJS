@@ -67,7 +67,7 @@ const g_nStart = g_strSource.indexOf("\tnamespace {\n");
 const g_nEnd = g_strSource.indexOf("\n\t} // namespace", g_nStart);
 g_Assert((g_nStart >= 0) && (g_nEnd > g_nStart), "Actual private file-helper block");
 const g_strHelpers = g_strSource.slice(g_nStart, g_nEnd + "\n\t} // namespace".length);
-for (const strName of ["IsDecimalText", "IsValidPluginName", "ReadTextFile", "ReadManifestString", "ReadManifestBoolean", "ContainsName", "RemoveName"]) {
+for (const strName of ["IsDecimalText", "IsValidPluginName"]) {
 	g_Assert(g_strHelpers.includes(strName + "("), "Actual helper definition: " + strName);
 }
 
@@ -110,7 +110,7 @@ try {
 		"",
 		"// Generated test-only fragment; requires the fixture's standard headers.",
 		"// Project",
-		'#include "sourcejs/ManagerManifest.h"',
+		'#include "sourcejs/ManagerState.h"',
 		"",
 		"namespace SourceJS {",
 		g_strHelpers,
@@ -122,14 +122,16 @@ try {
 	const vecConfiguration = [
 		"cmake_minimum_required(VERSION 3.20)",
 		"project(NativePluginFileHelpers LANGUAGES CXX)",
+		'include("' + g_strRoot + '/cmake/SourceJSRapidJSON.cmake")',
 		"set(CMAKE_CXX_STANDARD 20)",
 		"set(CMAKE_CXX_STANDARD_REQUIRED ON)",
 		"set(CMAKE_CXX_EXTENSIONS OFF)",
 		"if(NOT CMAKE_SIZEOF_VOID_P EQUAL SOURCEJS_TEST_ADDRESS_SIZE)",
 		'\tmessage(FATAL_ERROR "Requested test bitness was not selected")',
 		"endif()",
-		'add_executable(Contracts "' + g_strRoot + '/tools/fixtures/PluginFileHelpersContracts.cpp")',
+		'add_executable(Contracts "' + g_strRoot + '/tools/fixtures/PluginFileHelpersContracts.cpp" "' + g_strRoot + '/src/sourcejs/ManagerState.cpp")',
 		'target_include_directories(Contracts PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "' + g_strRoot + '/src")',
+		"target_link_libraries(Contracts PRIVATE RapidJSON)",
 		"if(MSVC)",
 		"\ttarget_compile_options(Contracts PRIVATE /W4 /WX /EHsc /permissive-)",
 		"elseif(CMAKE_CXX_COMPILER_ID MATCHES \"GNU|Clang\")",

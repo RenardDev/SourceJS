@@ -1,13 +1,15 @@
 # `require("plugins/info")`
 
-> AI processing note: this page documents strict manifest parsing, mutable metadata values and live record-backed fields.
-> Keep disk manifests, constructor defaults and supplied native plugin records distinct.
+> AI navigation: read Read A Manifest for disk inputs, PluginInfo for
+> constructor defaults, and Manifest Conversion for native records.
 
-`plugins/info` reads a plugin's JSON manifest and converts it into validated, mutable metadata. It is independent of the selected
-HL2SDK branch because manifests belong to SourceJS plugin directories, not game interfaces.
+`plugins/info` reads a plugin directory's JSON manifest and converts it to
+validated, mutable metadata. The manifest format applies across HL2SDK branches.
 
-The native loader allows `index.js` without a `plugin.json`. Explicit `ReadPluginManifest()` and `PluginInfo.FromManifest()` remain
-strict, while `PluginInfo.FromRecord()` supplies default metadata for a loaded manifest-less plugin.
+The native loader allows `index.js` without a `plugin.json`.
+`ReadPluginManifest()` and `PluginInfo.FromManifest()` require that file.
+`PluginInfo.FromRecord()` supplies default metadata for a loaded plugin
+whose manifest is absent.
 
 ## Contents
 
@@ -30,15 +32,17 @@ const { PluginInfo, ReadPluginManifest } = require("plugins/info");
 
 | Export | Kind | Purpose |
 | --- | --- | --- |
-| [`PluginInfo`](#new-plugininfostrpluginname-pluginoptions--) | Class | Validated plugin manifest and current record metadata. |
-| [`ReadPluginManifest(strPluginDirectory)`](#readpluginmanifeststrplugindirectory) | Function | Reads and parses `<strPluginDirectory>/plugin.json`. |
+| [`PluginInfo`](#new-plugininfostrpluginname-pluginoptions--) | Class | Construct validated metadata or expose fields backed by a live plugin record. |
+| [`ReadPluginManifest(strPluginDirectory)`](#readpluginmanifeststrplugindirectory) | Function | Return the parsed JSON object from `<strPluginDirectory>/plugin.json`. |
 
 ## Read A Manifest
 
 ### `ReadPluginManifest(strPluginDirectory)`
 
-`strPluginDirectory` must be a non-empty path string. The function uses the SourceJS [`filesystem`](filesystem.md) module, requires a
-non-empty `plugin.json`, parses JSON, and requires a non-null object rather than an array or scalar. Disk access is synchronous on the caller's game thread. Use a trusted directory: this helper trims trailing path separators but does not enforce a plugin-root sandbox.
+Pass a nonempty path string for a trusted plugin directory. The helper trims
+trailing path separators and reads `plugin.json` synchronously on the game
+thread through [`filesystem`](filesystem.md). The root JSON value must be an
+object. The caller controls which directory is read.
 
 ```js
 const { ReadPluginManifest } = require("plugins/info");
@@ -58,23 +62,32 @@ function InspectPluginManifest(strPluginDirectory) {
 module.exports = { InspectPluginManifest };
 ```
 
-Missing files, empty files, malformed JSON and non-object top-level values throw. The function returns a new parsed JavaScript value
-on every call, so editing the object does not rewrite the file.
+Missing files, empty files, malformed JSON, and nonobject top-level values
+throw. Each call parses a fresh object. Changes to it are local to that
+JavaScript value.
 
-Owned manifest fields use their exact PascalCase option names, such as `Name`,
-`Entry`, `Author`, and `Version`. `PluginInfo.FromManifest()` and `FromRecord()`
-do not normalize legacy lowercase aliases; unknown custom fields retain their
-spelling as extra metadata. Author project-owned custom keys in PascalCase; do not depend on automatic case conversion.
+Use the exact PascalCase option names for owned manifest fields, including
+`Name`, `Entry`, `Author`, and `Version`. `PluginInfo.FromManifest()` and
+`PluginInfo.FromRecord()` preserve the spelling of unknown keys as extra
+metadata. Use PascalCase for new project-owned custom keys as well.
 
 ## `PluginInfo`
 
 ### `new PluginInfo(strPluginName, PluginOptions = {})`
 
-`strPluginName` is the plugin's non-empty directory identity. The constructor retains the supplied `Permissions`, `DisplayInListing`,
-`PublicConVar`, and `Extra` objects by identity. Their later mutations are visible through the `PluginInfo` instance, and mutations
-through the instance update the same objects. Unknown own enumerable option values are assigned into the live `Extra` object and override matching configurable extra fields. Non-configurable collisions or a non-extensible `Extra` that needs new keys throw.
+`strPluginName` is the plugin's nonempty directory identity. The constructor
+keeps references to the supplied `Permissions`, `DisplayInListing`, and
+`Extra` containers, and to `PublicConVar` when it is an object. Changes
+through the caller or instance are visible to both. Unknown own enumerable
+string keys are merged into `Extra`, replacing matching configurable fields.
+Non-configurable collisions or inserting keys into a non-extensible
+`Extra` throw.
 
-Validation happens during construction, in the two text setters, and in record-backed accessors. Ordinary fields, backing slots and referenced containers are not continuously validated or frozen: keep their declared types after mutation, and use `VerboseName`/`Version` rather than overwriting their storage slots. `PublicConVar` is a boolean or a plain object; this constructor does not validate a schema inside that object. Metadata does not itself register permissions, create ConVars, or execute an entry file.
+Construction, the two text setters, and record-backed accessors validate
+their inputs. Keep each declared type when editing fields or shared containers.
+Set `VerboseName` and `Version` through their accessors. For `PublicConVar`,
+the constructor checks the boolean or plain-object type. The loader and
+runtime manage entry execution, permission registration, and ConVar creation.
 
 | Property | Type | Behavior |
 | --- | --- | --- |
@@ -92,7 +105,8 @@ Validation happens during construction, in the two text setters, and in record-b
 | `Entry` | `string` | Non-empty CommonJS entry path, defaulting to `index.js`. |
 | `Extra` | `object` | Live explicit metadata plus unknown option keys. |
 
-This example defines metadata used by an administrative plugin listing and then exercises both writable accessors:
+The example defines metadata for a plugin listing and updates both text
+fields through their writable accessors.
 
 ```js
 const { PluginInfo } = require("plugins/info");
@@ -103,19 +117,16 @@ function CreateMatchToolsInformation() {
 		Description: "Controls competitive match state.",
 		DisplayInListing: ["Category"],
 		Entry: "main.js",
-		Extra: {
-			Repository: "https://example.invalid/sourcejs/match-tools",
-		},
+		Extra: { Repository: "https://example.invalid/sourcejs/match-tools" },
 		Permissions: [
 			["match.admin", "Change match state."],
 			["match.pause", "Pause the active match."],
 		],
-		PublicConVar: {
-			Name: "sourcejs_match_tools_version",
-		},
+		PublicConVar: { Name: "sourcejs_match_tools_version" },
 		Version: "1.4.0",
 		Category: "administration",
 	});
+
 	Information.VerboseName = "Match Tools";
 	Information.Version = null;
 
@@ -125,15 +136,18 @@ function CreateMatchToolsInformation() {
 module.exports = { CreateMatchToolsInformation };
 ```
 
-Unknown keys such as `Category` are assigned into the live `Extra` object; they are not installed as arbitrary properties on the
-class instance. Assigning a non-string, non-null value to `VerboseName` or `Version` throws.
+Read `Category` through `Information.Extra.Category`. The `VerboseName` and
+`Version` setters accept a string or `null` and throw for other values.
 
 ## Manifest Conversion
 
 ### `PluginInfo.FromManifest(strPluginName, strPluginDirectory)`
 
-This strict factory reads `plugin.json`. A non-null, non-`undefined` `strPluginName` argument overrides the optional manifest `Name`, which keeps the
-plugin manager's directory identity authoritative.
+This factory reads `plugin.json` synchronously and constructs a `PluginInfo`.
+Pass the manager's directory identity as `strPluginName` to use it in place
+of the manifest's `Name`. Pass `null` or `undefined` in the first position
+to use the manifest's `Name` instead. The resolved name must be a non-empty
+string. The factory requires a valid manifest in either case.
 
 ```js
 const { PluginInfo } = require("plugins/info");
@@ -153,14 +167,17 @@ function InspectManifestPluginInformation(strPluginName, strPluginDirectory) {
 module.exports = { InspectManifestPluginInformation };
 ```
 
-Passing `null` or `undefined` as `strPluginName` uses `PluginManifest.Name`; if neither source provides a non-empty string name, construction throws. An explicit name does not make a malformed or missing manifest acceptable.
-
 ### `PluginInfo.FromRecord(PluginRecord)`
 
-`PluginRecord` is one object from `require("plugins").GetPluginRecords()`. The factory validates all six own record fields, uses its
-authoritative name and directory to read the manifest when present, and defines live accessors over the same supplied object.
-Without `plugin.json`, it creates default `index.js` and `unversioned` metadata instead of rejecting a plugin that the native loader
-accepted. This fallback applies only when the filesystem reports no manifest; read/parse/validation failures for an existing manifest still propagate.
+`PluginRecord` is one object from `GetPluginRecords()` in `plugins`. The
+factory validates the six own record fields listed below. `Name`, `Directory`,
+and the record's `Entry` must be non-empty strings. The factory uses the record's
+name and directory to load the manifest, then installs live accessors for the
+record fields.
+
+If the filesystem reports that `plugin.json` is missing, the factory builds
+metadata with the default `index.js` entry and `unversioned` version. Errors
+reading, parsing, or validating an existing manifest propagate to the caller.
 
 | Record-backed property | Type | Source |
 | --- | --- | --- |
@@ -172,12 +189,13 @@ accepted. This fallback applies only when the filesystem reports no manifest; re
 | `Index` | `number` | Live safe-integer `PluginRecord.Index`; supplied records may use signed sentinel values, while native loaded records use positive one-based indexes. |
 
 ```js
-const g_Plugins = require("plugins");
+const { GetPluginRecords } = require("plugins");
 const { PluginInfo } = require("plugins/info");
 
 function InspectLoadedPluginInformation() {
 	const vecPluginInformation = [];
-	for (const PluginRecord of g_Plugins.GetPluginRecords()) {
+
+	for (const PluginRecord of GetPluginRecords()) {
 		const Information = PluginInfo.FromRecord(PluginRecord);
 		vecPluginInformation.push(Information);
 	}
@@ -190,29 +208,44 @@ module.exports = { InspectLoadedPluginInformation };
 
 ## Errors
 
-The constructor requires a non-empty string identity and plain `PluginOptions`/`Extra` objects (`Object.prototype` or a null prototype). Permission entries are exactly two strings; display fields are strings. Optional text accepts string, `null` or `undefined` (the latter two become `null`); array/object fields do not accept `null` as their omission value. `PublicConVar` accepts a boolean or plain object. `Entry` must be a non-empty string; metadata construction does not check that it is a safe relative path or an existing file. Native loading separately validates entry paths.
+The constructor requires a non-empty string identity. `PluginOptions` and
+`Extra` must be plain objects with `Object.prototype` or a null prototype.
+`Permissions` entries are pairs of strings, and `DisplayInListing` entries
+are strings. Optional text accepts a string, `null`, or `undefined`, with
+`undefined` stored as `null`. Omit `Permissions`, `DisplayInListing`, `Extra`,
+or `PublicConVar`, or pass `undefined`, to get their defaults. `PublicConVar`
+accepts a boolean or plain object. The constructor checks whether `Entry`
+is a non-empty string. The native loader handles path validation and loading.
 
-Only own option properties are read. Unknown enumerable string keys become `Extra` metadata, retaining their values by identity. File manifests can supply only JSON data; direct constructor metadata can hold other JavaScript values and is not necessarily JSON-serializable. Merging into a supplied `Extra` can throw; rollback failures are reported together with the original error rather than being hidden.
+The constructor reads only own option properties. Unknown enumerable string
+keys become `Extra` metadata and retain their original values. Manifest values
+are JSON data. Values passed directly to the constructor may include JavaScript
+objects that cannot be serialized as JSON. If merging into `Extra` fails and
+restoring a prior property also fails, `AggregateError` carries both failures.
 
-`ReadPluginManifest()` and `FromManifest()` throw for a missing, empty, malformed or non-object `plugin.json`. `FromRecord()`
-requires a plain object with own `Name`, `Directory`, `Entry`, `Enabled`, `Loaded`, and `Index` fields. Every record-backed getter
-validates the current field again, and every setter validates before mutating the supplied record.
+`ReadPluginManifest()` and `PluginInfo.FromManifest()` throw for a missing,
+empty, malformed, or non-object `plugin.json`. `PluginInfo.FromRecord()`
+requires a plain object with the own fields listed above. Record-backed
+getters validate the field at each read, and setters validate before writing
+to the supplied record.
 
 ## Lifecycle
 
-`PluginInfo.FromRecord()` returns a live view of the supplied plugin record object. Changing `Name`, `Directory`, `FilePath`,
-`Enabled`, `Loaded`, or `Index` updates that object. Changes made directly to the object are visible through the same `PluginInfo`
-instance. The view owns no native plugin and grants no lifecycle authority: editing `Loaded`/`Enabled` does not load, unload, enable or disable a plugin. Optional manifest text such as `Description` can be `null`; consumers must honor that contract.
+`PluginInfo.FromRecord()` returns a live view of the supplied plugin record
+object. Updating `Name`, `Directory`, `FilePath`, `Enabled`, `Loaded`, or
+`Index` writes to that object. Changes made directly to the object are
+visible through the same `PluginInfo` instance.
 
-The native `plugins.GetPluginRecords()` call creates fresh JavaScript record objects. Editing one of those objects does not mutate the C++
-plugin manager, and later lifecycle changes do not update an older record object. Call `GetPluginRecords()` and `FromRecord()` again for
-current manager state. Manifest metadata is read only during construction; changing a record-backed directory does not reload
-`plugin.json`.
+`plugins.GetPluginRecords()` creates fresh JavaScript snapshots of the native
+manager state. Use the lifecycle functions in `plugins` to change that state.
+Call `GetPluginRecords()` and `PluginInfo.FromRecord()` again after a lifecycle
+change. The factory reads `plugin.json` at construction. To read metadata from
+a different directory, create a new `PluginInfo` from the updated record.
 
 ## Related Modules
 
 - [`plugins`](plugins.md) returns current native plugin records.
 - [`plugins/manager`](plugins-manager.md) exposes `GetPluginInfo(PluginSelector)`.
-- [`plugins/instance`](plugins-instance.md) creates a `PluginInfo` view for a named plugin wrapper.
-- [`filesystem`](filesystem.md) owns manifest file access.
+- [`plugins/instance`](plugins-instance.md) exposes the wrapper's metadata through `Plugin.Info`.
+- [`filesystem`](filesystem.md) provides the file operations used by the manifest reader.
 - [`paths`](paths.md) exposes `PLUGIN_ROOT`.

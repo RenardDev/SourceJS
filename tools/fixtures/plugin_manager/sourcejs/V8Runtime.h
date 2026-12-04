@@ -17,7 +17,7 @@ namespace SourceJS {
 	public:
 		V8Runtime();
 
-		bool ExecutePluginFile(std::filesystem::path const& PathScript, std::string const& strPluginName);
+		bool ExecutePluginFile(std::filesystem::path const& PathScript, std::string const& strPluginName, std::filesystem::path const& PathDirectory);
 		void UnloadPlugin(std::string const& strPluginName);
 		void EmitEvent(std::string const& strEventName, std::string const& strPayload);
 
@@ -26,6 +26,7 @@ namespace SourceJS {
 		std::size_t m_unExecutionCount;
 		std::size_t m_unUnloadCount;
 		std::function<void(std::string const&)> m_EventCallback;
+		std::function<void()> m_ExecuteCallback;
 		std::function<void(std::string const&)> m_UnloadCallback;
 	};
 } // namespace SourceJS

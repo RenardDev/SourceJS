@@ -8,12 +8,14 @@
 #include <utility>
 
 // STL
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <limits>
 #include <list>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -44,8 +46,7 @@ namespace SourceJS {
 			RejectAfterAssignment,
 			NullName,
 			DifferentName,
-			ThrowAfterAssignment,
-			ThrowOnRead
+			ThrowAfterAssignment
 		};
 
 		class CBaseEntity {
@@ -53,7 +54,6 @@ namespace SourceJS {
 			CBaseEntity();
 			bool KeyValue(char const* const pszKey, char const* const pszValue);
 			void Reset(const NameOperation Operation, const bool bStorageAvailable);
-			string_t GetEntityName() const;
 			void* GetNameStorage();
 			bool HasOriginalName() const;
 
@@ -89,14 +89,6 @@ namespace SourceJS {
 			m_pszName = kOriginalName;
 			m_Operation = Operation;
 			m_bStorageAvailable = bStorageAvailable;
-		}
-
-		string_t CBaseEntity::GetEntityName() const {
-			if (m_Operation == NameOperation::ThrowOnRead) {
-				throw std::runtime_error("GetEntityName failure");
-			}
-
-			return m_pszName;
 		}
 
 		void* CBaseEntity::GetNameStorage() {
@@ -157,8 +149,12 @@ namespace SourceJS {
 		struct edict_t {
 			Networkable* m_pNetworkable;
 			bool m_bFree;
+			bool m_bHasUnknown;
+			mutable std::size_t m_unFreeChecks;
 
 			bool IsFree() const {
+				++m_unFreeChecks;
+
 				return m_bFree;
 			}
 
@@ -167,7 +163,7 @@ namespace SourceJS {
 			}
 
 			HandleEntity* GetUnknown() const {
-				return m_pNetworkable ? m_pNetworkable->m_pHandleEntity : nullptr;
+				return (m_bHasUnknown && m_pNetworkable) ? m_pNetworkable->m_pHandleEntity : nullptr;
 			}
 		};
 
@@ -178,12 +174,8 @@ namespace SourceJS {
 			return (nIndex == kFixtureWorldEntityIndex) ? g_pWorldEntity : nullptr;
 		}
 
-		void* GetEntityInputNameStorage(CBaseEntity* const pEntity) {
-			return pEntity ? pEntity->GetNameStorage() : nullptr;
-		}
-
-		edict_t* GetValidEntityEdictFromIndex(const int nIndex) {
-			return ((nIndex == kFixtureWorldEntityIndex) && g_pLiveEdict && !g_pLiveEdict->IsFree()) ? g_pLiveEdict : nullptr;
+		void* GetEntityStringFieldStorage(CBaseEntity* const pEntity, char const* const pszFieldName) {
+			return (pEntity && (std::strcmp(pszFieldName, "m_iName") == 0)) ? pEntity->GetNameStorage() : nullptr;
 		}
 
 		// Queue adapters preserve SDK operation/clock names, not engine layout or ABI.
@@ -200,6 +192,10 @@ namespace SourceJS {
 
 			QueueGlobalVariables* GetGlobalVariables() {
 				return m_pGlobalVariables;
+			}
+
+			edict_t* GetEdictForEntityHandle(const int nIndex) {
+				return (nIndex == kFixtureWorldEntityIndex) ? g_pLiveEdict : nullptr;
 			}
 		};
 
@@ -224,7 +220,6 @@ namespace SourceJS {
 		constexpr float kPositiveSubTickDelay = std::numeric_limits<float>::epsilon();
 
 		constinit QueueApplication g_Application {};
-		constinit std::uint64_t g_unLastDelayedInputSequence = 0;
 		constinit InputDeliveryProbe* g_pInputDeliveryProbe = nullptr;
 
 		edict_t* GetEdictFromEntityIndex(const int nEntityIndex) {
@@ -244,6 +239,15 @@ namespace SourceJS {
 			}
 
 			return true;
+		}
+
+		class ProfilerScope {
+		public:
+			ProfilerScope(char const*, char const*);
+		};
+
+		// The isolated queue fixture does not start a profiling session.
+		ProfilerScope::ProfilerScope(char const*, char const*) {
 		}
 
 		// SOURCEJS_ENTITY_INPUT_HELPERS
@@ -275,6 +279,8 @@ namespace SourceJS {
 			m_Network.m_pHandleEntity = &m_Entity;
 			m_Edict.m_pNetworkable = &m_Network;
 			m_Edict.m_bFree = false;
+			m_Edict.m_bHasUnknown = true;
+			m_Edict.m_unFreeChecks = 0;
 			g_unLastDelayedInputSequence = 0;
 			g_pLiveEdict = &m_Edict;
 			g_pInputDeliveryProbe = &m_Probe;
@@ -313,6 +319,8 @@ namespace SourceJS {
 		}
 
 		void CheckDelayedQueueClear() {
+			constexpr int kFourthInputValue = 4;
+
 			DelayedInputScope Scope;
 			Scope.m_GlobalVariables.curtime = kQuantizedClockTime;
 			Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { kFirstInputValue }, kPositiveSubTickDelay), "First clear-case input.");
@@ -320,14 +328,15 @@ namespace SourceJS {
 			Scope.m_Probe.m_Callback = [&Scope]() {
 				Scope.m_Probe.m_Callback = {};
 				ClearDelayedEntityInputs();
-				Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { kThirdInputValue }, kPositiveSubTickDelay), "New input after clearing.");
+				Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { kThirdInputValue }, kPositiveSubTickDelay), "First new input after clearing.");
+				Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { kFourthInputValue }, kPositiveSubTickDelay), "Second new input after clearing.");
 			};
 
 			ProcessDelayedEntityInputs();
 			Require((Scope.m_Probe.m_vecValues.size() == 1) && (Scope.m_Probe.m_vecValues[0] == kFirstInputValue), "Clearing failed to cancel old work or deferred new work ran early.");
-			Require(g_vecDelayedEntityInputs.size() == 1, "New input after clearing was lost.");
+			Require(g_vecDelayedEntityInputs.size() == 2, "New input after clearing was lost.");
 			ProcessDelayedEntityInputs();
-			Require((Scope.m_Probe.m_vecValues.size() == 2) && (Scope.m_Probe.m_vecValues[1] == kThirdInputValue) && g_vecDelayedEntityInputs.empty(), "New post-clear work did not run next pump.");
+			Require((Scope.m_Probe.m_vecValues == std::vector<int> { kFirstInputValue, kThirdInputValue, kFourthInputValue }) && g_vecDelayedEntityInputs.empty(), "New post-clear work did not run next pump.");
 		}
 
 		void CheckDelayedQueueOrder() {
@@ -345,6 +354,72 @@ namespace SourceJS {
 			Require((Scope.m_Probe.m_vecValues.size() == 2) && (Scope.m_Probe.m_vecValues[1] == kFirstInputValue) && g_vecDelayedEntityInputs.empty(), "Future input was lost.");
 		}
 
+		void CheckNestedDelayedPump() {
+			constexpr float kFirstDeadline = 2.0f;
+			constexpr float kSecondDeadline = 1.0f;
+			constexpr float kThirdDeadline = 10.0f;
+
+			DelayedInputScope Scope;
+			Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { kFirstInputValue }, kFirstDeadline), "First nested-pump input.");
+			Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { kSecondInputValue }, kSecondDeadline), "Second nested-pump input.");
+			Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { kThirdInputValue }, kThirdDeadline), "Third nested-pump input.");
+			Scope.m_GlobalVariables.curtime = kFirstDeadline;
+			Scope.m_Probe.m_Callback = [&Scope]() {
+				Scope.m_Probe.m_Callback = {};
+				ProcessDelayedEntityInputs();
+				Require(Scope.m_Probe.m_vecValues == std::vector<int> { kFirstInputValue, kSecondInputValue }, "Nested pump repeated an input or reordered the due inputs.");
+				Scope.m_GlobalVariables.curtime = kThirdDeadline;
+			};
+
+			ProcessDelayedEntityInputs();
+			Require((Scope.m_Probe.m_vecValues == std::vector<int> { kFirstInputValue, kSecondInputValue, kThirdInputValue }) && g_vecDelayedEntityInputs.empty(), "Nested pump stranded a still-pending input.");
+		}
+
+		void CheckDelayedQueueGrowth() {
+			DelayedInputScope Scope;
+			Scope.m_GlobalVariables.curtime = kQuantizedClockTime;
+			Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { kFirstInputValue }, kPositiveSubTickDelay), "Initial reallocation-case input.");
+			const std::size_t unQueuedCount = g_vecDelayedEntityInputs.capacity() + 1;
+			Scope.m_Probe.m_Callback = [&Scope, unQueuedCount]() {
+				Scope.m_Probe.m_Callback = {};
+				for (std::size_t unIndex = 0; unIndex < unQueuedCount; ++unIndex) {
+					Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { static_cast<int>(unIndex) }, kPositiveSubTickDelay), "Input enqueued during vector growth.");
+				}
+			};
+
+			ProcessDelayedEntityInputs();
+			Require((Scope.m_Probe.m_vecValues == std::vector<int> { kFirstInputValue }) && (g_vecDelayedEntityInputs.size() == unQueuedCount), "Growth did not preserve the next pump boundary.");
+			ProcessDelayedEntityInputs();
+			Require((Scope.m_Probe.m_vecValues.size() == (unQueuedCount + 1)) && g_vecDelayedEntityInputs.empty(), "Growth lost or repeated queued inputs.");
+			for (std::size_t unIndex = 0; unIndex < unQueuedCount; ++unIndex) {
+				Require(Scope.m_Probe.m_vecValues[unIndex + 1] == static_cast<int>(unIndex), "Growth changed equal-deadline enqueue order.");
+			}
+		}
+
+		void CheckDelayedQueueRecovery() {
+			constexpr char kFailure[] = "Fixture delayed delivery failure.";
+
+			DelayedInputScope Scope;
+			Scope.m_GlobalVariables.curtime = kQuantizedClockTime;
+			Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { kFirstInputValue }, kPositiveSubTickDelay), "First exception-case input.");
+			Require(ScheduleEntityInput(kFixtureWorldEntityIndex, kDelayedInputName, { kSecondInputValue }, kPositiveSubTickDelay), "Second exception-case input.");
+			Scope.m_Probe.m_Callback = [&Scope, &kFailure]() {
+				Scope.m_Probe.m_Callback = {};
+				throw std::runtime_error(kFailure);
+			};
+
+			bool bExceptionCaught = false;
+			try {
+				ProcessDelayedEntityInputs();
+			} catch (std::runtime_error const& Error) {
+				bExceptionCaught = (std::string(Error.what()) == kFailure);
+			}
+
+			Require(bExceptionCaught && (g_vecDelayedEntityInputs.size() == 1), "Unwinding discarded the still-pending input or retained a consumed input.");
+			ProcessDelayedEntityInputs();
+			Require((Scope.m_Probe.m_vecValues == std::vector<int> { kFirstInputValue, kSecondInputValue }) && g_vecDelayedEntityInputs.empty(), "Queue did not resume after failed delivery.");
+		}
+
 		void CheckDelayedSequenceLimit() {
 			DelayedInputScope Scope;
 			g_unLastDelayedInputSequence = std::numeric_limits<std::uint64_t>::max();
@@ -359,6 +434,9 @@ namespace SourceJS {
 			CheckDelayedPumpBoundary();
 			CheckDelayedQueueClear();
 			CheckDelayedQueueOrder();
+			CheckNestedDelayedPump();
+			CheckDelayedQueueGrowth();
+			CheckDelayedQueueRecovery();
 			CheckDelayedSequenceLimit();
 		}
 
@@ -366,7 +444,7 @@ namespace SourceJS {
 			constexpr char kRetainedValue[] = "RetainedValue";
 			constexpr char kLeadingNullInput[] = "\0tail";
 			constexpr char kEmbeddedNullInput[] = "first\0tail";
-			constexpr NameOperation kFailureOperations[] = { NameOperation::RejectWithoutAssignment, NameOperation::RejectAfterAssignment, NameOperation::NullName, NameOperation::DifferentName, NameOperation::ThrowAfterAssignment, NameOperation::ThrowOnRead };
+			constexpr NameOperation kFailureOperations[] = { NameOperation::RejectWithoutAssignment, NameOperation::RejectAfterAssignment, NameOperation::NullName, NameOperation::DifferentName, NameOperation::ThrowAfterAssignment };
 
 			CBaseEntity WorldEntity {};
 			g_pWorldEntity = &WorldEntity;
@@ -388,7 +466,7 @@ namespace SourceJS {
 					bThrew = true;
 				}
 
-				const bool bExpectedException = (Operation == NameOperation::ThrowAfterAssignment) || (Operation == NameOperation::ThrowOnRead);
+				const bool bExpectedException = Operation == NameOperation::ThrowAfterAssignment;
 				Require(!bSucceeded && (bThrew == bExpectedException), "Failure/exception contract changed.");
 				Require(WorldEntity.HasOriginalName(), "Name not restored after failure or exception.");
 				Require(pszOutput == kOutputSentinel, "Failed allocation modified output.");
@@ -419,13 +497,20 @@ namespace SourceJS {
 
 			HandleEntity Entity { { 0 } };
 			Networkable Network { &Entity };
-			edict_t Edict { &Network, false };
+			edict_t Edict { &Network, false, true, 0 };
 			g_pLiveEdict = &Edict;
 			CBaseHandle Output { kOutputHandleValue };
 			Require(GetEntityBaseHandleFromEdictAddress(&Edict, Output) && (Output.ToInt() == 0), "Valid zero handle rejected.");
 
 			int nIndex = kUnchangedIndex;
+			Edict.m_unFreeChecks = 0;
 			Require(GetEntityIndexFromIntegerHandleValue(0, nIndex) && (nIndex == kFixtureWorldEntityIndex), "Valid zero handle did not resolve its live slot.");
+			Require(Edict.m_unFreeChecks == 1, "Live slot was checked more than once.");
+
+			Edict.m_bHasUnknown = false;
+			nIndex = kUnchangedIndex;
+			Require(!GetEntityIndexFromIntegerHandleValue(0, nIndex) && (nIndex == kUnchangedIndex), "Live slot without an unknown interface accepted.");
+			Edict.m_bHasUnknown = true;
 
 			Entity.m_Handle.Init(kFixtureWorldEntityIndex, kReplacementSerial);
 			nIndex = kUnchangedIndex;

@@ -118,8 +118,8 @@ function VerifyContracts(strSource) {
 	g_Assert(strIndex.includes("if (!GetEntityIndexFromValue(pIsolate, LocalContext, LocalValue, nEntityIndex)) {\n\t\t\treturn false;"), "Ignored entity lookup must propagate the shared index failure before diagnostics.");
 
 	const strEntityIndex = GetBody(strSource, "GetEntityIndexFromValue");
-	g_Assert(strEntityIndex.includes("if (IndexTryCatch.HasCaught())"), "Shared index lookup preserves original errors.");
-	g_Assert.equal(strEntityIndex.split("IndexTryCatch.ReThrow();").length - 1, 2, "Index getter errors must survive normal failure and native unwinding.");
+	g_Assert(strEntityIndex.includes("if (IndexConversionFailure.HasCaught())"), "Shared index lookup preserves original errors.");
+	g_Assert.equal(strEntityIndex.split("IndexConversionFailure.ReThrow();").length - 1, 2, "Index getter errors must survive normal failure and native unwinding.");
 
 	const strIgnore = GetBody(strSource, "CollectTraceIgnoredEntityIndexes");
 	g_Assert(strIgnore.includes("if (IsValueNullish(LocalValue)) {\n\t\t\tvecIgnoredEntityIndexesOut.clear();\n\t\t\treturn true;"), "Only successful nullish input clears Ignore.");
@@ -381,8 +381,12 @@ function VerifyContracts(strSource) {
 		["SetEngineServerDedicatedServerBenchmarkModeCallback", "SetDedicatedServerBenchmarkMode"],
 	]) {
 		const strErrorExpression = (vecCallback[0] === "CreateEngineServerSpatialPartitionCallback") ? "bSpatialPartitionCleanupFailed ? kSpatialPartitionCleanupErrorMessage : kNativeExceptionErrorMessage" : "kNativeExceptionErrorMessage";
-		AssertServerCallbackBoundary(strSource, vecCallback[0], "engines/server." + vecCallback[1] + "()", "RequireEngineServer", strErrorExpression);
+		const strInterfaceLookup = (vecCallback[0] === "StartEngineServerClientCVarQueryCallback") ? "RequireServerPluginHelpers" : "RequireEngineServer";
+		AssertServerCallbackBoundary(strSource, vecCallback[0], "engines/server." + vecCallback[1] + "()", strInterfaceLookup, strErrorExpression);
 	}
+
+	const strClientCVarQuery = GetBody(strSource, "StartEngineServerClientCVarQueryCallback");
+	g_Assert(strClientCVarQuery.includes("pPluginHelpers->StartQueryCvarValue("), "Client CVar queries must use the VSP origin to receive completion.");
 
 	const strClientKeyValuesCallback = GetBody(strSource, "ExecuteEngineServerClientCommandKeyValuesCallback");
 	g_Assert(strClientKeyValuesCallback.includes("if (pIsolate->HasPendingException()) {\n\t\t\t\treturn;"), "Client Index errors must stop before player lookup and ownership transfer.");
@@ -649,7 +653,7 @@ function VerifyContracts(strSource) {
 
 	const strPreviousTransmit = GetBody(strSource, "GetEngineServerPreviousCheckTransmitInformationCallback");
 	for (const strMember of ["m_PVS", "m_Areas", "m_AreaFloodNums"]) {
-		g_Assert(strPreviousTransmit.includes("sizeof(CCheckTransmitInfo::" + strMember + ")"), "Transmit copy capacities must derive from actual SDK storage.");
+		g_Assert(strPreviousTransmit.includes("std::extent_v<decltype(CCheckTransmitInfo::" + strMember + ")>"), "Transmit copy capacities must derive from actual SDK storage.");
 	}
 
 	for (const strHelperName of ["RequireEngineIntegerArrayFromValue", "RequireEngineBooleanArrayFromValue"]) {
@@ -686,7 +690,8 @@ function VerifyContracts(strSource) {
 }
 
 function VerifyEngineLookup(strSource, strHeader) {
-	g_Assert(!GetBody(strSource, "FindSourceSDKEdictByIndex", 2).includes(" noexcept {"), "Virtual SDK edict lookup must not terminate before the callback boundary.");
+	g_Assert(!GetBody(strHeader, "FindSourceSDKEdictByIndex", 2).includes(" noexcept {"), "Virtual SDK edict lookup must not terminate before the callback boundary.");
+	g_Assert(!GetBody(strHeader, "GetEdictForEntityHandle", 2).includes(" noexcept {"), "The inlined edict lookup must preserve native exceptions.");
 	g_Assert(!GetBody(strSource, "EngineInterfaces::GetEdict").includes(" noexcept {"), "Edict wrapper must propagate native exceptions.");
 	g_Assert(strHeader.includes("edict_t* GetEdict(const int nEntityIndex) const;"), "Edict declaration must agree with its exception contract.");
 }
@@ -695,13 +700,16 @@ AssertBodyExtraction();
 VerifyContracts(g_strSource);
 VerifyEngineLookup(g_strEngineSource, g_strEngineHeader);
 
-for (const strFunctionName of ["FindSourceSDKEdictByIndex", "EngineInterfaces::GetEdict"]) {
-	const unIndentationLevel = (strFunctionName === "FindSourceSDKEdictByIndex") ? 2 : 1;
-	const strBody = GetBody(g_strEngineSource, strFunctionName, unIndentationLevel);
+for (const strFunctionName of ["FindSourceSDKEdictByIndex", "GetEdictForEntityHandle", "EngineInterfaces::GetEdict"]) {
+	const bInHeader = strFunctionName !== "EngineInterfaces::GetEdict";
+	const unIndentationLevel = bInHeader ? 2 : 1;
+	const strOwner = bInHeader ? g_strEngineHeader : g_strEngineSource;
+	const strBody = GetBody(strOwner, strFunctionName, unIndentationLevel);
 	const strMutatedBody = strBody.replace(" {", " noexcept {");
 	g_Assert.notEqual(strMutatedBody, strBody, "Edict mutation must change its owning definition.");
-	g_Assert.equal(ReplaceBody(g_strEngineSource, strFunctionName, strBody, unIndentationLevel), g_strEngineSource, "Unmodified engine-body views must round-trip exactly.");
-	g_Assert.throws(() => VerifyEngineLookup(ReplaceBody(g_strEngineSource, strFunctionName, strMutatedBody, unIndentationLevel), g_strEngineHeader), g_Assert.AssertionError, "Edict native exception propagation regression.");
+	g_Assert.equal(ReplaceBody(strOwner, strFunctionName, strBody, unIndentationLevel), strOwner, "Unmodified engine-body views must round-trip exactly.");
+	const strMutatedOwner = ReplaceBody(strOwner, strFunctionName, strMutatedBody, unIndentationLevel);
+	g_Assert.throws(() => VerifyEngineLookup(bInHeader ? g_strEngineSource : strMutatedOwner, bInHeader ? strMutatedOwner : g_strEngineHeader), g_Assert.AssertionError, "Edict native exception propagation regression.");
 }
 
 g_Assert.throws(() => VerifyEngineLookup(g_strEngineSource, g_strEngineHeader.replace("edict_t* GetEdict(const int nEntityIndex) const;", "edict_t* GetEdict(const int nEntityIndex) const noexcept;")), g_Assert.AssertionError, "Edict declaration exception regression.");
@@ -962,7 +970,7 @@ const g_vecMutations = [
 	["User-ID output preservation", "IsEngineServerUserIDInUse", 1, false, "\n\t\tif constexpr (", "\n\t\tbIsUserIDInUseOut = false;\n\n\t\tif constexpr ("],
 	["Log-state output preservation", "IsEngineServerLogEnabled", 1, false, "\n\t\tif constexpr (", "\n\t\tbIsLogEnabledOut = false;\n\n\t\tif constexpr ("],
 	["Presence failure", "GetTraceTypeFromObject", 1, false, "if (LocalPropertyValue.IsEmpty())", "if (false)"],
-	["Index error identity", "GetEntityIndexFromValue", 1, false, "IndexTryCatch.ReThrow();", "IndexTryCatch.Reset();"],
+	["Index error identity", "GetEntityIndexFromValue", 1, false, "IndexConversionFailure.ReThrow();", "IndexConversionFailure.Reset();"],
 	["Ignore transaction", "CollectTraceIgnoredEntityIndexes", 1, false, "vecIgnoredEntityIndexesOut = std::move(vecIgnoredEntityIndexes);", "vecIgnoredEntityIndexesOut.clear();"],
 	["Native enum validity", "TraceFilter::TraceFilter", 1, true, "if (!IsSupportedEngineTraceType(nTraceType))", "if (false)"],
 	["Filter fail-stop", "ShouldHitEntity", 2, false, "if (!m_bValid)", "if (false)"],
@@ -1108,9 +1116,9 @@ const g_vecMutations = [
 	["Previous transmit Index getter identity", "GetEngineServerPreviousCheckTransmitInformationCallback", 1, false, "if (!pIsolate->HasPendingException())", "if (true)"],
 	["Previous transmit failure output", "GetEngineServerPreviousCheckTransmitInformation", 1, false, "if (!pIsolate || !pEngineServer || !pEntityEdict)", "bIsPreviousTransmitInformationAPIAvailableOut = false;\n\t\tif (!pIsolate || !pEngineServer || !pEntityEdict)"],
 	["Previous transmit early commit", "GetEngineServerPreviousCheckTransmitInformation", 1, false, "auto const* const pPreviousTransmitInformation =", "bIsPreviousTransmitInformationAPIAvailableOut = true;\n\t\t\tauto const* const pPreviousTransmitInformation ="],
-	["Transmit PVS storage capacity", "GetEngineServerPreviousCheckTransmitInformationCallback", 1, false, "sizeof(CCheckTransmitInfo::m_PVS)", "sizeof(void*)"],
-	["Transmit areas storage capacity", "GetEngineServerPreviousCheckTransmitInformationCallback", 1, false, "sizeof(CCheckTransmitInfo::m_Areas)", "sizeof(void*)"],
-	["Transmit flood storage capacity", "GetEngineServerPreviousCheckTransmitInformationCallback", 1, false, "sizeof(CCheckTransmitInfo::m_AreaFloodNums)", "sizeof(void*)"],
+	["Transmit PVS storage capacity", "GetEngineServerPreviousCheckTransmitInformationCallback", 1, false, "std::extent_v<decltype(CCheckTransmitInfo::m_PVS)>", "sizeof(void*)"],
+	["Transmit areas storage capacity", "GetEngineServerPreviousCheckTransmitInformationCallback", 1, false, "std::extent_v<decltype(CCheckTransmitInfo::m_Areas)>", "sizeof(void*)"],
+	["Transmit flood storage capacity", "GetEngineServerPreviousCheckTransmitInformationCallback", 1, false, "std::extent_v<decltype(CCheckTransmitInfo::m_AreaFloodNums)>", "sizeof(void*)"],
 	["GetSharedEdictChangeInformation exception boundary", "GetEngineServerSharedEdictChangeInformationCallback", 1, false, "catch (...)", "catch (std::bad_alloc const&)"],
 	["GetSharedEdictChangeInformation preparation boundary", "GetEngineServerSharedEdictChangeInformationCallback", 1, false, "try {", "try /* lost preparation boundary */ {"],
 	["GetSharedEdictChangeInformation diagnostic identity", "GetEngineServerSharedEdictChangeInformationCallback", 1, false, "\"engines/server.GetSharedEdictChangeInformation() failed with a native C++ exception.\"", "\"engines/server.OtherOperation() failed with a native C++ exception.\""],

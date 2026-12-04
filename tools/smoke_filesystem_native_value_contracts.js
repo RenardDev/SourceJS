@@ -75,6 +75,13 @@ function VerifyContracts(strSource) {
 		unCheckCount += 1;
 	};
 
+	const strMountBody = GetFunction(strSource, "MountVPKCallback");
+	const nMountOptionsIndex = strMountBody.indexOf("ReadPluginVPKMountOptions(");
+	const nMountOwnerCheckIndex = strMountBody.indexOf("GetCurrentPluginName(");
+	const nMountRegistrationIndex = strMountBody.indexOf("GetPluginVPKMounts(");
+	Check((nMountOptionsIndex >= 0) && (nMountOwnerCheckIndex > nMountOptionsIndex) && (nMountRegistrationIndex > nMountOwnerCheckIndex), "MountVPK: verify the owner after options getters and before registering the archive");
+	Check(/if \(!g_Application\.GetRuntime\(\)\.GetCurrentPluginName\(pIsolate, strCurrentPluginName\) \|\| \(strCurrentPluginName != strPluginName\)\) \{\n\t+ThrowError\([^\n]+\);\n\t+return;/.test(strMountBody), "MountVPK: stop if an options getter unloaded the owner");
+
 	for (const strName of g_vecCallbackNames) {
 		const strBody = GetFunction(strSource, `${strName}Callback`);
 		const strIndentation = strBody.match(/^\t+/)[0];
@@ -107,7 +114,7 @@ function VerifyContracts(strSource) {
 	const strStringBody = GetFunction(strSource, "RequireFilesystemStringArgument");
 	Check(strStringBody.includes("std::string(*UTF8ArgumentValue, static_cast<std::size_t>(UTF8ArgumentValue.length()))"), "Native filesystem strings: complete UTF-8 bytes");
 	Check(strStringBody.includes("if (strArgumentValue.find('\\0') != std::string::npos) {"), "Native filesystem strings: reject NUL");
-	Check(strStringBody.indexOf("strArgumentValue.find('\\0')") < strStringBody.indexOf("strValueOut = strArgumentValue;"), "Native filesystem strings: commit only validated value");
+	Check(strStringBody.indexOf("strArgumentValue.find('\\0')") < strStringBody.indexOf("strValueOut = std::move(strArgumentValue);"), "Native filesystem strings: commit only validated value");
 	Check(strSource.includes("FilesystemFileCloser::FilesystemFileCloser(IFileSystem& FileSystem) noexcept :\n\t\t\tm_FileSystem(FileSystem)"), "Shared closer: initialize borrowed filesystem reference");
 
 	const strSeekBody = GetFunction(strSource, "GetSeekTypesCallback");
@@ -119,7 +126,8 @@ function VerifyContracts(strSource) {
 	const strBytesIndentation = strBytesBody.match(/^\t+/)[0];
 	Check(strBytesBody.includes("->ToString(LocalContext).ToLocal(&LocalTextString)) {\n" + strBytesIndentation + "\t\treturn false;"), "Bytes: preserve string coercion exception");
 	Check(strBytesBody.includes("UTF8Text = v8::String::Utf8Value(pIsolate, LocalTextString);"), "Bytes: encode converted string only");
-	Check(strBytesBody.includes("std::string(*UTF8Text, static_cast<std::size_t>(UTF8Text.length()))"), "Bytes: complete UTF-8 bytes including NUL");
+	Check(strBytesBody.includes("const std::size_t unByteLength = static_cast<std::size_t>(UTF8Text.length());"), "Bytes: use the UTF-8 byte length");
+	Check(strBytesBody.includes("vecBytes.assign(pchTextBytes, pchTextBytes + unByteLength);"), "Bytes: copy complete UTF-8 bytes including NUL");
 
 	const nArrayBufferViewBranchPosition = strBytesBody.indexOf("->IsArrayBufferView()");
 	const nArrayBufferBranchPosition = strBytesBody.indexOf("->IsArrayBuffer()");
@@ -127,7 +135,12 @@ function VerifyContracts(strSource) {
 	Check((nArrayBufferViewBranchPosition >= 0) && (nArrayBufferViewBranchPosition < nArrayBufferBranchPosition) && (nArrayBufferBranchPosition < nStringCoercionPosition), "Bytes: binary branches before string coercion");
 	Check(strBytesBody.includes("LocalArrayBufferView->CopyContents(vecBytes.data(), unByteLength)"), "Bytes: preserve view offset and length");
 	Check(strBytesBody.includes("if (unCopiedByteCount != unByteLength) {\n" + strBytesIndentation + "\t\t\treturn false;\n" + strBytesIndentation + "\t\t}\n\n" + strBytesIndentation + "\t\tvecBytesOut = std::move(vecBytes);"), "Bytes: commit only after complete view copy");
+	Check(strBytesBody.includes("const std::size_t unByteLength = LocalArrayBuffer->ByteLength();"), "Bytes: use the visible buffer length after detachment");
+	Check(strBytesBody.includes("!BackingStore || (BackingStore->ByteLength() < unByteLength)"), "Bytes: validate the backing-store source capacity");
 	Check(strBytesBody.includes("std::memcpy(vecBytes.data(), pSourceBytes, unByteLength);"), "Bytes: copy backing store without modifying input");
+
+	const strByteArrayBody = GetFunction(strSource, "MakeFilesystemByteArrayValue");
+	Check(strByteArrayBody.includes("!BackingStore || (BackingStore->ByteLength() < unSize)"), "Bytes: validate the backing-store destination capacity");
 
 	const strHandleBody = GetFunction(strSource, "GetFilesystemFileHandleFromValue");
 	Check(strHandleBody.includes("GetAddressSizedUnsignedIntegerFromValue(LocalFileHandleValue, unFileHandleAddress) || (unFileHandleAddress == 0)"), "Handle: width-checked nonzero BigInt address");
@@ -276,5 +289,8 @@ for (const strName of g_vecCallbackNames.slice(0, 4)) {
 const g_strNativeStringParser = GetFunction(g_strModuleBindingsSource, "RequireFilesystemStringArgument");
 VerifyRejectedMutation("native string NUL guard", g_strNativeStringParser, g_strNativeStringParser.replace("strArgumentValue.find('\\0') != std::string::npos", "false"));
 VerifyRejectedMutation("native string truncation", g_strNativeStringParser, g_strNativeStringParser.replace("std::string(*UTF8ArgumentValue, static_cast<std::size_t>(UTF8ArgumentValue.length()))", "*UTF8ArgumentValue"));
+
+const g_strMountBody = GetFunction(g_strModuleBindingsSource, "MountVPKCallback");
+VerifyRejectedMutation("MountVPK owner check", g_strMountBody, g_strMountBody.replace("!g_Application.GetRuntime().GetCurrentPluginName(pIsolate, strCurrentPluginName) || (strCurrentPluginName != strPluginName)", "false"));
 
 console.log(`filesystem native value contracts passed: ${g_unCheckCount} contracts and ${g_unRejectedMutationCount} rejected mutations`);

@@ -27,7 +27,7 @@ const { GetModuleNames } = require("autodoc");
 function InspectRuntimeModules() {
 	return GetModuleNames().map((strModuleName) => {
 		const ModuleAPI = require(strModuleName);
-		const vecExportNames = Reflect.ownKeys(ModuleAPI).filter((KeyValue) => typeof KeyValue === "string");
+		const vecExportNames = Reflect.ownKeys(ModuleAPI).filter((PropertyKey) => typeof PropertyKey === "string");
 
 		return { ExportNames: vecExportNames, ModuleName: strModuleName };
 	});
@@ -61,11 +61,13 @@ The [CommonJS package entry](../../packages/sourcejs/index.js) exposes the follo
 | `Extensions` | `extensions` |
 | `FileSystem` | `filesystem` |
 | `Filters` | `filters` |
+| `Fleet` | `fleet` |
 | `Globals` | `globals` |
 | `Interfaces` | `interfaces` |
 | `KeyValues` | `keyvalues` |
 | `Listeners` | `listeners` |
 | `Loggers` | `loggers` |
+| `Maps` | `maps` |
 | `MathLibrary` | `mathlib` |
 | `Memory` | `memory` |
 | `Menus` | `menus` |
@@ -75,13 +77,17 @@ The [CommonJS package entry](../../packages/sourcejs/index.js) exposes the follo
 | `Physics` | `physics` |
 | `Players` | `players` |
 | `Plugins` | `plugins` |
+| `Profiler` | `profiler` |
 | `Public` | `public` |
 | `Settings` | `settings` |
 | `Steam` | `steam` |
+| `Storage` | `storage` |
 | `StringTables` | `stringtables` |
 | `Studio` | `studio` |
 | `Translations` | `translations` |
+| `UI` | `ui` |
 | `Weapons` | `weapons` |
+| `WebSocket` | `websocket` |
 
 For Node.js tooling with `packages` on its module search path, `Object.keys(require("sourcejs"))` lists these properties without accessing their getters or requiring a native SourceJS runtime. Accessing a property can still fail when its module or native dependencies are unavailable; the loader error propagates to the caller.
 
@@ -101,7 +107,7 @@ Run `python tools/audit_api_docs.py --links-only` to preview table links, or `--
 
 ## Bundled UI and Data Example
 
-The [`api-ui-data` plugin](../../examples/plugins/disabled/api-ui-data/index.js) exercises messages, menus, configuration, settings, translations, authentication, string tables, temporary entities, physics and studio models. Move it out of `disabled` before loading it explicitly on a supported server. Run `sjs_api_ui inspect` after a map has loaded so map-dependent interfaces and resources are available. These are live demonstrations: they temporarily modify physics and hitbox values, use demonstration storage names and register temporary settings. They are not read-only inventory queries.
+The [`api-ui-data` plugin](../../examples/plugins/disabled/api-ui-data/index.js) exercises messages, menus, configuration, settings, translations, authentication, string tables, temporary entities, physics and studio models. On a supported server, load it explicitly with `sjs plugins load disabled/api-ui-data`. Run `sjs_api_ui inspect` after a map has loaded so map-dependent interfaces and resources are available. These are live demonstrations: they temporarily modify physics and hitbox values, use demonstration storage names and register temporary settings. They are not read-only inventory queries.
 
 The three settings/storage demonstrations and the SQL/authentication demonstration pass required `Options` with `Blocking: false` and a callback to each request. They report results after their callback chains finish, attempt cleanup after failures and reject another `inspect` while those workflows are pending. Do not close a store immediately after scheduling a request or replace these callbacks with assumed synchronous return values. `sjs_api_ui show <unPlayerIndex>` sends the message/menu demonstrations to a connected human player.
 
@@ -164,6 +170,7 @@ Run [`node tools/smoke_api_ui_data.js`](../../tools/smoke_api_ui_data.js) for is
 | `engines/sound` | [API](engines-sound.md) |
 | `engines/trace` | [API](engines-trace.md) |
 | `entities` | [API](entities.md) |
+| `entities/animation` | [API](entities-animation.md) |
 | `entities/classes` | [API](entities-classes.md) |
 | `entities/collisions` | [API](entities-collisions.md) |
 | `entities/constants` | [API](entities-constants.md) |
@@ -171,8 +178,6 @@ Run [`node tools/smoke_api_ui_data.js`](../../tools/smoke_api_ui_data.js) for is
 | `entities/datamaps` | [API](entities-datamaps.md) |
 | `entities/dictionary` | [API](entities-dictionary.md) |
 | `entities/engines` | [API](entities-engines.md) |
-| `entities/engines/csgo/csgo` | [API](entities-engines-csgo-csgo.md) |
-| `entities/animation` | [API](entities-animation.md) |
 | `entities/entity` | [API](entities-entity.md) |
 | `entities/factories` | [API](entities-factories.md) |
 | `entities/helpers` | [API](entities-helpers.md) |
@@ -193,12 +198,14 @@ Run [`node tools/smoke_api_ui_data.js`](../../tools/smoke_api_ui_data.js) for is
 | `filters/players` | [API](filters-players.md) |
 | `filters/recipients` | [API](filters-recipients.md) |
 | `filters/weapons` | [API](filters-weapons.md) |
+| `fleet` | [API](fleet.md) |
 | `globals` | [API](globals.md) |
 | `interfaces` | [API](interfaces.md) |
 | `keyvalues` | [API](keyvalues.md) |
 | `listeners` | [API](listeners.md) |
 | `listeners/tick` | [API](listeners-tick.md) |
 | `loggers` | [API](loggers.md) |
+| `maps` | [API](maps.md) |
 | `mathlib` | [API](mathlib.md) |
 | `memory` | [API](memory.md) |
 | `memory/gamedata` | [API](memory-gamedata.md) |
@@ -229,11 +236,6 @@ Run [`node tools/smoke_api_ui_data.js`](../../tools/smoke_api_ui_data.js) for is
 | `players/dictionary` | [API](players-dictionary.md) |
 | `players/dropweapon` | [API](players-dropweapon.md) |
 | `players/engines` | [API](players-engines.md) |
-| `players/engines/bms` | [API](players-engines-bms.md) |
-| `players/engines/csgo` | [API](players-engines-csgo.md) |
-| `players/engines/l4d2` | [API](players-engines-l4d2.md) |
-| `players/engines/orangebox` | [API](players-engines-orangebox.md) |
-| `players/engines/orangebox/cstrike` | [API](players-engines-orangebox-cstrike.md) |
 | `players/entity` | [API](players-entity.md) |
 | `players/helpers` | [API](players-helpers.md) |
 | `players/language` | [API](players-language.md) |
@@ -246,6 +248,8 @@ Run [`node tools/smoke_api_ui_data.js`](../../tools/smoke_api_ui_data.js) for is
 | `plugins/info` | [API](plugins-info.md) |
 | `plugins/instance` | [API](plugins-instance.md) |
 | `plugins/manager` | [API](plugins-manager.md) |
+| `plugins/services` | [API](plugins-services.md) |
+| `profiler` | [API](profiler.md) |
 | `public` | [API](public.md) |
 | `redis` | [API](redis.md) |
 | `settings` | [API](settings.md) |
@@ -256,6 +260,7 @@ Run [`node tools/smoke_api_ui_data.js`](../../tools/smoke_api_ui_data.js) for is
 | `soci` | [API](soci.md) |
 | `socket` | [API](socket.md) |
 | `steam` | [API](steam.md) |
+| `storage` | [API](storage.md) |
 | `stringtables` | [API](stringtables.md) |
 | `stringtables/downloads` | [API](stringtables-downloads.md) |
 | `studio` | [API](studio.md) |
@@ -266,14 +271,16 @@ Run [`node tools/smoke_api_ui_data.js`](../../tools/smoke_api_ui_data.js) for is
 | `translations/catalog` | [API](translations-catalog.md) |
 | `translations/manager` | [API](translations-manager.md) |
 | `translations/strings` | [API](translations-strings.md) |
+| `ui` | [API](ui.md) |
 | `weapons` | [API](weapons.md) |
 | `weapons/constants` | [API](weapons-constants.md) |
 | `weapons/data` | [API](weapons-data.md) |
 | `weapons/dictionary` | [API](weapons-dictionary.md) |
 | `weapons/engines` | [API](weapons-engines.md) |
-| `weapons/engines/csgo` | [API](weapons-engines-csgo.md) |
 | `weapons/entity` | [API](weapons-entity.md) |
 | `weapons/instance` | [API](weapons-instance.md) |
 | `weapons/manager` | [API](weapons-manager.md) |
 | `weapons/restrictions` | [API](weapons-restrictions.md) |
 | `weapons/scripts` | [API](weapons-scripts.md) |
+| `websocket` | [API](websocket.md) |
+| `world/zones` | [API](world-zones.md) |

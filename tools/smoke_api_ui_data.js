@@ -820,6 +820,15 @@ function VerifyBorrowedStateCleanup(strExampleSource = g_strExampleSource) {
 		const AirError = Object.freeze(new Error("Air restoration"));
 		const GravityError = Object.freeze(new Error("Gravity restoration"));
 		const Gravity = { X: 0, Y: 0, Z: -800 };
+		const ActiveObject = {
+			Address: 3n,
+			GetPosition: () => ({ Position: { X: 1, Y: 2, Z: 3 }, Angles: { Pitch: 4, Yaw: 5, Roll: 6 } }),
+			GetVelocity: () => ({ AngularVelocity: { X: 0, Y: 0, Z: 0 }, LinearVelocity: { X: 0, Y: 0, Z: 0 } }),
+			IsCollisionEnabled: () => true,
+			IsGravityEnabled: () => true,
+			GetMass: () => 10,
+			GetName: () => "test physics object",
+		};
 		let flDensity = 1;
 		let unActiveQueries = 0;
 		const vecRestores = [];
@@ -847,7 +856,7 @@ function VerifyBorrowedStateCleanup(strExampleSource = g_strExampleSource) {
 			}
 
 			GetActiveObjectCount() {
-				return 0;
+				return 1;
 			}
 
 			IsInSimulation() {
@@ -910,7 +919,7 @@ function VerifyBorrowedStateCleanup(strExampleSource = g_strExampleSource) {
 					throw Profile.OperationError;
 				}
 
-				return [];
+				return [ActiveObject];
 			}
 
 			static CreatePhysicsEnvironmentFromAddress(unAddress) {
@@ -918,13 +927,20 @@ function VerifyBorrowedStateCleanup(strExampleSource = g_strExampleSource) {
 			}
 		}
 
-		const Inspection = CreateRun("physics live environment", { "physics": { PhysicsInterface, PhysicsEnvironment, GetServerGravityConVarValue: () => 800 } });
+		const Inspection = CreateRun("physics live environment", {
+			physics: {
+				PhysicsInterface,
+				PhysicsEnvironment,
+				PhysicsObject: { CreatePhysicsObjectFromAddress: (unAddress) => ({ Address: unAddress }) },
+				GetServerGravityConVarValue: () => 800,
+			},
+		});
 		let bThrew = false;
 		let Caught = null;
+		let Result = null;
+
 		try {
-			const Result = Inspection.Run();
-			g_Assert.equal(Result.Before.Gravity.Z, -800);
-			g_Assert.equal(Result.After.Gravity.Z, -801);
+			Result = Inspection.Run();
 		} catch (ErrorValue) {
 			bThrew = true;
 			Caught = ErrorValue;
@@ -932,6 +948,12 @@ function VerifyBorrowedStateCleanup(strExampleSource = g_strExampleSource) {
 
 		g_Assert.deepEqual(vecRestores, ["Air", "Gravity"]);
 		g_Assert.equal(bThrew, Boolean(Profile.bOperationFails || Profile.strFalseResult));
+		if (!bThrew) {
+			g_Assert.equal(Result.Before.Gravity.Z, -800);
+			g_Assert.equal(Result.After.Gravity.Z, -801);
+			g_Assert.deepEqual({ ...Result.Object.Position.Angles }, { Pitch: 4, Yaw: 5, Roll: 6 });
+		}
+
 		if (Profile.bOperationFails) {
 			const vecExpected = [Profile.OperationError];
 			if (["Air", "Both"].includes(Profile.strRestoreFailure)) {
@@ -1608,9 +1630,9 @@ function RunSmoke() {
 
 	const vecMutations = [
 		['() => GetLanguages()', '() => Languages()'],
-		['mapAdministratorPermissions.Add("sourcejs.example.*", Options, Next);', 'mapAdministratorPermissions.Add("sourcejs.example.*");'],
-		['mapPlayerPermissions.AddParent("admins", Options, Next);', 'mapPlayerPermissions.AddParent("admins");'],
-		['mapPlayerPermissions.Add("sourcejs.example.self", Options, Next)', 'mapPlayerPermissions.Add("sourcejs.example.self")'],
+		['AdministratorPermissions.Add("sourcejs.example.*", Options, Next);', 'AdministratorPermissions.Add("sourcejs.example.*");'],
+		['PlayerPermissionsInstance.AddParent("admins", Options, Next);', 'PlayerPermissionsInstance.AddParent("admins");'],
+		['PlayerPermissionsInstance.Add("sourcejs.example.self", Options, Next)', 'PlayerPermissionsInstance.Add("sourcejs.example.self")'],
 		['const Options = { Blocking: false };', 'const Options = { Blocking: true };'],
 		['VolumeSetting.Set(strPlayerUniqueID, 7, Options, Next)', 'VolumeSetting.Set(strPlayerUniqueID, 7, Next)'],
 		['RegisterPluginUnloadingListener(HandlePluginUnloading)', 'OnPluginUnloading(HandlePluginUnloading)'],

@@ -107,13 +107,13 @@ async function RunDocumentationChecks() {
 		}
 
 		const bAuditExample = unExampleIndex === 2;
-		const BackendInstance = g_VM.runInContext(bAuditExample ? "g_Audit" : "g_BackendInstance", Context);
+		const BackendInstance = g_VM.runInContext(bAuditExample ? "Audit" : "BackendInstance", Context);
 		g_Assert.equal(BackendInstance.Loaded, false, "the example completes Unload");
 		g_Assert.equal(BackendInstance.Name, bAuditExample ? "audit" : "memory");
 
 		const vecMethodRecords = [{ Name: "Synchronize", Arguments: [] }];
 		if (bAuditExample) {
-			const Parent = g_VM.runInContext("g_mapParent", Context);
+			const Parent = g_VM.runInContext("Parent", Context);
 			vecMethodRecords.push(
 				{ Name: "PermissionAdded", Arguments: [Parent, "sourcejs.test", 1] },
 				{ Name: "PermissionRemoved", Arguments: [Parent, "sourcejs.test", 1] },

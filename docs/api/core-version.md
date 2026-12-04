@@ -26,19 +26,17 @@ Use this module when diagnostics or compatibility checks need the compiled versi
 const { GetVersion, GetInfo, GetModules } = require("core/version");
 ```
 
-The package returns the native object directly. `GetVersion()` and `IsUnversioned()` use the compiled version; `GetInfo()` combines build metadata with runtime information. `GetModules()` and `GetPublicPackages()` read the current registry inventories.
-
 ## Exports
 
 | Export | Kind | Signature |
 | --- | --- | --- |
 | [`VERSION`](#version) | Constant | Version embedded when SourceJS was built. |
 | [`GIT_COMMIT`](#git_commit) | Constant | Commit embedded when SourceJS was built. |
-| [`GetVersion`](#getversion) | Function | `GetVersion()` |
-| [`GetInfo`](#getinfo) | Function | `GetInfo()` |
-| [`GetModules`](#getmodules) | Function | `GetModules()` |
-| [`GetPublicPackages`](#getpublicpackages) | Function | `GetPublicPackages()` |
-| [`IsUnversioned`](#isunversioned) | Function | `IsUnversioned()` |
+| [`GetVersion`](#getversion) | Function | `GetVersion()` returns the compiled version string. |
+| [`GetInfo`](#getinfo) | Function | `GetInfo()` returns a fresh build and runtime information record. |
+| [`GetModules`](#getmodules) | Function | `GetModules()` returns an array of registered native module names. |
+| [`GetPublicPackages`](#getpublicpackages) | Function | `GetPublicPackages()` returns an array of registered public package names. |
+| [`IsUnversioned`](#isunversioned) | Function | `IsUnversioned()` returns whether the compiled version string is empty. |
 
 ## Build information
 
@@ -66,8 +64,8 @@ Use the embedded version in a command or startup message instead of maintaining 
 const { VERSION, IsUnversioned } = require("core/version");
 const { LogInfo } = require("core/logger");
 
-const g_strDisplayVersion = IsUnversioned() ? "unversioned build" : VERSION;
-LogInfo(`Running SourceJS ${g_strDisplayVersion}.`);
+const strDisplayVersion = IsUnversioned() ? "unversioned build" : VERSION;
+LogInfo(`Running SourceJS ${strDisplayVersion}.`);
 ```
 
 ### `GIT_COMMIT`
@@ -92,9 +90,9 @@ if (GIT_COMMIT) {
 ```js
 const { VERSION, GetVersion } = require("core/version");
 
-const g_strReportedVersion = GetVersion();
-if (g_strReportedVersion !== VERSION) {
-	throw new Error(`SourceJS version metadata is inconsistent: ${g_strReportedVersion} != ${VERSION}`);
+const strReportedVersion = GetVersion();
+if (strReportedVersion !== VERSION) {
+	throw new Error(`SourceJS version metadata is inconsistent: ${strReportedVersion} != ${VERSION}`);
 }
 ```
 
@@ -108,27 +106,23 @@ Build a useful one-line server diagnostic with the exact SDK, platform, and arch
 const { GetInfo } = require("core/version");
 const { LogInfo } = require("core/logger");
 
-const g_BuildInformation = GetInfo();
-const g_strSourceJSVersion = g_BuildInformation.Version || "unversioned";
-LogInfo(`SourceJS ${g_strSourceJSVersion} (${g_BuildInformation.SDKBranch}, ${g_BuildInformation.Platform}/${g_BuildInformation.Architecture}) is running on ${g_BuildInformation.GameName}.`);
+const BuildInformation = GetInfo();
+const strSourceJSVersion = BuildInformation.Version || "unversioned";
+LogInfo(`SourceJS ${strSourceJSVersion} (${BuildInformation.SDKBranch}, ${BuildInformation.Platform}/${BuildInformation.Architecture}) is running on ${BuildInformation.GameName}.`);
 ```
-
-The returned object is a report. Changing it does not modify the loaded binary or its compile-time metadata.
 
 ### `IsUnversioned()`
 
-Report an empty embedded version before deciding whether to run release checks. This diagnostic does not disable an updater, and an empty version alone does not identify a local or debug build:
+Check for an empty embedded version before comparing it with a release version.
 
 ```js
 const { IsUnversioned } = require("core/version");
 const { LogWarning } = require("core/logger");
 
 if (IsUnversioned()) {
-	LogWarning("SourceJS has no embedded version; select an update policy explicitly.");
+	LogWarning("SourceJS version is unavailable for release comparison.");
 }
 ```
-
-`IsUnversioned()` tests the embedded version string. It does not inspect the Git working tree.
 
 ### `GetModules()`
 
@@ -137,13 +131,13 @@ Check required native-module names before a plugin starts registering commands o
 ```js
 const { GetModules } = require("core/version");
 
-const g_setAvailableModules = new Set(GetModules());
-const g_vecRequiredModules = ["players", "memory"];
-const g_vecMissingModules = g_vecRequiredModules.filter(function IsModuleMissing(strModuleName) {
-	return !g_setAvailableModules.has(strModuleName);
+const setAvailableModules = new Set(GetModules());
+const vecRequiredModules = ["players", "memory"];
+const vecMissingModules = vecRequiredModules.filter(function IsModuleMissing(strModuleName) {
+	return !setAvailableModules.has(strModuleName);
 });
-if (g_vecMissingModules.length > 0) {
-	throw new Error(`SourceJS is missing required native modules: ${g_vecMissingModules.join(", ")}`);
+if (vecMissingModules.length > 0) {
+	throw new Error(`SourceJS is missing required native modules: ${vecMissingModules.join(", ")}`);
 }
 ```
 
@@ -156,13 +150,13 @@ Check expected top-level names against the registry's package inventory and repo
 ```js
 const { GetPublicPackages } = require("core/version");
 
-const g_setAvailablePackages = new Set(GetPublicPackages());
-const g_vecRequiredPackages = ["players", "events", "memory"];
-const g_vecMissingPackages = g_vecRequiredPackages.filter(function IsPackageMissing(strPackageName) {
-	return !g_setAvailablePackages.has(strPackageName);
+const setAvailablePackages = new Set(GetPublicPackages());
+const vecRequiredPackages = ["players", "events", "memory"];
+const vecMissingPackages = vecRequiredPackages.filter(function IsPackageMissing(strPackageName) {
+	return !setAvailablePackages.has(strPackageName);
 });
-if (g_vecMissingPackages.length > 0) {
-	throw new Error(`SourceJS is missing required packages: ${g_vecMissingPackages.join(", ")}`);
+if (vecMissingPackages.length > 0) {
+	throw new Error(`SourceJS is missing required packages: ${vecMissingPackages.join(", ")}`);
 }
 ```
 

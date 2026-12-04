@@ -41,13 +41,13 @@ const g_vecKeyValuesModuleFunctionBindings = [
 	["SetFloat", "SetKeyValuesFloatCallback"],
 	["SetColor", "SetKeyValuesColorCallback"],
 	["SetAddress", "SetKeyValuesAddressCallback<KeyValues>"],
-	["Keys", "GetKeyValuesKeyNamesCallback<KeyValues>"],
-	["Value", "GetKeyValuesValueCallback<KeyValues>"],
-	["ToObject", "ConvertKeyValuesToObjectCallback<KeyValues>"],
-	["ToString", "ConvertKeyValuesToStringCallback<KeyValues>"],
-	["LoadFromBuffer", "LoadKeyValuesFromBufferCallback<KeyValues>"],
-	["LoadFromFile", "LoadKeyValuesFromFileCallback<KeyValues>"],
-	["SaveToFile", "SaveKeyValuesToFileCallback<KeyValues>"],
+	["Keys", "GetKeyValuesKeyNamesCallback"],
+	["Value", "GetKeyValuesValueCallback"],
+	["ToObject", "ConvertKeyValuesToObjectCallback"],
+	["ToString", "ConvertKeyValuesToStringCallback"],
+	["LoadFromBuffer", "LoadKeyValuesFromBufferCallback"],
+	["LoadFromFile", "LoadKeyValuesFromFileCallback"],
+	["SaveToFile", "SaveKeyValuesToFileCallback"],
 ];
 
 const g_vecArguments = process.argv.slice(2);
@@ -77,6 +77,24 @@ function GetFunction(strSource, strName) {
 	return strSource.slice(unStartIndex, nEndIndex + strTerminator.length);
 }
 
+const g_strKeyValuesFactoryCallPattern = String.raw`!SetRecordFunction\(pIsolate, LocalContext, LocalKeyValuesModule, "[A-Za-z0-9_]+", [A-Za-z0-9_:<>]+, LocalRuntimeData\)`;
+
+function GetKeyValuesFactoryGuards(strSource) {
+	const strInstaller = GetFunction(strSource, "InstallSourceJSModules");
+	const nModuleStart = strInstaller.indexOf("v8::Local<v8::Object> const LocalKeyValuesModule = MakeModule(pIsolate);");
+	const nModuleEnd = strInstaller.indexOf('if (!InstallModule(pIsolate, LocalContext, LocalSourceJS, "keyvalues", LocalKeyValuesModule)) {', nModuleStart);
+	g_Assert.ok((nModuleStart >= 0) && (nModuleEnd > nModuleStart), "Module: locate the bounded KeyValues factory region before publication");
+
+	const strModule = strInstaller.slice(nModuleStart, nModuleEnd);
+	const FactoryGuardPattern = new RegExp(String.raw`^\t\tif \(${g_strKeyValuesFactoryCallPattern}(?: \|\|\n\t\t\t${g_strKeyValuesFactoryCallPattern})*\) \{\n\t\t\treturn false;\n\t\t\}`, "gm");
+
+	return strModule.match(FactoryGuardPattern) ?? [];
+}
+
+function GetKeyValuesFactoryCall(strName, strCallbackName) {
+	return '!SetRecordFunction(pIsolate, LocalContext, LocalKeyValuesModule, "' + strName + '", ' + strCallbackName + ", LocalRuntimeData)";
+}
+
 function VerifyContracts(strSource) {
 	let unCheckCount = 0;
 	const Check = (bCondition, strMessage) => {
@@ -84,21 +102,20 @@ function VerifyContracts(strSource) {
 		unCheckCount += 1;
 	};
 
-	const strInstaller = GetFunction(strSource, "InstallSourceJSModules");
-	const nModuleStart = strInstaller.indexOf("v8::Local<v8::Object> const LocalKeyValuesModule = MakeModule(pIsolate);");
-	const nModuleEnd = strInstaller.indexOf('if (!InstallModule(pIsolate, LocalContext, LocalSourceJS, "keyvalues", LocalKeyValuesModule)) {', nModuleStart);
-	Check((nModuleStart >= 0) && (nModuleEnd > nModuleStart), "Module: locate the bounded KeyValues factory region before publication");
-	const strModule = strInstaller.slice(nModuleStart, nModuleEnd);
-	Check((strModule.match(/if \(!SetRecordFunction\(pIsolate, LocalContext, LocalKeyValuesModule,/g) ?? []).length === g_vecKeyValuesModuleFunctionBindings.length, "Module: every direct factory export creates an own function");
+	const vecGuards = GetKeyValuesFactoryGuards(strSource);
+	const FactoryCallPattern = new RegExp(g_strKeyValuesFactoryCallPattern, "g");
+	const vecCalls = vecGuards.flatMap(strGuard => strGuard.match(FactoryCallPattern) ?? []);
+	Check(vecCalls.length === g_vecKeyValuesModuleFunctionBindings.length, "Module: every direct factory export creates an own function");
 
-	for (const [strName, strCallbackName] of g_vecKeyValuesModuleFunctionBindings) {
-		const strRegistration = "if (!SetRecordFunction(pIsolate, LocalContext, LocalKeyValuesModule, \"" + strName + "\", " + strCallbackName + ", LocalRuntimeData)) {\n\t\t\treturn false;\n\t\t}";
-		Check(strModule.includes(strRegistration), "Module: preserve " + strName + " callback, runtime data and registration failure");
+	for (const [unIndex, [strName, strCallbackName]] of g_vecKeyValuesModuleFunctionBindings.entries()) {
+		Check(vecCalls[unIndex] === GetKeyValuesFactoryCall(strName, strCallbackName), "Module: preserve " + strName + " callback, runtime data, order and registration failure");
 	}
 
 	for (const strOperation of ["Get", "Set"]) {
 		const strBooleanInstaller = GetFunction(strSource, "InstallKeyValues" + strOperation + "BooleanFunction");
-		Check(strBooleanInstaller.includes("if (!SetRecordFunction(pIsolate, LocalContext, LocalKeyValues, \"" + strOperation + "Bool\", " + strOperation + "KeyValuesBooleanCallback<TKeyValues>, LocalRuntimeData)) {\n\t\t\t\t\treturn false;\n\t\t\t\t}"), "Module: optional " + strOperation + "Bool uses checked own-function creation");
+		const strSDKProbe = "if constexpr (requires(TKeyValues* pKeyValues) { pKeyValues->" + strOperation + "Bool(nullptr, false); }) {";
+		const strRegistrationCall = "SetRecordFunction(pIsolate, LocalContext, LocalKeyValues, \"" + strOperation + "Bool\", " + strOperation + "KeyValuesBooleanCallback<TKeyValues>, LocalRuntimeData)";
+		Check(strBooleanInstaller.includes(strSDKProbe + "\n\t\t\t\treturn " + strRegistrationCall + ";\n\t\t\t}\n\n\t\t\treturn true;"), "Module: optional " + strOperation + "Bool propagates registration status or succeeds when unavailable");
 	}
 
 	for (const strName of ["GetKeyValuesAddressFromValue", "PrepareKeyValuesOwnershipTransfer"]) {
@@ -148,7 +165,7 @@ function VerifyContracts(strSource) {
 
 	Check(strSource.includes("void operator()(KeyValues* const pKeyValues) const noexcept"), "Rollback: no exception escapes");
 	Check(strSource.includes("struct SourceJSKeyValuesDeleter {\n\t\t\tvoid operator()(KeyValues* const pKeyValues) const noexcept"), "SDK closer: non-throwing cleanup");
-	Check(strSource.includes("pKeyValues->deleteThis();\n\t\t\t\t\t}\n\t\t\t\t} catch (...)"), "SDK closer: contain cleanup exceptions");
+	Check(strSource.includes("try {\n\t\t\t\t\tpKeyValues->deleteThis();\n\t\t\t\t} catch (...)"), "SDK closer: contain cleanup exceptions");
 
 	const strAddressBody = GetFunction(strSource, "RequireKeyValuesNativeAddressFromValue");
 	Check(strAddressBody.includes("GetAddressSizedUnsignedIntegerFromValue(LocalAddressValue, unAddress)"), "Address: width-checked BigInt");
@@ -344,18 +361,22 @@ g_Assert.throws(() => GetFunction("\tvoid Probe() {\n", "Probe"), { name: "Asser
 g_Assert.throws(() => GetFunction("void Probe() {\n}\n", "Probe"), { name: "AssertionError" });
 
 const g_unCheckCount = VerifyContracts(g_strSource);
+const g_vecFactoryGuards = GetKeyValuesFactoryGuards(g_strSource);
 
 for (const [strName, strCallbackName] of g_vecKeyValuesModuleFunctionBindings) {
-	const strRegistration = "if (!SetRecordFunction(pIsolate, LocalContext, LocalKeyValuesModule, \"" + strName + "\", " + strCallbackName + ", LocalRuntimeData)) {\n\t\t\treturn false;\n\t\t}";
-	VerifyRejectedMutation(strName + " own factory function", strRegistration, strRegistration.replace("SetRecordFunction(", "SetFunction("));
-	VerifyRejectedMutation(strName + " factory failure propagation", strRegistration, strRegistration.replace("return false;", "return true;"));
-	VerifyRejectedMutation(strName + " factory callback", strRegistration, strRegistration.replace(strCallbackName, "RequireCallback"));
+	const strCall = GetKeyValuesFactoryCall(strName, strCallbackName);
+	const strGuard = g_vecFactoryGuards.find(strCandidate => strCandidate.includes(strCall));
+	g_Assert.ok(strGuard, strName + " registration guard required");
+
+	VerifyRejectedMutation(strName + " own factory function", strCall, strCall.replace("SetRecordFunction(", "SetFunction("));
+	VerifyRejectedMutation(strName + " factory failure propagation", strGuard, strGuard.replace("return false;", "return true;"));
+	VerifyRejectedMutation(strName + " factory callback", strCall, strCall.replace(strCallbackName, "RequireCallback"));
 }
 
 for (const strOperation of ["Get", "Set"]) {
-	const strRegistration = "if (!SetRecordFunction(pIsolate, LocalContext, LocalKeyValues, \"" + strOperation + "Bool\", " + strOperation + "KeyValuesBooleanCallback<TKeyValues>, LocalRuntimeData)) {\n\t\t\t\t\treturn false;\n\t\t\t\t}";
+	const strRegistration = "return SetRecordFunction(pIsolate, LocalContext, LocalKeyValues, \"" + strOperation + "Bool\", " + strOperation + "KeyValuesBooleanCallback<TKeyValues>, LocalRuntimeData);";
 	VerifyRejectedMutation(strOperation + "Bool own factory function", strRegistration, strRegistration.replace("SetRecordFunction(", "SetFunction("));
-	VerifyRejectedMutation(strOperation + "Bool factory failure propagation", strRegistration, strRegistration.replace("return false;", "return true;"));
+	VerifyRejectedMutation(strOperation + "Bool factory failure propagation", strRegistration, strRegistration.replace("return ", "") + "\n\t\t\t\treturn true;");
 }
 
 const g_strResolverBody = GetFunction(g_strSource, "GetKeyValuesAddressFromValue");

@@ -40,7 +40,7 @@ const g_vecLifetimeRegressions = [
 function AssertBinaryLookupLifetime(strSource) {
 	g_Assert.match(strSource, /struct MemoryManagerModuleSnapshotCloser \{\s*void operator\(\)\(HANDLE const hModuleSnapshot\) const noexcept \{\s*CloseHandle\(hModuleSnapshot\);/);
 	g_Assert.equal(strSource.split("CloseHandle(hModuleSnapshot);").length, 2);
-	g_Assert.match(strSource, /if \(hModuleSnapshot == INVALID_HANDLE_VALUE\) \{\s*return vecBinaryInformations;\s*}\s*std::unique_ptr<void, MemoryManagerModuleSnapshotCloser> const pModuleSnapshot\(hModuleSnapshot\);/);
+	g_Assert.match(strSource, /if \(hModuleSnapshot == INVALID_HANDLE_VALUE\) \{\s*return vecBinaries;\s*}\s*std::unique_ptr<void, MemoryManagerModuleSnapshotCloser> const pModuleSnapshot\(hModuleSnapshot\);/);
 
 	const nCallbackStart = strSource.indexOf("\n\t\tint CollectMemoryManagerBinariesCallback(");
 	const nCallbackEnd = strSource.indexOf("\n\t\t}", nCallbackStart);
@@ -50,10 +50,10 @@ function AssertBinaryLookupLifetime(strSource) {
 	const strCallback = strSource.slice(nCallbackStart, nCallbackEnd);
 	g_Assert.match(strCallback, /void\* const pUserData\) noexcept \{/);
 	g_Assert.match(strCallback, /if \(!pCollection \|\| !pProgramHeaderInformation\) \{\s*return kContinueIteration;\s*}/);
-	g_Assert.match(strCallback, /try \{[\s\S]*pCollection->m_vecBinaryInformations\.push_back\(std::move\(BinaryInformation\)\);[\s\S]*} catch \(\.\.\.\) \{[\s\S]*pCollection->m_Failure = std::current_exception\(\);\s*return kStopIteration;/);
+	g_Assert.match(strCallback, /try \{[\s\S]*pCollection->m_vecBinaries\.push_back\(std::move\(BinaryInformation\)\);[\s\S]*} catch \(\.\.\.\) \{[\s\S]*pCollection->m_Failure = std::current_exception\(\);\s*return kStopIteration;/);
 	g_Assert.match(strCallback, /unVirtualAddress > \(kMaximumAddress - unModuleBaseAddress\)/);
 	g_Assert.match(strCallback, /unSegmentByteSize > \(kMaximumAddress - unSegmentBeginAddress\)/);
-	g_Assert.match(strSource, /dl_iterate_phdr\(CollectMemoryManagerBinariesCallback, &Collection\);\s*if \(Collection\.m_Failure\) \{\s*std::rethrow_exception\(Collection\.m_Failure\);\s*}\s*return std::move\(Collection\.m_vecBinaryInformations\);/);
+	g_Assert.match(strSource, /dl_iterate_phdr\(CollectMemoryManagerBinariesCallback, &Collection\);\s*if \(Collection\.m_Failure\) \{\s*std::rethrow_exception\(Collection\.m_Failure\);\s*}\s*return std::move\(Collection\.m_vecBinaries\);/);
 	g_Assert.match(strSource, /struct MemoryManagerDynamicLibraryCloser \{\s*void operator\(\)\(void\* const hDynamicLibraryHandle\) const noexcept \{\s*dlclose\(hDynamicLibraryHandle\);/);
 	g_Assert.match(strSource, /std::unique_ptr<void, MemoryManagerDynamicLibraryCloser> const pDynamicLibraryHandle\(bHasModuleName \? hDynamicLibraryHandle : nullptr\);/);
 	g_Assert.equal(strSource.split("dlclose(hDynamicLibraryHandle);").length, 2);

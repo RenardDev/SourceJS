@@ -7,6 +7,7 @@
 
 // STL
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -71,6 +72,9 @@ namespace v8 {
 	};
 
 	struct Context {
+	};
+
+	struct String {
 	};
 
 	struct Function {
@@ -233,6 +237,29 @@ namespace SourceJS {
 // Project
 #include "V8EventStateMethods.h"
 
+namespace Fixture {
+	void CheckSnapshotRetainsEventBridge() {
+		v8::Context ContextValue {};
+		v8::Function Callback {};
+		v8::Isolate Isolate { &ContextValue };
+		std::vector<SourceJS::ScriptCallbackRecord> vecCallbacks {};
+		Check(SourceJS::AddStoredFunction(&Isolate, vecCallbacks, v8::Local<v8::Function>(&Callback)));
+
+		std::shared_ptr<SourceJS::ScriptEventBridge> pBridge = std::make_shared<SourceJS::ScriptEventBridge>();
+		std::weak_ptr<SourceJS::ScriptEventBridge const> const WeakBridge = pBridge;
+		vecCallbacks.front().m_pEventBridge = std::move(pBridge);
+
+		{
+			SourceJS::ScriptCallbackSnapshotRecord const Snapshot = SourceJS::SnapshotStoredFunction(&Isolate, vecCallbacks.front());
+			SourceJS::ResetStoredFunction(vecCallbacks.front());
+			Check(!vecCallbacks.front().m_pEventBridge && !WeakBridge.expired() && Snapshot.m_pEventBridge);
+			Check(g_State.m_unGlobalHandles == 0);
+		}
+
+		Check(WeakBridge.expired() && (g_State.m_unGlobalHandles == 0));
+	}
+} // namespace Fixture
+
 int main() {
 	constexpr std::size_t kOriginalCallbackCount = 2;
 	constexpr std::size_t kRegisteredEventCount = 2;
@@ -248,6 +275,7 @@ int main() {
 	SourceJS::V8Runtime Runtime(&Isolate);
 	std::vector<SourceJS::ScriptCallbackRecord> vecCallbacks {};
 
+	Fixture::CheckSnapshotRetainsEventBridge();
 	Fixture::ResetState();
 	Fixture::Check(SourceJS::AddStoredFunction(&Isolate, vecCallbacks, v8::Local<v8::Function>(&FirstCallback)));
 	Isolate.m_pContext = &SecondContext;

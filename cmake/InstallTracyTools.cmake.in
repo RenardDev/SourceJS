@@ -1,0 +1,35 @@
+set(strTracyCache [==[@CMAKE_CURRENT_BINARY_DIR@/tracy-tools]==])
+set(strTracyArchive [==[@SOURCEJS_TRACY_TOOLS_ARCHIVE@]==])
+set(strTracyArchiveName "@strTracyArchiveName@")
+set(strTracyArchiveSHA256 "@strTracyArchiveSHA256@")
+set(vecTracyPrograms "@vecTracyPrograms@")
+
+file(MAKE_DIRECTORY "${strTracyCache}")
+file(LOCK "${strTracyCache}/install.lock" GUARD PROCESS TIMEOUT 90)
+
+if(strTracyArchive STREQUAL "")
+	set(strTracyArchive "${strTracyCache}/${strTracyArchiveName}")
+	file(DOWNLOAD "https://github.com/wolfpld/tracy/releases/download/v0.15.0/${strTracyArchiveName}" "${strTracyArchive}"
+		EXPECTED_HASH "SHA256=${strTracyArchiveSHA256}"
+		TLS_VERIFY ON
+		INACTIVITY_TIMEOUT 20
+		TIMEOUT 120
+	)
+else()
+	file(SHA256 "${strTracyArchive}" strActualSHA256)
+	if(NOT strActualSHA256 STREQUAL strTracyArchiveSHA256)
+		message(FATAL_ERROR "Tracy release archive checksum mismatch: ${strTracyArchive}")
+	endif()
+endif()
+
+# Only extract the known executable inventory from the checksum-pinned archive.
+set(strTracyProgramDirectory "${strTracyCache}/@strTracyArchiveSHA256@")
+file(MAKE_DIRECTORY "${strTracyProgramDirectory}")
+file(ARCHIVE_EXTRACT INPUT "${strTracyArchive}" DESTINATION "${strTracyProgramDirectory}" PATTERNS ${vecTracyPrograms})
+
+set(vecTracyProgramPaths)
+foreach(strTracyProgram IN LISTS vecTracyPrograms)
+	list(APPEND vecTracyProgramPaths "${strTracyProgramDirectory}/${strTracyProgram}")
+endforeach()
+
+file(INSTALL DESTINATION "${CMAKE_INSTALL_PREFIX}/addons/sourcejs/bin/tracy" TYPE PROGRAM FILES ${vecTracyProgramPaths})

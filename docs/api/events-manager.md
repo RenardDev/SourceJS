@@ -1,8 +1,16 @@
 # `require("events/manager")`
 
-> Warning: native callbacks receive borrowed live `IGameEvent` views that expire when callback dispatch returns. Copy scalar values needed by delayed work, and never retain `EventValue.Address`.
+> AI navigation: start with Choosing an event layer, then check the callback and lifetime rules for native events.
 
-The [JavaScript wrapper](../../packages/sourcejs/events/manager.js) adds JavaScript-owned `EventListener` collections and an `EventManager` registry around the direct native game-event API. It is useful when code needs callback inspection, deterministic collection cleanup, or local JSON dispatch without firing an engine event. Use native registration, removal, and firing on the game/server thread with a live plugin context. Their engine-facing steps need the selected native manager; purely local callback-list updates do not necessarily query it.
+The package provides `EventListener` collections and an `EventManager`
+registry over the native game-event API. Use them to inspect callbacks,
+clean up subscriptions, or dispatch a JSON payload to the local collection.
+Native registration, removal, and firing require a live plugin context and
+the selected game-event manager on the game thread.
+[`events/manager` package](../../packages/sourcejs/events/manager.js)
+
+Native callbacks receive borrowed `IGameEvent` views. Use each view and its
+address during dispatch. Copy scalar fields for delayed work.
 
 ## Contents
 
@@ -32,32 +40,37 @@ const {
 } = require("events/manager");
 ```
 
-Importing requires the selected build's native `events/manager` module and its `FireEvent` function; missing capabilities throw instead of installing fallback functions. The live `IGameEventManager2` interface is checked by engine-facing operations, not by this import.
+Import loads the installed native `events/manager` module and binds its
+`FireEvent` function. It throws if either is unavailable. Engine-facing
+operations check for a live `IGameEventManager2` when called.
 
 ## Exports
 
 | Export | Signature | Result |
 | --- | --- | --- |
-| `EVENT_MANAGER` | live `EventManager` singleton | callbacks registered through top-level `RegisterEventListener` |
-| [`EventListener`](#eventlistener) | `new EventListener(strEventName)` | JavaScript callback array for one event |
-| [`EventManager`](#eventmanager) | `new EventManager()` | independent managed listener map |
-| [`FireEvent`](#fireevent) | `FireEvent(strName, Payload?, bDoNotBroadcast?)` | native success `boolean` |
-| `RegisterEventListener` | `RegisterEventListener(strEventName, Callback)` | `true`, or an exception when registration fails |
-| `UnregisterEventListener` | `UnregisterEventListener(strEventName, Callback)` | `true`, or an exception when no exact registration exists |
-
-Only these six names are exported. The classes are implemented in JavaScript; `FireEvent` and engine-listener registration behind each manager call the native `events/manager` module directly.
+| `EVENT_MANAGER` | `EventManager` singleton | Registry used by the top-level registration functions. |
+| [`EventListener`](#eventlistener) | `new EventListener(strEventName)` | Creates a JavaScript callback array for one event. |
+| [`EventManager`](#eventmanager) | `new EventManager()` | Creates an independent listener map. |
+| [`FireEvent`](#fireevent) | `FireEvent(strName, Payload?, bDoNotBroadcast?)` | Returns the native success status as `boolean`. |
+| `RegisterEventListener` | `RegisterEventListener(strEventName, Callback)` | Returns `true` after registration. Failure throws. |
+| `UnregisterEventListener` | `UnregisterEventListener(strEventName, Callback)` | Returns `true` after removal. A missing registration or failed native removal throws. |
 
 ## Choosing an event layer
 
 | Requirement | Module or operation |
 | --- | --- |
-| Direct native listener functions only | [`events/listener`](events-listener.md) |
+| Call the native listener API | [`events/listener`](events-listener.md) |
 | Managed callback arrays and automatic last-listener removal | `events/manager` |
-| Local object or JSON dispatch without an engine event | `EventManager.DispatchEvent` |
+| Dispatch an object or JSON payload to one manager's callbacks | `EventManager.DispatchEvent()` |
+| Fire a game event through the engine | `FireEvent()` |
 | Intercept `IGameEventManager2::FireEvent` before listeners | [`memory/hooks/events`](memory-hooks-events.md) |
 | Declare payload schemas and build event resources | [`events/custom`](events-custom.md) |
 
-`EventManager.DispatchEvent` and `FireEvent` are deliberately different. `DispatchEvent` invokes one manager's JavaScript callbacks only. Setting up that manager through `RegisterEventListener` or `GetEventListener` still registers a native listener; use a standalone `EventListener.DispatchGameEvent` when no engine registration is wanted. `FireEvent` allocates and fires a real engine event, so other registered native listeners can observe it; it is not a private plugin message.
+`DispatchEvent()` invokes callbacks in the current manager. The manager's
+registration helpers attach a native listener when they first create a
+collection for an event. For a purely local collection, construct an
+`EventListener` and call its `DispatchGameEvent()` method. `FireEvent()`
+allocates and fires an engine event that other native listeners can observe.
 
 ## `EventListener`
 
@@ -72,13 +85,15 @@ new EventListener(strEventName)
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `EventName` | `string` | Validated event name owned by this listener. |
-| `EngineCallback` | `function` | Stable function passed to native `RegisterEventListener` and `UnregisterEventListener`. |
+| `EngineCallback` | `function` | Function created for native `RegisterEventListener` and `UnregisterEventListener`. Preserve its identity while registered. |
 | `length` | `number` | Current callback count inherited from `Array`. |
-| `[index]` | `function` | Callback at an array index. |
+| `[unCallbackIndex]` | `function` | Callback at that array index. |
 
 Iteration and non-mutating `Array` methods work normally. Derived arrays created by `map`, `filter`, `slice`, and similar methods are plain arrays because `EventListener[Symbol.species]` is `Array`.
 
-Use `AppendEventCallback`/`RemoveEventCallback` for mutation. Calling inherited `push`, `splice`, or assigning indices bypasses callback validation and can break manager ownership.
+Use `AppendEventCallback()` and `RemoveEventCallback()` for validated edits
+to a standalone collection. Use the manager's registration methods to keep
+native ownership in sync with its collections.
 
 ### Methods
 
@@ -88,37 +103,48 @@ Use `AppendEventCallback`/`RemoveEventCallback` for mutation. Calling inherited 
 | `RemoveEventCallback(Callback)` | the same callback | Removes the exact callback or throws when absent. |
 | `DispatchGameEvent(GameEvent)` | `true` | Dispatches a snapshot of the current callback array. |
 
-`DispatchGameEvent` accepts a live native event or an object exposing `EventName` plus `GetEventValue`/`GetEventString`. This is a shape check, not validation that the event name matches this listener or that a native view remains active. Each callback exception is reported through `EXCEPTION_HOOKS.PrintException(EventError, { Source: "events/manager" })`; later callbacks run if reporting succeeds. If the exception reporter itself throws, that failure escapes this managed dispatch and stops its remaining callbacks. Adding or removing callbacks during dispatch affects a later dispatch because the current callback list is copied first.
+`DispatchGameEvent()` checks for an object with a string `EventName` and at
+least one function, `GetEventValue` or `GetEventString`. The caller supplies
+the intended event and keeps a native view live for dispatch. The method
+copies the callback list first, so edits affect later dispatches.
 
-Callbacks within one managed listener receive the same event object, not separate clones. Separate native registrations can receive different JavaScript views over the same native event; neither form extends the event's dispatch lifetime.
+Each callback receives the same event object and its return value is ignored.
+Callback exceptions go to `EXCEPTION_HOOKS.PrintException(EventError, { Source: "events/manager" })`.
+If reporting succeeds, dispatch continues. A reporting exception propagates
+and stops the remaining callbacks. Successful dispatch returns `true`.
 
-This standalone listener can drive application-level tests without registering an engine listener:
+Separate native registrations can receive different views of the same event.
+Use each view during its dispatch. The following example uses a standalone
+collection for local tests.
 
 ```js
 const { EventListener } = require("events/manager");
 
-const g_VerifyStandaloneEventListener = () => {
+function VerifyStandaloneEventListener() {
+	const strEventName = "SourceJSLocalProbe";
+	const nExpectedValue = 7;
+
 	const vecObservedEventValues = [];
-	const vecStandaloneEventListener = new EventListener("SourceJSLocalProbe");
-
-	const ObserveEventValue = (EventValue) => {
-		vecObservedEventValues.push(EventValue.GetEventValue("Value", 0));
-	};
-
-	if (vecStandaloneEventListener.EventName !== "SourceJSLocalProbe") {
+	const vecStandaloneEventListener = new EventListener(strEventName);
+	if (vecStandaloneEventListener.EventName !== strEventName) {
 		throw new Error("The standalone listener exposed an unexpected event name.");
+	}
+
+	function ObserveEventValue(EventValue) {
+		vecObservedEventValues.push(EventValue.GetEventValue("Value", 0));
 	}
 
 	if (vecStandaloneEventListener.AppendEventCallback(ObserveEventValue) !== ObserveEventValue) {
 		throw new Error("The standalone listener did not retain the callback identity.");
 	}
 
-	if (!vecStandaloneEventListener.DispatchGameEvent({
-		EventName: "SourceJSLocalProbe",
+	const DispatchedEvent = {
+		EventName: strEventName,
 		GetEventValue(strEventKey, DefaultValue) {
-			return (strEventKey === "Value") ? 7 : DefaultValue;
+			return (strEventKey === "Value") ? nExpectedValue : DefaultValue;
 		},
-	})) {
+	};
+	if (!vecStandaloneEventListener.DispatchGameEvent(DispatchedEvent)) {
 		throw new Error("The standalone event dispatch failed.");
 	}
 
@@ -126,17 +152,18 @@ const g_VerifyStandaloneEventListener = () => {
 		throw new Error("The standalone listener removed a different callback.");
 	}
 
-	if ((vecObservedEventValues[0] !== 7) || (vecStandaloneEventListener.length !== 0)) {
+	if ((vecObservedEventValues.length !== 1) || (vecObservedEventValues[0] !== nExpectedValue) || (vecStandaloneEventListener.length !== 0)) {
 		throw new Error("Standalone event dispatch failed.");
 	}
-};
+}
 
-g_VerifyStandaloneEventListener();
+VerifyStandaloneEventListener();
 ```
 
 ## Callback event objects
 
-Callbacks reached through a real native `FireEvent` or normal engine dispatch receive the same live native event shape documented by [`events/listener`](events-listener.md).
+Engine dispatch and native `FireEvent()` supply a live event view to each
+registered callback. [`events/listener`](events-listener.md)
 
 ### Native fields
 
@@ -145,84 +172,95 @@ Callbacks reached through a real native `FireEvent` or normal engine dispatch re
 | `EventName` | `string` | Snapshot of the native event name when this view is created. |
 | `Reliable` | `boolean` | Snapshot of `IGameEvent::IsReliable()` when this view is created. |
 | `Local` | `boolean` | Snapshot of `IGameEvent::IsLocal()` when this view is created. |
-| `Address` | `bigint` | Borrowed native `IGameEvent*` address represented losslessly as a JavaScript `bigint`. |
+| `Address` | `bigint` | Borrowed native event address, valid during dispatch. |
 
 ### Native methods
 
 | Method | Result |
 | --- | --- |
-| `IsEventEmpty(strKey?)` | event/key emptiness `boolean` |
+| `IsEventEmpty(strKey?)` | `boolean` for the event or the named field. |
 | `GetEventBoolean(strKey, bDefaultValue?)` | `boolean` |
 | `GetEventInteger(strKey, nDefaultValue?)` | signed `number` |
-| `GetEventUInt64(strKey, unDefaultValue?)` | unsigned `bigint`; omitted on older SDKs |
-| `GetEventFloat(strKey, dblDefaultValue?)` | native `float` represented as a `number`; finiteness is not checked on reads |
+| `GetEventUInt64(strKey, unDefaultValue?)` | Unsigned `bigint` on SDKs with UInt64 event support. |
+| `GetEventFloat(strKey, dblDefaultValue?)` | Native `float` represented as a `number`, including non-finite values. |
 | `GetEventString(strKey, strDefaultValue?)` | `string` |
 | `SetEventBoolean(strKey, bValue)` | `true` |
 | `SetEventInteger(strKey, nValue)` | `true` |
-| `SetEventUInt64(strKey, unValue)` | `true`; omitted with the UInt64 getter |
+| `SetEventUInt64(strKey, unValue)` | `true` on SDKs with UInt64 event support. |
 | `SetEventFloat(strKey, dblValue)` | `true` |
 | `SetEventString(strKey, strValue)` | `true` |
 
-Provided key names are non-empty strings. Defaults and writes use their exact JavaScript types; float defaults and writes must fit the native finite `float` range. The float getter returns the native value without a finiteness check; validate it before calculations that require finite inputs. Native setter changes are write-through: later callbacks in the same SourceJS dispatch observe earlier changes. Ordering relative to listeners outside SourceJS is engine-controlled.
+Provide nonempty string keys. Defaults and writes require their declared
+JavaScript types. A float default or write must fit the finite native
+`float` range. Check float reads before computations that require finite
+inputs. Writes change the native event immediately, so later callbacks in
+the same SourceJS dispatch can see them. The engine controls ordering
+relative to other listeners.
 
-This example normalizes the string value of Source's built-in `server_cvar` event before another callback consumes it:
+The example normalizes the built-in `server_cvar` event's string value before
+the next managed callback reads it.
 
 ```js
 const { EventManager, FireEvent } = require("events/manager");
 
-const g_VerifyManagedWriteThrough = () => {
-	const mapConVarEvents = new EventManager();
+function VerifyManagedWriteThrough() {
+	const strEventName = "server_cvar";
+	const strConVarValueKey = "cvarvalue";
+
+	const ConVarEventManager = new EventManager();
 	const vecObservedConVarValues = [];
 	let bConVarNormalizerRegistered = false;
 	let bConVarCollectorRegistered = false;
 
-	const NormalizeConVarValue = (EventValue) => {
-		if (!EventValue.SetEventString("cvarvalue", EventValue.GetEventString("cvarvalue", "").trim())) {
+	function NormalizeConVarValue(EventValue) {
+		const strNormalizedValue = EventValue.GetEventString(strConVarValueKey, "").trim();
+		if (!EventValue.SetEventString(strConVarValueKey, strNormalizedValue)) {
 			throw new Error("Could not normalize the cvarvalue event field.");
 		}
-	};
+	}
 
-	const CollectConVarValue = (EventValue) => {
-		vecObservedConVarValues.push(EventValue.GetEventString("cvarvalue", ""));
-	};
+	function CollectConVarValue(EventValue) {
+		vecObservedConVarValues.push(EventValue.GetEventString(strConVarValueKey, ""));
+	}
 
 	try {
-		if (!mapConVarEvents.RegisterEventListener("server_cvar", NormalizeConVarValue)) {
+		if (!ConVarEventManager.RegisterEventListener(strEventName, NormalizeConVarValue)) {
 			throw new Error("Could not register the server-cvar normalizer.");
 		}
 
 		bConVarNormalizerRegistered = true;
 
-		if (!mapConVarEvents.RegisterEventListener("server_cvar", CollectConVarValue)) {
+		if (!ConVarEventManager.RegisterEventListener(strEventName, CollectConVarValue)) {
 			throw new Error("Could not register the server-cvar collector.");
 		}
 
 		bConVarCollectorRegistered = true;
 
-		if (!FireEvent("server_cvar", { cvarname: "sourcejs_manager_metric", cvarvalue: " -4 " }, true)) {
+		if (!FireEvent(strEventName, { cvarname: "sourcejs_manager_metric", cvarvalue: " -4 " }, true)) {
 			throw new Error("The engine rejected the server_cvar event.");
 		}
 	} finally {
 		try {
-			if (bConVarCollectorRegistered && !mapConVarEvents.UnregisterEventListener("server_cvar", CollectConVarValue)) {
+			if (bConVarCollectorRegistered && !ConVarEventManager.UnregisterEventListener(strEventName, CollectConVarValue)) {
 				throw new Error("Could not remove the server-cvar collector.");
 			}
 		} finally {
-			if (bConVarNormalizerRegistered && !mapConVarEvents.UnregisterEventListener("server_cvar", NormalizeConVarValue)) {
+			if (bConVarNormalizerRegistered && !ConVarEventManager.UnregisterEventListener(strEventName, NormalizeConVarValue)) {
 				throw new Error("Could not remove the server-cvar normalizer.");
 			}
 		}
 	}
 
-	if (vecObservedConVarValues[0] !== "-4") {
+	if ((vecObservedConVarValues.length !== 1) || (vecObservedConVarValues[0] !== "-4")) {
 		throw new Error("The normalized value did not reach the second callback.");
 	}
-};
+}
 
-g_VerifyManagedWriteThrough();
+VerifyManagedWriteThrough();
 ```
 
-Native views expire after callback dispatch. `EventValue.Address` is diagnostic only; copy fields such as `nUserID`, weapon name, or team number for delayed work.
+Use the native view and `EventValue.Address` during callback dispatch. Copy
+scalar fields when later work needs them.
 
 ## `EventManager`
 
@@ -230,89 +268,105 @@ Native views expire after callback dispatch. `EventValue.Address` is diagnostic 
 new EventManager()
 ```
 
-`EventManager` extends `Map<string, EventListener>`. Its inherited `size`, `has`, `get`, `keys`, `values`, `entries`, and iteration operations reflect the currently managed event names and listeners.
+`EventManager` extends `Map<string, EventListener>`. Its inherited `size`,
+`has`, `get`, `keys`, `values`, `entries`, and iteration expose the current
+event names and listeners.
 
-Do not use inherited `set` or `delete` for normal registration. They bypass native listener ownership. Use `RegisterEventListener`, `UnregisterEventListener`, and `Clear`. The standard `Map.clear()` name is deliberately overridden to perform the same native-listener cleanup as `Clear()`; calling `Map.prototype.clear` directly would bypass ownership.
+Use `RegisterEventListener()`, `UnregisterEventListener()`, and `Clear()`
+to keep native registrations in sync with the map. The manager's `clear()`
+method delegates to `Clear()`. Inherited `set()` and `delete()`, and a direct
+call to `Map.prototype.clear`, edit the local map entries.
 
 ### Methods
 
 | Method | Result | Behavior |
 | --- | --- | --- |
-| `GetEventListener(strEventName)` | `EventListener` | Returns the existing listener, or creates one and stores it after successful native registration. |
-| `RegisterEventListener(strEventName, Callback)` | `true` | Adds one exact callback; creates a native registration only when this manager has no listener for the name. `GetEventListener` can already have registered an empty collection. |
-| `UnregisterEventListener(strEventName, Callback)` | `true` | Removes one exact callback; the last callback removes the native listener and map entry. |
-| `DispatchEvent(strEventName, Payload = {})` | `boolean` | Locally dispatches to this manager; returns `false` when the name has no listener. |
+| `GetEventListener(strEventName)` | `EventListener` | Returns the existing listener, or stores a new empty collection after successful native registration. |
+| `RegisterEventListener(strEventName, Callback)` | `true` | Adds one callback to the collection for that name, creating the native listener on first use. |
+| `UnregisterEventListener(strEventName, Callback)` | `true` | Removes the exact callback. Removing the last one also removes the native listener and map entry. |
+| `DispatchEvent(strEventName, Payload = {})` | `boolean` | Returns `true` after local dispatch or `false` if the name has no listener. |
 | `AddNativeEventListener(ListenerDescriptor)` | native `boolean` | Registers an object exposing `EventName` and `EngineCallback`. |
 | `RemoveNativeEventListener(ListenerDescriptor)` | native `boolean` | Unregisters an object exposing `EventName` and `EngineCallback`. |
-| `Clear()` | `true` | Removes every native listener owned by this manager, then empties it. |
+| `Clear()` | `true` | Unregisters each native listener and deletes its entry after success. Stops and throws if removal fails. |
 
-Independent managers are useful when one component needs a self-contained lifecycle:
+Use an independent manager to own one component's subscriptions.
 
 ```js
 const { EventManager } = require("events/manager");
 
-const g_VerifyIndependentEventManager = () => {
-	const mapRoundEvents = new EventManager();
+function VerifyIndependentEventManager() {
+	const strEventName = "round_end";
+	const nExpectedWinner = 2;
+	const RoundEventManager = new EventManager();
 	const vecRoundWinners = [];
 
-	const RecordRoundWinner = (EventValue) => {
+	function RecordRoundWinner(EventValue) {
 		vecRoundWinners.push(EventValue.GetEventValue("winner", 0));
-	};
+	}
 
-	if (!mapRoundEvents.RegisterEventListener("round_end", RecordRoundWinner)) {
+	if (!RoundEventManager.RegisterEventListener(strEventName, RecordRoundWinner)) {
 		throw new Error("Could not register the managed round listener.");
 	}
 
 	try {
-		if (!mapRoundEvents.DispatchEvent("round_end", { winner: 2 })) {
+		if (!RoundEventManager.DispatchEvent(strEventName, { winner: nExpectedWinner })) {
 			throw new Error("Could not dispatch the local round event.");
 		}
 	} finally {
-		if (!mapRoundEvents.UnregisterEventListener("round_end", RecordRoundWinner)) {
+		if (!RoundEventManager.UnregisterEventListener(strEventName, RecordRoundWinner)) {
 			throw new Error("Could not unregister the managed round listener.");
 		}
 	}
 
-	if ((vecRoundWinners[0] !== 2) || (mapRoundEvents.size !== 0)) {
+	if ((vecRoundWinners.length !== 1) || (vecRoundWinners[0] !== nExpectedWinner)) {
+		throw new Error("The managed round listener did not receive the expected winner once.");
+	}
+
+	if (RoundEventManager.size !== 0) {
 		throw new Error("The managed round listener was not cleaned up.");
 	}
-};
+}
 
-g_VerifyIndependentEventManager();
+VerifyIndependentEventManager();
 ```
 
-`GetEventListener` returns stable identity while the registration exists:
+While a name is registered, `GetEventListener()` returns the same listener object on each call.
 
 ```js
 const { EventManager } = require("events/manager");
 
-const g_VerifyStableListenerIdentity = () => {
-	const mapIdentityEvents = new EventManager();
-	const RecordPlayerDisconnectIdentity = () => {
-	};
-	if (!mapIdentityEvents.RegisterEventListener("player_disconnect", RecordPlayerDisconnectIdentity)) {
+function VerifyStableListenerIdentity() {
+	const strEventName = "player_disconnect";
+	const IdentityEventManager = new EventManager();
+
+	function OnPlayerDisconnect() {
+	}
+
+	if (!IdentityEventManager.RegisterEventListener(strEventName, OnPlayerDisconnect)) {
 		throw new Error("Could not register the identity probe.");
 	}
 
 	try {
-		const vecFirstEventListener = mapIdentityEvents.GetEventListener("player_disconnect");
-		const vecSecondEventListener = mapIdentityEvents.GetEventListener("player_disconnect");
-		if ((vecFirstEventListener !== vecSecondEventListener) || (vecFirstEventListener[0] !== RecordPlayerDisconnectIdentity)) {
+		const vecFirstEventListener = IdentityEventManager.GetEventListener(strEventName);
+		const vecSecondEventListener = IdentityEventManager.GetEventListener(strEventName);
+		if ((vecFirstEventListener !== vecSecondEventListener) || (vecFirstEventListener.length !== 1) || (vecFirstEventListener[0] !== OnPlayerDisconnect)) {
 			throw new Error("The managed listener identity changed.");
 		}
 	} finally {
-		if (!mapIdentityEvents.UnregisterEventListener("player_disconnect", RecordPlayerDisconnectIdentity)) {
+		if (!IdentityEventManager.UnregisterEventListener(strEventName, OnPlayerDisconnect)) {
 			throw new Error("Could not unregister the identity probe.");
 		}
 	}
-};
+}
 
-g_VerifyStableListenerIdentity();
+VerifyStableListenerIdentity();
 ```
 
 ## `EVENT_MANAGER`, `RegisterEventListener`, and `UnregisterEventListener`
 
-Top-level `RegisterEventListener`/`UnregisterEventListener` delegate to the plugin context's live `EVENT_MANAGER` singleton. Callback identity matters: removal must receive the same function object passed during registration.
+Top-level `RegisterEventListener()` and `UnregisterEventListener()` delegate
+to the plugin context's `EVENT_MANAGER` singleton. To remove a callback, pass
+the same function object you registered.
 
 ```js
 const {
@@ -321,30 +375,37 @@ const {
 	UnregisterEventListener,
 } = require("events/manager");
 
+const g_strEventName = "player_disconnect";
 const g_vecPlayerDisconnects = [];
 
-const g_RecordPlayerDisconnect = (EventValue) => {
-	g_vecPlayerDisconnects.push({ PlayerName: EventValue.GetEventString("name", "unknown"), DisconnectReason: EventValue.GetEventString("reason", "unknown"), UserID: EventValue.GetEventInteger("userid", 0) });
-};
+function RecordPlayerDisconnect(EventValue) {
+	g_vecPlayerDisconnects.push({
+		PlayerName: EventValue.GetEventString("name", "unknown"),
+		DisconnectReason: EventValue.GetEventString("reason", "unknown"),
+		UserID: EventValue.GetEventInteger("userid", 0),
+	});
+}
 
-if (!RegisterEventListener("player_disconnect", g_RecordPlayerDisconnect)) {
+if (!RegisterEventListener(g_strEventName, RecordPlayerDisconnect)) {
 	throw new Error("Could not register player_disconnect.");
 }
 
-if (!EVENT_MANAGER.has("player_disconnect")) {
+if (!EVENT_MANAGER.has(g_strEventName)) {
 	throw new Error("The callback was not added to EVENT_MANAGER.");
 }
 
-const g_UnloadPlugin = () => {
-	if (!UnregisterEventListener("player_disconnect", g_RecordPlayerDisconnect)) {
+function Unload() {
+	if (!UnregisterEventListener(g_strEventName, RecordPlayerDisconnect)) {
 		throw new Error("Could not unregister player_disconnect.");
 	}
-};
+}
 
-module.exports = { Unload: g_UnloadPlugin };
+module.exports = { Unload };
 ```
 
-SourceJS also removes callbacks owned by an unloading plugin runtime, but an explicit `Unload` export keeps component lifecycle and test cleanup visible. This case-sensitive SourceJS-owned lifecycle name matches the dispatcher; no lowercase alias is installed.
+Export `Unload` with that exact spelling to explicitly release the
+subscription during plugin teardown. SourceJS also removes any remaining
+callbacks owned by the plugin runtime.
 
 ## `FireEvent`
 
@@ -352,11 +413,31 @@ SourceJS also removes callbacks owned by an unloading plugin runtime, but an exp
 FireEvent(strName, Payload = {}, bDoNotBroadcast = false) -> boolean
 ```
 
-`FireEvent` delegates directly to the native module. The name is a non-empty string, the payload is a non-array object, and `bDoNotBroadcast` is an exact boolean. Boolean values use `SetBool`; numbers recognized by V8 as signed `int32` values use `SetInt`, while other numbers must convert to a finite in-range native `float`; strings use `SetString`. Unsigned `bigint` values use `SetUint64` only when the selected SDK supports UInt64. Unsupported values fail before `IGameEventManager2::FireEvent`; an event allocated before a conversion failure is freed.
+`FireEvent()` returns the result of `IGameEventManager2::FireEvent`. Set
+`bDoNotBroadcast` to `true` to fire the server event without sending it to
+clients. The flag must be a boolean when supplied.
 
-Native payload enumeration includes only own enumerable string keys, not inherited fields, non-enumerable fields, or symbols. The built-in `server_cvar`, `cvarname`, and `cvarvalue` spellings below are exact external engine names, not project-owned keys to rename.
+`strName` must be a non-empty string without embedded null characters and
+must identify an event in the engine's loaded resources. To fire a custom
+event, define it in [`events/custom`](events-custom.md) and load the generated
+resource first.
 
-The event name must exist in the engine's loaded event resource. For custom schemas, define the event through [`events/custom`](events-custom.md) and package/load its generated resource before firing it.
+Omit `Payload` to fire without setting fields. Pass an object other than an
+array or function to set fields. The binding reads own enumerable string
+keys, which must be non-empty and contain no embedded null characters.
+
+- Boolean values use `SetBool`.
+- JavaScript numbers recognized by V8 as signed `int32` values use `SetInt`.
+- Other numbers use `SetFloat` and must fit the finite native `float` range.
+- Strings use `SetString` and may be empty. Embedded null characters are rejected.
+- A `bigint` in the unsigned 64-bit range uses `SetUint64` on SDKs that support it.
+
+Invalid arguments or failure to create the requested event raise an
+exception. If payload conversion fails after creation, SourceJS frees the
+event before it reaches `IGameEventManager2::FireEvent`.
+
+The example uses the engine's built-in `server_cvar` event and its exact
+`cvarname` and `cvarvalue` keys.
 
 ```js
 const {
@@ -365,38 +446,52 @@ const {
 	UnregisterEventListener,
 } = require("events/manager");
 
-const g_VerifyNativeEventFire = () => {
+function VerifyNativeEventFire() {
+	const strEventName = "server_cvar";
+	const strConVarName = "sourcejs_documented_metric";
+	const strConVarValue = "3";
+	const bDoNotBroadcast = true;
 	let ReceivedConVarPayload = null;
 
-	const RecordServerConVar = (EventValue) => {
-		ReceivedConVarPayload = { ConVarName: EventValue.GetEventString("cvarname", ""), ConVarValue: EventValue.GetEventString("cvarvalue", "") };
-	};
+	function RecordServerConVar(EventValue) {
+		ReceivedConVarPayload = {
+			ConVarName: EventValue.GetEventString("cvarname", ""),
+			ConVarValue: EventValue.GetEventString("cvarvalue", ""),
+		};
+	}
 
-	if (!RegisterEventListener("server_cvar", RecordServerConVar)) {
+	if (!RegisterEventListener(strEventName, RecordServerConVar)) {
 		throw new Error("Could not register the server_cvar listener.");
 	}
 
 	try {
-		if (!FireEvent("server_cvar", { cvarname: "sourcejs_documented_metric", cvarvalue: "3" }, true)) {
+		if (!FireEvent(strEventName, { cvarname: strConVarName, cvarvalue: strConVarValue }, bDoNotBroadcast)) {
 			throw new Error("The engine rejected the server_cvar event.");
 		}
 	} finally {
-		if (!UnregisterEventListener("server_cvar", RecordServerConVar)) {
+		if (!UnregisterEventListener(strEventName, RecordServerConVar)) {
 			throw new Error("Could not unregister the server_cvar listener.");
 		}
 	}
 
-	if ((ReceivedConVarPayload === null) || (ReceivedConVarPayload.ConVarName !== "sourcejs_documented_metric") || (ReceivedConVarPayload.ConVarValue !== "3")) {
+	if ((ReceivedConVarPayload === null) || (ReceivedConVarPayload.ConVarName !== strConVarName) || (ReceivedConVarPayload.ConVarValue !== strConVarValue)) {
 		throw new Error("The native event payload was not delivered.");
 	}
-};
+}
 
-g_VerifyNativeEventFire();
+VerifyNativeEventFire();
 ```
 
 ## Native listener adapters
 
-`AddNativeEventListener`/`RemoveNativeEventListener` are the low-level ownership pair used by `GetEventListener` and `Clear`. They are public for custom manager implementations, but they do not add or remove map entries themselves. Adapter objects must expose `EventName` and `EngineCallback`.
+`AddNativeEventListener()` and `RemoveNativeEventListener()` register and
+unregister native callbacks. The manager uses them when creating and
+removing managed entries. If you call the adapters directly, you own the
+registration. The map stays the same.
+
+The descriptor must expose `EventName` and `EngineCallback`. To unregister,
+use the original plugin context, the same event name, and the same callback
+function. You may pass a different descriptor object with those values.
 
 ```js
 const {
@@ -405,29 +500,32 @@ const {
 	FireEvent,
 } = require("events/manager");
 
-const g_VerifyNativeListenerAdapters = () => {
-	const mapAdapterEvents = new EventManager();
-	const vecAdapterEventListener = new EventListener("server_cvar");
+function VerifyNativeListenerAdapters() {
+	const strEventName = "server_cvar";
+	const strConVarValue = "9";
+	const bDoNotBroadcast = true;
+	const AdapterEventManager = new EventManager();
+	const vecAdapterEventListener = new EventListener(strEventName);
 	let strObservedConVarValue = null;
 
-	const ObserveConVarValue = (EventValue) => {
+	function ObserveConVarValue(EventValue) {
 		strObservedConVarValue = EventValue.GetEventString("cvarvalue", "");
-	};
+	}
 
 	if (vecAdapterEventListener.AppendEventCallback(ObserveConVarValue) !== ObserveConVarValue) {
 		throw new Error("The adapter listener did not retain its callback.");
 	}
 
-	if (!mapAdapterEvents.AddNativeEventListener(vecAdapterEventListener)) {
+	if (!AdapterEventManager.AddNativeEventListener(vecAdapterEventListener)) {
 		throw new Error("Could not register the native adapter listener.");
 	}
 
 	try {
-		if (!FireEvent("server_cvar", { cvarname: "sourcejs_adapter_probe", cvarvalue: "9" }, true)) {
+		if (!FireEvent(strEventName, { cvarname: "sourcejs_adapter_probe", cvarvalue: strConVarValue }, bDoNotBroadcast)) {
 			throw new Error("The engine rejected the adapter probe.");
 		}
 	} finally {
-		if (!mapAdapterEvents.RemoveNativeEventListener(vecAdapterEventListener)) {
+		if (!AdapterEventManager.RemoveNativeEventListener(vecAdapterEventListener)) {
 			throw new Error("Could not remove the native adapter listener.");
 		}
 	}
@@ -436,75 +534,98 @@ const g_VerifyNativeListenerAdapters = () => {
 		throw new Error("The adapter listener did not release its callback.");
 	}
 
-	if ((strObservedConVarValue !== "9") || (mapAdapterEvents.size !== 0)) {
+	if ((strObservedConVarValue !== strConVarValue) || (AdapterEventManager.size !== 0)) {
 		throw new Error("The adapter listener did not preserve manual ownership.");
 	}
-};
+}
 
-g_VerifyNativeListenerAdapters();
+VerifyNativeListenerAdapters();
 ```
 
-The native examples use the built-in `server_cvar` schema so they do not depend on an uninstalled custom resource. `bDoNotBroadcast` suppresses client delivery only; other server-side listeners still observe these diagnostic events.
-
-Removal requires the same `EventName` value and `EngineCallback` function identity used for registration; adapter object identity itself is not the native key. Keep both fields stable while the registration is active.
+Other server-side listeners for `server_cvar` can observe these diagnostic
+events even when client delivery is disabled.
 
 ## Local `DispatchEvent`
 
 ```text
-mapEventListeners.DispatchEvent(strEventName, Payload = {}) -> boolean
+EventManagerInstance.DispatchEvent(strEventName, Payload = {}) -> boolean
 ```
 
-`DispatchEvent` does not call native `FireEvent`. It invokes only the listener currently stored under `strEventName` in that manager.
+`DispatchEvent()` runs the JavaScript callbacks currently stored under
+`strEventName` in this manager. If the name has no listener, it returns
+`false` before reading or parsing the payload. A completed dispatch returns
+`true`.
 
-Payload handling is exact:
+The manager prepares the callback argument as follows.
 
-- omitted, `undefined`, `null`, and `""` become `{}`;
-- a non-empty string is parsed with `JSON.parse` and parse errors propagate;
-- a live/dispatched event object exposing `EventName` plus `GetEventValue`/`GetEventString` is passed through unchanged;
-- every other value becomes the synthetic event's `EventPayload` unchanged.
+- Omitted arguments, `undefined`, `null`, and `""` produce an empty `EventPayload`.
+- A non-empty string is parsed with `JSON.parse`. Parse errors propagate.
+- An object with a string `EventName` and a callable `GetEventValue` or
+  `GetEventString` is passed to callbacks as-is.
+- Every other value becomes the synthetic event's `EventPayload` as-is.
 
-A synthetic local event has these fields and method:
+Synthetic local events expose the following members.
 
 | Member | Type | Meaning |
 | --- | --- | --- |
 | `EventName` | `string` | Name passed to `DispatchEvent`. |
-| `EventPayload` | any | Parsed or original payload. |
-| `RawEventPayload` | any | Effective payload before JSON parsing; omitted/`undefined` arguments have already defaulted to `{}`. |
+| `EventPayload` | any | Normalized payload or result of JSON parsing. |
+| `RawEventPayload` | any | Original payload, with `{}` substituted for an omitted argument or `undefined`. |
 | `GetEventValue(strEventKey, DefaultValue = undefined)` | function | Reads an own property, including a non-enumerable one, from an object payload or returns the default. |
 
-It deliberately has no native `Address`, reliability/local flags, typed getters, or setters. The payload is not cloned: object values retain identity, and an own-property getter runs when `GetEventValue` reads it. Inherited keys are ignored. `null` and `""` remain distinguishable in `RawEventPayload` even though both produce an empty `EventPayload`. A passed-through event retains its original name and methods; local dispatch does not revive an expired native view. Use `GetEventValue` for synthetic local payloads; code shared with native dispatch must account for its typed getters or provide an explicit adapter.
+Object payloads retain identity. An own-property getter runs when
+`GetEventValue()` reads it. Explicit `null` and `""` remain distinct in
+`RawEventPayload`. A passed-through event retains its original name,
+methods, and lifetime. Use `GetEventValue()` for synthetic payloads and an
+appropriate typed getter when receiving a native event view.
+
+Registration in this example uses the loaded `server_cvar` name. The local
+dispatch supplies its own JSON fields to the registered callback.
 
 ```js
 const { EventManager } = require("events/manager");
 
-const g_VerifyLocalJSONDispatch = () => {
-	const mapCacheEvents = new EventManager();
+function VerifyLocalJSONDispatch() {
+	const strEventName = "server_cvar";
+	const strExpectedReason = "config";
+	const unExpectedRevision = 4;
+	const strPayload = JSON.stringify({ Reason: strExpectedReason, Revision: unExpectedRevision });
+	const CacheEventManager = new EventManager();
 	const vecCacheStates = [];
 
-	const RecordCacheRefresh = (EventValue) => {
-		vecCacheStates.push({ RefreshReason: EventValue.GetEventValue("Reason", "manual"), Revision: EventValue.GetEventValue("Revision", 0), RawEventPayload: EventValue.RawEventPayload });
-	};
+	function RecordCacheRefresh(EventValue) {
+		vecCacheStates.push({
+			RefreshReason: EventValue.GetEventValue("Reason", "manual"),
+			Revision: EventValue.GetEventValue("Revision", 0),
+			RawEventPayload: EventValue.RawEventPayload,
+		});
+	}
 
-	if (!mapCacheEvents.RegisterEventListener("server_cvar", RecordCacheRefresh)) {
+	if (!CacheEventManager.RegisterEventListener(strEventName, RecordCacheRefresh)) {
 		throw new Error("Could not register the local cache-refresh listener.");
 	}
 
 	try {
-		if (!mapCacheEvents.DispatchEvent("server_cvar", "{\"Reason\":\"config\",\"Revision\":4}")) {
+		if (!CacheEventManager.DispatchEvent(strEventName, strPayload)) {
 			throw new Error("No local listener received the refresh event.");
 		}
 	} finally {
-		if (!mapCacheEvents.UnregisterEventListener("server_cvar", RecordCacheRefresh)) {
+		if (!CacheEventManager.UnregisterEventListener(strEventName, RecordCacheRefresh)) {
 			throw new Error("Could not unregister the local cache-refresh listener.");
 		}
 	}
 
-	if ((vecCacheStates.length !== 1) || (vecCacheStates[0].Revision !== 4) || (typeof vecCacheStates[0].RawEventPayload !== "string")) {
+	if (vecCacheStates.length !== 1) {
+		throw new Error("Expected one local cache refresh.");
+	}
+
+	const CacheState = vecCacheStates[0];
+	if ((CacheState.RefreshReason !== strExpectedReason) || (CacheState.Revision !== unExpectedRevision) || (CacheState.RawEventPayload !== strPayload)) {
 		throw new Error("The local JSON event was not parsed correctly.");
 	}
-};
+}
 
-g_VerifyLocalJSONDispatch();
+VerifyLocalJSONDispatch();
 ```
 
 Dispatching an unknown name returns `false` without parsing the payload:
@@ -512,80 +633,90 @@ Dispatching an unknown name returns `false` without parsing the payload:
 ```js
 const { EventManager } = require("events/manager");
 
-const g_VerifyUnknownLocalEvent = () => {
-	const mapMissingListeners = new EventManager();
-	if (mapMissingListeners.DispatchEvent("SourceJSMissingLocalListener", "{") !== false) {
+const VerifyUnknownLocalEvent = () => {
+	const MissingEventManager = new EventManager();
+	if (MissingEventManager.DispatchEvent("SourceJSMissingLocalListener", "{") !== false) {
 		throw new Error("An unknown local event should not be dispatched.");
 	}
 };
 
-g_VerifyUnknownLocalEvent();
+VerifyUnknownLocalEvent();
 ```
 
 ## Cleanup and failure behavior
 
-The manager preserves ownership at each native boundary:
+The manager updates the JavaScript registry around native registration and
+removal.
 
-- `GetEventListener` stores a new listener only after native `RegisterEventListener` succeeds;
-- invalid or duplicate callbacks do not create an extra native listener;
-- removal of the last callback calls native `UnregisterEventListener` before changing the listener or map;
-- failed last-listener removal leaves the callback and map entry intact;
-- removing a non-final callback does not touch the native listener;
-- `Clear` removes and deletes entries one at a time; the standard `Map.clear()` override performs the same cleanup.
+- `GetEventListener()` stores a new listener after native registration succeeds.
+- Registration rejects invalid callbacks and duplicate callback identities.
+- Removing a callback while others remain edits only the JavaScript collection.
+- Removing the final callback unregisters the native listener first. If that
+  fails, the callback and map entry stay in place.
+- Both `Clear()` and `clear()` unregister and delete entries one at a time.
 
-Because cleanup is sequential, a failed removal leaves the failing and later JavaScript entries owned by the manager while earlier entries remain removed. A `false` native result becomes an exception identifying the event name; a thrown exception propagates. It is not an all-or-nothing transaction. Retained JavaScript entries do not prove that native engine delivery remains healthy; treat failed native registration/removal as a lifecycle failure.
+If cleanup fails partway, the manager retains the failing entry and the
+entries it has yet to visit. Earlier entries have already been removed.
+A native `false` result raises an exception with the event name, and a
+native exception propagates. Treat the error as a lifecycle failure even
+when the JavaScript entries are still present.
 
-Use `Clear` when an isolated component owns every listener in its manager:
+Use `Clear()` when an isolated component owns every listener in its manager.
 
 ```js
 const { EventManager } = require("events/manager");
 
-const g_VerifyEventManagerClear = () => {
-	const mapComponentEvents = new EventManager();
-	const HandleServerConVarEvent = () => {
-	};
-	const HandlePlayerDisconnectEvent = () => {
-	};
+function VerifyEventManagerClear() {
+	const unExpectedListenerCount = 2;
+	const ComponentEventManager = new EventManager();
+
+	function HandleServerConVarEvent() {
+	}
+
+	function HandlePlayerDisconnectEvent() {
+	}
 
 	try {
-		if (!mapComponentEvents.RegisterEventListener("server_cvar", HandleServerConVarEvent)) {
+		if (!ComponentEventManager.RegisterEventListener("server_cvar", HandleServerConVarEvent)) {
 			throw new Error("Could not register the component cvar listener.");
 		}
 
-		if (!mapComponentEvents.RegisterEventListener("player_disconnect", HandlePlayerDisconnectEvent)) {
+		if (!ComponentEventManager.RegisterEventListener("player_disconnect", HandlePlayerDisconnectEvent)) {
 			throw new Error("Could not register the component disconnect listener.");
 		}
 
-		if (mapComponentEvents.size !== 2) {
+		if (ComponentEventManager.size !== unExpectedListenerCount) {
 			throw new Error("The component listeners were not registered.");
 		}
 	} finally {
-		if ((mapComponentEvents.size > 0) && !mapComponentEvents.Clear()) {
+		if ((ComponentEventManager.size > 0) && !ComponentEventManager.Clear()) {
 			throw new Error("The component manager did not clear its listeners.");
 		}
 	}
 
-	if (mapComponentEvents.size !== 0) {
+	if (ComponentEventManager.size !== 0) {
 		throw new Error("The component listeners were not cleared.");
 	}
-};
+}
 
-g_VerifyEventManagerClear();
+VerifyEventManagerClear();
 ```
 
-Do not call `EVENT_MANAGER.Clear()` or its standard `Map.clear()` override from ordinary plugin code unless that plugin intentionally owns every top-level managed callback. Either operation removes all callbacks registered through this module in the current isolated plugin context.
+Call `EVENT_MANAGER.Clear()` or `EVENT_MANAGER.clear()` only when you own all
+top-level managed subscriptions in the current plugin context. Either call
+clears the entire singleton.
 
 ## Errors and capability rules
 
-- Event names must be non-empty strings.
-- Callbacks must be functions, and duplicate callback identity is rejected.
-- `UnregisterEventListener`/`EventManager.UnregisterEventListener` throw for unknown event names or callbacks.
-- `EventListener.DispatchGameEvent` requires `EventName` plus `GetEventValue`/`GetEventString` and rejects other object shapes.
-- Local JSON syntax errors propagate from `JSON.parse` only when a matching listener exists.
-- Native listener registration/removal failures throw; JavaScript ownership is committed only after success. This is not a guarantee of native engine-listener recovery.
-- Callback exceptions do not stop later managed callbacks while exception reporting succeeds; a failure in the exception reporter propagates from the managed dispatcher.
-- Native event methods reject detached views after the SourceJS callback dispatch returns.
-- Native `GetEventUInt64` and `SetEventUInt64` methods are omitted when the selected SDK lacks those `IGameEvent` methods.
-- Importing requires the installed native `events/manager` module and its `FireEvent` function; there is no JavaScript fallback. Live `IGameEventManager2` availability is a separate requirement of engine-facing operations.
+The JavaScript manager throws `TypeError` for invalid event names and
+non-function callbacks. Registering a duplicate callback or unregistering an
+unknown name or callback throws `Error`. Passing an incompatible object
+directly to `EventListener.DispatchGameEvent()` throws `TypeError`.
 
-For payload type details and the full native event lifecycle, see [`events`](events.md). For pre-dispatch suppression or trampoline control, see [`memory/hooks/events`](memory-hooks-events.md).
+Check for callable `GetEventUInt64` and `SetEventUInt64` methods before using
+them in a plugin that supports multiple SDKs. SourceJS exposes them according
+to the native `IGameEvent` interface available in the selected build.
+
+For payload types and the native event lifecycle, see [`events`](events.md).
+For pre-dispatch suppression and trampoline control, see
+[`memory/hooks/events`](memory-hooks-events.md).

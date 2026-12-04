@@ -5,6 +5,7 @@
 #include <cstdio>
 
 // STL
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <exception>

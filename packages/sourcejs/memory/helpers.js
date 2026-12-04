@@ -139,7 +139,11 @@ function NormalizeParseDataDescriptor(vecDescriptorEntry) {
 		throw new TypeError(`ParseData descriptor converter for "${strPropertyName}" must be a function.`);
 	}
 
-	return { PropertyName: strPropertyName, ValueConverter: ValueConverter, DefaultValue: (unDescriptorLength === 3) ? vecDescriptorEntry[2] : g_NoDefault };
+	return {
+		PropertyName: strPropertyName,
+		ValueConverter,
+		DefaultValue: (unDescriptorLength === 3) ? vecDescriptorEntry[2] : g_NoDefault,
+	};
 }
 
 function RequireArrayIndex(unArrayIndex, unArrayLength) {
@@ -403,16 +407,18 @@ class DataKey {
 	}
 
 	static AsIdentifier(TypeManager, FunctionIdentifier) {
+		const strInvalidIdentifierErrorMessage = "SourceJS function identifiers must be non-empty strings or non-negative BigInt addresses.";
+
 		if (typeof FunctionIdentifier !== "string") {
 			if ((typeof FunctionIdentifier !== "bigint") || (FunctionIdentifier < 0n)) {
-				throw new TypeError("SourceJS function identifiers must be non-empty strings or non-negative BigInt addresses.");
+				throw new TypeError(strInvalidIdentifierErrorMessage);
 			}
 
 			return FunctionIdentifier;
 		}
 
 		if (FunctionIdentifier.length === 0) {
-			throw new TypeError("SourceJS function identifiers must be non-empty strings or non-negative BigInt addresses.");
+			throw new TypeError(strInvalidIdentifierErrorMessage);
 		}
 
 		const strCompactIdentifier = FunctionIdentifier.replace(/\s+/g, "");
@@ -441,6 +447,7 @@ class DataKey {
 
 	static AsInteger(TypeManager, IntegerValue) {
 		let nNormalizedInteger = 0;
+
 		if (typeof IntegerValue === "number") {
 			nNormalizedInteger = Math.trunc(IntegerValue);
 		} else if (typeof IntegerValue === "bigint") {
@@ -472,7 +479,12 @@ class DataKey {
 	}
 
 	static AsInt64(TypeManager, IntegerValue) {
+		const unInt64SignBit = 1n << 63n;
+		const nMinimumInt64Value = -unInt64SignBit;
+		const nMaximumInt64Value = unInt64SignBit - 1n;
+
 		let nNormalizedInteger = 0n;
+
 		if (typeof IntegerValue === "bigint") {
 			nNormalizedInteger = IntegerValue;
 		} else if (typeof IntegerValue === "number") {
@@ -497,8 +509,6 @@ class DataKey {
 			throw new TypeError("SourceJS int64 values must be numbers, bigints, or strings.");
 		}
 
-		const nMinimumInt64Value = -(1n << 63n);
-		const nMaximumInt64Value = (1n << 63n) - 1n;
 		if ((nNormalizedInteger < nMinimumInt64Value) || (nNormalizedInteger > nMaximumInt64Value)) {
 			throw new RangeError("SourceJS int64 values must fit the signed 64-bit range.");
 		}
@@ -700,8 +710,7 @@ function AllocateArrayElementAddress(unArrayAddress, unAddressOffset, strArrayTy
 		}
 
 		if (vecAllocationCleanupErrors.length > 0) {
-			vecAllocationCleanupErrors.unshift(AllocationError);
-			throw new AggregateError(vecAllocationCleanupErrors, "Could not roll back ArrayView element allocation.");
+			throw new AggregateError([AllocationError, ...vecAllocationCleanupErrors], "Could not roll back ArrayView element allocation.");
 		}
 
 		throw AllocationError;
@@ -721,6 +730,7 @@ function StoreCustomArrayElementAddress(unArrayAddress, unAddressOffset, Element
 	const unAddressSlot = Add(unArrayAddress, unAddressOffset);
 	const bPreviousAddressValueExists = Map.prototype.has.call(mapAddressValues, unAddressSlot);
 	const PreviousAddressValue = bPreviousAddressValueExists ? Map.prototype.get.call(mapAddressValues, unAddressSlot) : undefined;
+
 	let bAddressValueRetentionChanged = false;
 
 	try {
@@ -771,6 +781,7 @@ class ArrayView extends BaseAddress {
 		}
 
 		super(unAddressValue);
+
 		this.#m_TypeManager = TypeManager;
 		this.#m_bAddressArray = bIsAddressArray;
 		this.#m_strTypeName = strTypeName;
@@ -842,7 +853,9 @@ class ArrayView extends BaseAddress {
 		}
 
 		const unElementAddress = Add(unArrayAddress, unAddressOffset);
-		g_MemoryRuntime.CopyObjectToAddress(ElementValue, unElementAddress, strArrayTypeName);
+		// The memory facade imports these helpers, so resolve its object-copy API only when needed.
+		const { CopyObjectToAddress } = require("memory");
+		CopyObjectToAddress(ElementValue, unElementAddress, strArrayTypeName);
 
 		return this;
 	}
@@ -854,6 +867,7 @@ class ArrayView extends BaseAddress {
 		const unArrayLength = this.#m_unLength;
 		const setAllocatedAddresses = this.#m_setAllocatedAddresses;
 		const mapAddressValues = this.#m_mapAddressValues;
+
 		const unAddressValue = Add(super.Address, nAddressOffset);
 
 		return new ArrayView(TypeManager, bIsAddressArray, strArrayTypeName, unAddressValue, unArrayLength, setAllocatedAddresses, mapAddressValues);
@@ -866,6 +880,7 @@ class ArrayView extends BaseAddress {
 		const unArrayLength = this.#m_unLength;
 		const setAllocatedAddresses = this.#m_setAllocatedAddresses;
 		const mapAddressValues = this.#m_mapAddressValues;
+
 		const unAddressValue = Subtract(super.Address, nAddressOffset);
 
 		return new ArrayView(TypeManager, bIsAddressArray, strArrayTypeName, unAddressValue, unArrayLength, setAllocatedAddresses, mapAddressValues);
@@ -1074,6 +1089,7 @@ class MemberFunction {
 		const strNormalizedReturnType = NormalizeMemberFunctionReturnType(strReturnType);
 		const unNormalizedFunctionAddress = Address(unFunctionAddress);
 		const strNormalizedConvention = NormalizeConvention(strConvention);
+		// Validate the argument types now and retain the original array for deferred calls.
 		NormalizeMemberFunctionArgumentTypes(vecArgumentTypes);
 
 		this.#m_TypeManager = TypeManager;
@@ -1095,7 +1111,15 @@ class MemberFunction {
 		const TypeManager = bCustomReturnType ? this.#m_TypeManager : null;
 		const ReturnConverter = bCustomReturnType ? GetMemberFunctionReturnConverter(TypeManager) : null;
 		const vecTypedArguments = CreateTypedCallArguments(vecArgumentValues, vecArgumentTypes);
-		const FunctionResult = g_MemoryHooksRuntime.CallFunction({ Address: unFunctionAddress, Convention: strConvention, ReturnType: strNativeReturnType, ThisObject, Arguments: vecTypedArguments });
+
+		const FunctionResult = g_MemoryHooksRuntime.CallFunction({
+			Address: unFunctionAddress,
+			Convention: strConvention,
+			ReturnType: strNativeReturnType,
+			ThisObject,
+			Arguments: vecTypedArguments,
+		});
+
 		if (bCustomReturnType) {
 			return ReturnConverter.call(TypeManager, strReturnType, FunctionResult);
 		}
@@ -1170,7 +1194,9 @@ function* IterateParsedData(TypeManager, Definitions, vecDescriptors) {
 		const vecConstructorArguments = [];
 		for (const Descriptor of vecDescriptors) {
 			const DescriptorValue = GetDescriptorDataValue(DefinitionData, Descriptor.PropertyName, Descriptor.DefaultValue);
-			const ConvertedValue = Object.is(DescriptorValue, Descriptor.DefaultValue) ? DescriptorValue : Descriptor.ValueConverter(TypeManager, DescriptorValue);
+			const ConvertedValue = Object.is(DescriptorValue, Descriptor.DefaultValue)
+				? DescriptorValue
+				: Descriptor.ValueConverter(TypeManager, DescriptorValue);
 			vecConstructorArguments.push(ConvertedValue);
 		}
 
@@ -1207,6 +1233,7 @@ module.exports = {
 	ADDRESS_SIZE: g_unAddressSize,
 	Type,
 	TYPE_SIZES: g_TypeSizes,
+
 	Add,
 	Compare,
 	Copy,

@@ -4,75 +4,18 @@ const { IteratorObject } = require("filters/iterator");
 const { GetModule } = require("internal/runtime");
 const g_TeamsAPI = require("players/teams");
 
-const g_nMaximumUserID = 2_147_483_647;
+const g_unMaximumUserID = 2_147_483_647;
 
 const g_NativePlayerFilters = GetModule("filters/players");
-const g_NativePlayers = GetModule("players");
-
-// Capture native implementations before publishing the snapshot-producing API on the same module.
-const g_GetNativeAllPlayers = g_NativePlayerFilters.GetAllPlayers;
-const g_GetNativeBotPlayers = g_NativePlayerFilters.GetBotPlayers;
-const g_GetNativeHumanPlayers = g_NativePlayerFilters.GetHumanPlayers;
-const g_GetNativePlayersByTeam = g_NativePlayerFilters.GetPlayersByTeam;
 
 function CreateTeamFilter(TeamValue) {
 	const nTeamNumber = g_TeamsAPI.GetTeamNumber(TeamValue);
 
 	function IsPlayerInTeam(Player) {
-		return Player.TeamNumber === nTeamNumber;
+		return Player.Team === nTeamNumber;
 	}
 
 	return IsPlayerInTeam;
-}
-
-function CreateVectorSnapshot(VectorValue) {
-	return { X: VectorValue.X, Y: VectorValue.Y, Z: VectorValue.Z };
-}
-
-function CreatePlayerSnapshot(PlayerRecord) {
-	const bFree = PlayerRecord.Free === true;
-	const nDeaths = PlayerRecord.Deaths;
-	const nFrags = PlayerRecord.Frags;
-	const nHealth = PlayerRecord.Health;
-	const nMaximumHealth = PlayerRecord.MaximumHealth;
-	const strLanguage = PlayerRecord.Language;
-	const strModelName = PlayerRecord.Model;
-	const strName = PlayerRecord.Name;
-	const strNetworkID = PlayerRecord.NetworkID;
-	const strRemoteAddress = PlayerRecord.RemoteAddress;
-	const strWeaponName = PlayerRecord.Weapon;
-	const unIndex = PlayerRecord.Index;
-	const Origin = PlayerRecord.Origin;
-
-	return {
-		BanPlayer: PlayerRecord.Ban?.bind(PlayerRecord),
-		ChangePlayerTeam: PlayerRecord.ChangeTeam?.bind(PlayerRecord),
-		ExecuteClientCommand: PlayerRecord.ExecuteClientCommand?.bind(PlayerRecord),
-		GivePlayerNamedItem: PlayerRecord.GiveNamedItem?.bind(PlayerRecord),
-		KickPlayer: PlayerRecord.Kick?.bind(PlayerRecord),
-		SayPlayerMessage: PlayerRecord.Say?.bind(PlayerRecord),
-		SayPlayerTeamMessage: PlayerRecord.SayTeam?.bind(PlayerRecord),
-		SetPlayerName: PlayerRecord.SetName?.bind(PlayerRecord),
-		SlayPlayer: PlayerRecord.Slay?.bind(PlayerRecord),
-		Connected: g_NativePlayers.IsConnected(PlayerRecord),
-		Dead: g_NativePlayers.IsDead(PlayerRecord),
-		FakeClient: g_NativePlayers.IsFakeClient(PlayerRecord),
-		Free: bFree,
-		Deaths: nDeaths,
-		Frags: nFrags,
-		Health: nHealth,
-		MaximumHealth: nMaximumHealth,
-		TeamNumber: g_NativePlayers.GetTeam(PlayerRecord),
-		UserID: g_NativePlayers.GetUserID(PlayerRecord),
-		Language: strLanguage,
-		ModelName: strModelName,
-		Name: strName,
-		NetworkID: strNetworkID,
-		RemoteAddress: strRemoteAddress,
-		WeaponName: strWeaponName,
-		Index: unIndex,
-		Origin: CreateVectorSnapshot(Origin),
-	};
 }
 
 function TokenizePlayerFilterExpression(strFilterExpression) {
@@ -126,15 +69,15 @@ function UnionPlayerSets(setLeftPlayers, setRightPlayers) {
 }
 
 function SubtractPlayerSets(setLeftPlayers, setRightPlayers) {
-	const setRightPlayerIndexes = new Set();
-	const mapPlayersByIndex = new Map();
+	const setRightPlayerIndices = new Set();
 	for (const RightPlayer of setRightPlayers) {
-		setRightPlayerIndexes.add(ResolvePlayerIndex(RightPlayer));
+		setRightPlayerIndices.add(ResolvePlayerIndex(RightPlayer));
 	}
 
+	const mapPlayersByIndex = new Map();
 	for (const LeftPlayer of setLeftPlayers) {
 		const unPlayerIndex = ResolvePlayerIndex(LeftPlayer);
-		if (!setRightPlayerIndexes.has(unPlayerIndex)) {
+		if (!setRightPlayerIndices.has(unPlayerIndex)) {
 			mapPlayersByIndex.set(unPlayerIndex, LeftPlayer);
 		}
 	}
@@ -147,13 +90,13 @@ function RequirePlayerFromUserID(unUserID) {
 		throw new TypeError("Player filter user IDs must be non-negative safe integers.");
 	}
 
-	const MatchPlayerByUserID = (PlayerCandidate) => g_NativePlayers.GetUserID(PlayerCandidate) === unUserID;
-	const Player = g_GetNativeAllPlayers.call(g_NativePlayerFilters).find(MatchPlayerByUserID);
+	const MatchPlayerByUserID = (PlayerCandidate) => PlayerCandidate.UserID === unUserID;
+	const Player = g_NativePlayerFilters.GetAllPlayers().find(MatchPlayerByUserID);
 	if (Player === undefined) {
 		throw new RangeError(`Unable to find player for user ID ${unUserID}.`);
 	}
 
-	return CreatePlayerSnapshot(Player);
+	return Player;
 }
 
 function ParsePlayerFilterTokens(vecFilterTokens, AvailableFilters) {
@@ -191,7 +134,7 @@ function ParsePlayerFilterTokens(vecFilterTokens, AvailableFilters) {
 
 		if (/^\d+$/.test(strCurrentToken)) {
 			const unUserID = Number(strCurrentToken);
-			if (!Number.isSafeInteger(unUserID) || (unUserID > g_nMaximumUserID)) {
+			if (!Number.isSafeInteger(unUserID) || (unUserID > g_unMaximumUserID)) {
 				throw new RangeError(`Player user ID is outside the supported range: ${strCurrentToken}`);
 			}
 
@@ -212,13 +155,13 @@ function ParsePlayerFilterTokens(vecFilterTokens, AvailableFilters) {
 
 	function ParseExpression() {
 		let setResolvedPlayers = ParsePrimary();
+
 		while ((PeekToken() === "+") || (PeekToken() === "-")) {
 			const strSetOperator = ConsumeToken();
 			const setRightPlayers = ParsePrimary();
 
 			if (strSetOperator === "+") {
 				setResolvedPlayers = UnionPlayerSets(setResolvedPlayers, setRightPlayers);
-
 			} else {
 				setResolvedPlayers = SubtractPlayerSets(setResolvedPlayers, setRightPlayers);
 			}
@@ -235,33 +178,17 @@ function ParsePlayerFilterTokens(vecFilterTokens, AvailableFilters) {
 	return setResolvedPlayers;
 }
 
-function GetAllPlayers() {
-	return g_GetNativeAllPlayers.call(g_NativePlayerFilters).map(CreatePlayerSnapshot);
-}
-
-function GetBotPlayers() {
-	return g_GetNativeBotPlayers.call(g_NativePlayerFilters).map(CreatePlayerSnapshot);
-}
-
-function GetHumanPlayers() {
-	return g_GetNativeHumanPlayers.call(g_NativePlayerFilters).map(CreatePlayerSnapshot);
-}
-
 function IsConnectedPlayer(Player) {
 	return Player.Connected;
 }
 
 function GetConnectedPlayers() {
-	return GetAllPlayers().filter(IsConnectedPlayer);
-}
-
-function GetPlayersByTeam(TeamValue = null) {
-	return g_GetNativePlayersByTeam.call(g_NativePlayerFilters, TeamValue).map(CreatePlayerSnapshot);
+	return g_NativePlayerFilters.GetAllPlayers().filter(IsConnectedPlayer);
 }
 
 class PlayerIterator extends IteratorObject {
 	static Iterator() {
-		return GetAllPlayers();
+		return g_NativePlayerFilters.GetAllPlayers();
 	}
 }
 
@@ -304,6 +231,7 @@ function RequireAvailableFilters(AvailableFilters) {
 				return itPlayer;
 			},
 		};
+
 		const mapFilterPlayersByIndex = new Map();
 		for (const Player of PlayerIterable) {
 			mapFilterPlayersByIndex.set(ResolvePlayerIndex(Player), Player);
@@ -315,7 +243,7 @@ function RequireAvailableFilters(AvailableFilters) {
 	return ValidatedAvailableFilters;
 }
 
-function ParseFilter(strFilterExpression, AvailableFilters = null) {
+function ParsePlayerFilterExpression(strFilterExpression, AvailableFilters = null) {
 	return ParsePlayerFilterTokens(TokenizePlayerFilterExpression(strFilterExpression), RequireAvailableFilters(AvailableFilters));
 }
 
@@ -354,13 +282,9 @@ for (const vecTeamEntry of Object.entries(g_TeamsAPI.GetTeamNames())) {
 
 Object.assign(g_NativePlayerFilters, {
 	PlayerIterator,
-	GetAllPlayers,
-	GetBotPlayers,
 	GetConnectedPlayers,
 	GetDefaultPlayerFilters,
-	GetHumanPlayers,
-	GetPlayersByTeam,
-	ParsePlayerFilterExpression: ParseFilter,
+	ParsePlayerFilterExpression,
 });
 
 module.exports = g_NativePlayerFilters;

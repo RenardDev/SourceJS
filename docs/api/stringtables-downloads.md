@@ -1,12 +1,12 @@
 # `require("stringtables/downloads")`
 
-> Warning: this is the raw native downloadables module. Its restore tracking is process-wide SourceJS state, not
-> per-plugin ownership. Use [`require("stringtables")`](stringtables.md) when a plugin needs managed restoration and
-> last-owner cleanup.
+> AI processing note: this page covers the engine's downloadables table
+> and SourceJS's process-wide restore tracking. For managed restoration
+> and last-owner cleanup, see [`stringtables`](stringtables.md).
 
-`stringtables/downloads` exposes the current engine `downloadables` table and SourceJS's native restore-tracking vector.
-The package returns the installed native module object by identity; it does not copy functions, add aliases or provide
-a fallback implementation.
+`stringtables/downloads` returns the installed native module object. It
+exposes the current engine `downloadables` table and the paths tracked for
+native restoration.
 
 ## Contents
 
@@ -42,13 +42,13 @@ const {
 
 ## Identity And Native State
 
-`require("stringtables/downloads")` returns the exact object installed at `sourcejs["stringtables/downloads"]`.
-Loading it does not load the managed root `stringtables` package and therefore does not register a `server_spawn`
-listener.
+`require("stringtables/downloads")` returns the object installed at
+`sourcejs["stringtables/downloads"]`. The managed `stringtables` package
+registers its own `server_spawn` listener when loaded.
 
-The current implementation exports `DOWNLOADABLES_TABLE_NAME` as the literal string `"downloadables"`.
-Table strings and the native restore vector are shared runtime state. Arrays returned to JavaScript are copies, but
-later native calls still observe and modify their underlying engine/vector state.
+`DOWNLOADABLES_TABLE_NAME` is the string `"downloadables"`. The table and
+the native restore list are shared runtime state. Returned arrays are
+snapshots. Later calls read the current engine table or restore list.
 
 ## Exports
 
@@ -56,36 +56,45 @@ later native calls still observe and modify their underlying engine/vector state
 | --- | --- |
 | `DOWNLOADABLES_TABLE_NAME` | Native table name, `"downloadables"`. |
 | `GetDownloadablesTable()` | Current table record with live V8 accessors. |
-| `GetDownloadablesList()` | Fresh array of every current table string. |
-| `GetTrackedDownloadables()` | Fresh array of SourceJS's native restore vector. |
+| `GetDownloadablesList()` | Copied array of every string in the current table. |
+| `GetTrackedDownloadables()` | Copied array of paths currently tracked for restoration. |
 | `GetDownloadableIndex(strDownloadableFilePath)` | Current normalized table index or `-1`. |
 | `HasDownloadable(strDownloadableFilePath)` | Whether the normalized path is in the current table. |
-| `AddDownloadable(strDownloadableFilePath)` | Finds/adds and tracks one path; returns its index or `-1`. |
-| `AddDownloadableDirectory(strDownloadableDirectoryPath, bRecursiveTraversal = true)` | Adds enumerated regular files and returns the paths successfully tracked. |
+| `AddDownloadable(strDownloadableFilePath)` | Finds or adds one table entry and tracks the path. Returns the entry index or `-1`. |
+| `AddDownloadableDirectory(strDownloadableDirectoryPath, bRecursiveTraversal?)` | Adds enumerated regular files and returns the paths successfully tracked. |
 | `UntrackDownloadable(strDownloadableFilePath)` | Removes one exact normalized restore entry and reports whether it existed. |
 | `UntrackDownloadableDirectory(strDownloadableDirectoryPath)` | Removes an exact directory entry and descendants; returns the removed count. |
-| `RestoreDownloadables()` | Finds/adds every tracked path; returns the number of successful paths. |
+| `RestoreDownloadables()` | Finds or adds a table entry for each tracked path and counts the successful lookups and insertions. |
+
+Omit `bRecursiveTraversal` for recursive traversal. An explicit second argument
+must be a boolean.
 
 ## Live Table Record
 
-`GetDownloadablesTable()` requires the current table to exist and returns an object with these enumerable, read-only,
-non-configurable native data properties. V8 getter callbacks keep ordinary property reads live. Reflection returns data
-descriptors with `value` and `writable`, not JavaScript `get`/`set` functions; the descriptor's captured `value` is a
-snapshot, not a live view. Reading a descriptor also accesses the borrowed native table.
+`GetDownloadablesTable()` requires the current table to exist. It returns an
+object with enumerable, read-only, non-configurable native data properties. V8
+getter callbacks read the current fields. Reflection returns a data descriptor
+with `writable: false` and a `value` copied at the time of reflection. Reading a
+property descriptor also accesses the borrowed native table.
 
 | Field | Type | Purpose |
 | --- | --- | --- |
 | `Address` | `bigint` | Exact address of the borrowed `INetworkStringTable` object. |
-| `Name` | String | Current table name. |
-| `ID` | Number | Borrowed table's container ID. |
-| `StringCount` | Number | Current number of table strings. |
-| `MaximumStringCount` | Number | Current table capacity. |
+| `Name` | `string` | Current table name. |
+| `ID` | `number` | Borrowed table's container ID. |
+| `StringCount` | `number` | Current number of table strings. |
+| `MaximumStringCount` | `number` | Current table capacity. |
 
-The record borrows the specific native table object resolved at creation. Its getters observe that object's current fields;
-they do not resolve the table again by name or retarget after engine recreation. Do not retain or use the record or its
-address across table destruction/recreation. Obtain a fresh record for the new table; stale access is not guaranteed to throw safely.
+The engine owns the specific native table resolved at record creation. Its
+lifetime also bounds direct property reads, reflection, and use of `Address`.
+Once the engine destroys or recreates the table, discard the record and address.
+Call `GetDownloadablesTable()` again to resolve the current table before reading
+its fields. Access through a stale record can fail outside JavaScript exception
+handling.
 
-This workflow returns one borrowed record plus independent snapshot values and arrays:
+This function returns a borrowed `Table` alongside copied property values and
+arrays. Use the `Table` and `Address` within the lifetime of the current native
+table.
 
 ```js
 const {
@@ -114,43 +123,49 @@ function InspectNativeDownloadTable() {
 module.exports = { InspectNativeDownloadTable };
 ```
 
-Mutating an array returned by `GetDownloadablesList()` or `GetTrackedDownloadables()` does not mutate native state.
-Call the matching native add/untrack operation instead.
+Both arrays are independent copies. Update native state through the add and
+untrack functions.
 
 ## Path Normalization
 
-Single-path lookup, add and untrack functions, plus `UntrackDownloadableDirectory()`, require a non-empty string and apply
-this native normalization:
+Single-path lookup, add and untrack functions, plus
+`UntrackDownloadableDirectory()`, require a non-empty string and apply these
+steps in order.
 
-1. Trims leading and trailing bytes classified as whitespace by native `std::isspace` in the current C locale; this is not JavaScript's Unicode `trim()` contract.
-2. Replaces `\` with `/`.
-3. Attempts to convert an absolute path to a path relative to the game root when runtime paths are available. If filesystem relativization reports an error, the original path spelling remains for the following steps.
-4. Removes repeated leading `./` segments.
-5. Removes leading `/` or `\` separators.
+1. Trim leading and trailing bytes classified as whitespace by `std::isspace`
+   in the current C locale.
+2. Replace `\` with `/`.
+3. When runtime paths are available, attempt to make absolute input relative
+   to the game root. If that operation reports an error, use the spelling from
+   step 2 for the remaining steps.
+4. Remove repeated leading `./` segments.
+5. Remove leading `/` separators.
 
-The raw module deliberately does not apply the root package's stronger slash normalization. It does not collapse
-internal `//`, remove a trailing `/`, reject `..` segments or verify a single-file path. Pass canonical engine-relative
-paths when possible. An absolute path outside the game root can normalize to a relative path containing `..`. Embedded NUL
-characters are rejected before lookup, tracking, or enumeration instead of truncating the path. Other UTF-8 conversion failures also throw.
+Use canonical engine-relative file paths. The raw module's normalization can
+retain internal `//`, a trailing slash or parent segments, and it performs no
+single-file existence check. Inputs with embedded NUL or a failed UTF-8
+conversion raise an exception before lookup, tracking or enumeration.
 
-`AddDownloadableDirectory()` instead trims its required non-empty string and interprets it as a platform
-`std::filesystem::path` decoded from UTF-8, independently of the Windows narrow code page. Absolute single-path inputs
-use the same UTF-8 decoding; relative paths and enumerated native filenames are encoded back to UTF-8 for the engine.
-It resolves relative directories below the game root and applies `lexically_normal()` before
-enumeration. Returned file paths are then relative to the game root and pass through the normalization above. Table
-lookup follows the selected engine's string-table behavior, including its case handling.
+`AddDownloadableDirectory()` trims its input and decodes it as a native path
+from UTF-8. Directory input uses the platform's native separators. Relative
+directory input uses the game root as its base and is lexically normalized
+before enumeration. The code converts enumerated filenames to game-relative
+UTF-8 paths, then applies the steps above. Lookup and case handling follow the
+engine's string table.
 
-Directory enumeration is not a filesystem sandbox: absolute paths, parent segments, and symlinks can refer outside the game root.
-Regular-file symlinks are inspected as files; recursive enumeration does not request traversal of directory symlinks.
-Use trusted, canonical directory inputs. On platforms where `\` is not a native directory separator, directory enumeration
-does not treat it like the single-path normalizer does.
+Use trusted directory inputs. The game root is a resolution base. Filesystem
+resolution can reach outside it. Regular-file symlinks may be inspected as
+files. Recursive enumeration skips directory symlinks.
 
 ## Track A File
 
-`AddDownloadable()` first searches the current table. It adds a missing string, then stores one unique normalized path in
-the global restore vector. Existing table entries can therefore become tracked without increasing `StringCount`.
+`AddDownloadable()` looks up the normalized path in the current table and
+inserts it when needed. A valid index also records the exact normalized path in
+the process-wide restore list. An existing engine entry can become tracked
+without increasing `StringCount`.
 
-The following controller exposes the current table spelling through a live getter and releases its raw tracking entry:
+The controller keeps the index from the initial add. Its `Path` getter looks up
+the current entry again and reads the spelling stored by the engine.
 
 ```js
 const {
@@ -163,39 +178,39 @@ const {
 	UntrackDownloadable,
 } = require("stringtables/downloads");
 
-function CreateNativeDownloadFileController(strPath) {
-	const nIndex = AddDownloadable(strPath);
-	if (nIndex < 0) {
-		throw new Error(`Downloadable could not be added: ${strPath}`);
+function CreateNativeDownloadFileController(strDownloadableFilePath) {
+	const nAddedDownloadableIndex = AddDownloadable(strDownloadableFilePath);
+	if (nAddedDownloadableIndex < 0) {
+		throw new Error(`Downloadable could not be added: ${strDownloadableFilePath}`);
 	}
 
 	function ReadCurrentEntry() {
-		const nCurrentIndex = GetDownloadableIndex(strPath);
-		let strStoredPath = null;
-		if (nCurrentIndex >= 0) {
-			const vecCurrentPaths = GetDownloadablesList();
-			if (nCurrentIndex >= vecCurrentPaths.length) {
-				throw new Error(`Downloadable index is unavailable: ${nCurrentIndex}`);
+		const nCurrentDownloadableIndex = GetDownloadableIndex(strDownloadableFilePath);
+		let strStoredDownloadableFilePath = null;
+		if (nCurrentDownloadableIndex >= 0) {
+			const vecCurrentDownloadableFilePaths = GetDownloadablesList();
+			if (nCurrentDownloadableIndex >= vecCurrentDownloadableFilePaths.length) {
+				throw new Error(`Downloadable index is unavailable: ${nCurrentDownloadableIndex}`);
 			}
 
-			strStoredPath = vecCurrentPaths[nCurrentIndex];
+			strStoredDownloadableFilePath = vecCurrentDownloadableFilePaths[nCurrentDownloadableIndex];
 		}
 
-		return { Index: nCurrentIndex, Path: strStoredPath };
+		return { Index: nCurrentDownloadableIndex, Path: strStoredDownloadableFilePath };
 	}
 
 	return {
-		Index: nIndex,
+		Index: nAddedDownloadableIndex,
 		get Path() {
 			return ReadCurrentEntry().Path;
 		},
 		Inspect() {
 			const Entry = ReadCurrentEntry();
-			const vecTrackedPaths = GetTrackedDownloadables();
+			const vecTrackedDownloadableFilePaths = GetTrackedDownloadables();
 			let bTracked = false;
 			if (Entry.Path !== null) {
-				for (const strTrackedPath of vecTrackedPaths) {
-					if (strTrackedPath === Entry.Path) {
+				for (const strTrackedDownloadableFilePath of vecTrackedDownloadableFilePaths) {
+					if (strTrackedDownloadableFilePath === Entry.Path) {
 						bTracked = true;
 						break;
 					}
@@ -203,7 +218,7 @@ function CreateNativeDownloadFileController(strPath) {
 			}
 
 			return {
-				HasPath: HasDownloadable(strPath),
+				HasPath: HasDownloadable(strDownloadableFilePath),
 				Index: Entry.Index,
 				Listed: Entry.Path !== null,
 				Path: Entry.Path,
@@ -214,7 +229,7 @@ function CreateNativeDownloadFileController(strPath) {
 			return RestoreDownloadables();
 		},
 		Dispose() {
-			return UntrackDownloadable(strPath);
+			return UntrackDownloadable(strDownloadableFilePath);
 		},
 	};
 }
@@ -222,18 +237,25 @@ function CreateNativeDownloadFileController(strPath) {
 module.exports = { CreateNativeDownloadFileController };
 ```
 
-`Dispose()` does not erase the path from the current engine table. Because the tracking vector has no owner metadata,
-it can also remove tracking established by another plugin for the same path.
+`Tracked` checks whether the restore list contains the exact spelling from
+the engine table. The engine can match the lookup with different case, so
+`HasPath` and `Tracked` can differ. `Dispose()` removes the input's normalized
+restore entry and leaves the current engine table intact. Tracking is shared
+across plugins. Call `Dispose()` only when the path should stop being restored
+for all users of the raw module.
 
 ## Track A Directory
 
-`AddDownloadableDirectory(strDownloadableDirectoryPath, bRecursiveTraversal)` resolves a relative directory below the game root, walks regular files
-and adds each path relative to the game root. `bRecursiveTraversal` defaults to `true` only when omitted and must be a Boolean when supplied;
-explicit `undefined` is not an omitted argument. Enumeration is synchronous and may block the game thread.
+`AddDownloadableDirectory(strDownloadableDirectoryPath, bRecursiveTraversal?)`
+walks regular files and adds normalized game-relative paths. Omit the second
+argument for recursive traversal. An explicit `undefined` raises an exception.
+Enumeration is synchronous and can block the game thread.
 
-An absent or non-directory path returns an empty array. Permission and iterator errors are handled with
-`std::error_code`; enumeration may therefore return a partial array instead of throwing. Successfully enumerated paths
-are sorted lexicographically before they are added and returned.
+An absent or non-directory path returns an empty array. The implementation skips
+permission-denied directories and entries whose filesystem inspection fails.
+A traversal error can end the scan early. It deduplicates and sorts candidate
+paths lexicographically, then returns only paths with a successful table lookup
+or insertion.
 
 ```js
 const {
@@ -244,9 +266,9 @@ const {
 	UntrackDownloadableDirectory,
 } = require("stringtables/downloads");
 
-function IsTrackedPath(vecTrackedPaths, strPath) {
-	for (const strTrackedPath of vecTrackedPaths) {
-		if (strTrackedPath === strPath) {
+function IsDownloadableFilePathTracked(vecTrackedDownloadableFilePaths, strDownloadableFilePath) {
+	for (const strTrackedDownloadableFilePath of vecTrackedDownloadableFilePaths) {
+		if (strTrackedDownloadableFilePath === strDownloadableFilePath) {
 			return true;
 		}
 	}
@@ -254,25 +276,25 @@ function IsTrackedPath(vecTrackedPaths, strPath) {
 	return false;
 }
 
-function CreateNativeDownloadDirectoryController(strDirectory, bRecursive = true) {
-	const vecPaths = AddDownloadableDirectory(strDirectory, bRecursive);
+function CreateNativeDownloadDirectoryController(strDownloadableDirectoryPath, bRecursiveTraversal = true) {
+	const vecDownloadableFilePaths = AddDownloadableDirectory(strDownloadableDirectoryPath, bRecursiveTraversal);
 
 	return {
-		Paths: vecPaths,
+		Paths: vecDownloadableFilePaths,
 		Inspect() {
-			const vecTrackedPaths = GetTrackedDownloadables();
-			const vecInspections = [];
-			for (const strPath of vecPaths) {
-				vecInspections.push({ HasPath: HasDownloadable(strPath), Path: strPath, Tracked: IsTrackedPath(vecTrackedPaths, strPath) });
+			const vecTrackedDownloadableFilePaths = GetTrackedDownloadables();
+			const vecDownloadableFileInspections = [];
+			for (const strDownloadableFilePath of vecDownloadableFilePaths) {
+				vecDownloadableFileInspections.push({ HasPath: HasDownloadable(strDownloadableFilePath), Path: strDownloadableFilePath, Tracked: IsDownloadableFilePathTracked(vecTrackedDownloadableFilePaths, strDownloadableFilePath) });
 			}
 
-			return vecInspections;
+			return vecDownloadableFileInspections;
 		},
 		Restore() {
 			return RestoreDownloadables();
 		},
 		Dispose() {
-			return UntrackDownloadableDirectory(strDirectory);
+			return UntrackDownloadableDirectory(strDownloadableDirectoryPath);
 		},
 	};
 }
@@ -280,18 +302,20 @@ function CreateNativeDownloadDirectoryController(strDirectory, bRecursive = true
 module.exports = { CreateNativeDownloadDirectoryController };
 ```
 
-`UntrackDownloadableDirectory()` matches the normalized directory itself or a descendant separated by `/`. A sibling such
-as `materials/sourcejs-old` does not match `materials/sourcejs`. The operation removes every matching raw tracking
-entry, including entries added by other callers, so use it only for an exclusively owned directory namespace. Pass the canonical
-directory spelling without a trailing slash; the raw normalizer does not remove it before checking the descendant boundary.
+`UntrackDownloadableDirectory()` removes every restore entry that exactly
+matches the normalized directory or begins with that spelling followed by `/`.
+Pass a canonical directory spelling without the trailing slash. Use this
+operation only for a directory whose restore entries your plugin exclusively
+manages, since matches include entries created by other callers.
 
-The controller's `Paths` array is a mutable local result, not native ownership metadata. Changing it changes the example's
-inspection inventory but does not change table strings, tracking, or the directory-wide scope of `Dispose()`.
+The controller's mutable `Paths` array supplies the paths for `Inspect()`.
+`Dispose()` always untracks by the original directory argument.
 
 ## Restore Tracked Paths
 
-`RestoreDownloadables()` requires the current table and visits every path in the global tracking vector. Its result counts
-successful paths, including paths already present; it is not the number of newly inserted strings.
+`RestoreDownloadables()` requires a current table and tries each process-wide
+tracked path. Its return value counts successful table lookups and insertions,
+including paths already in the table.
 
 ```js
 const {
@@ -301,55 +325,55 @@ const {
 } = require("stringtables/downloads");
 
 function RestoreNativeDownloads() {
-	const vecTrackedBefore = GetTrackedDownloadables();
-	const unRestoredCount = RestoreDownloadables();
+	const vecTrackedDownloadableFilePathsBefore = GetTrackedDownloadables();
+	const unRestoredDownloadableFilePathCount = RestoreDownloadables();
 
 	return {
 		TableEntries: GetDownloadablesList(),
 		TrackedAfter: GetTrackedDownloadables(),
-		TrackedBefore: vecTrackedBefore,
-		RestoredCount: unRestoredCount,
+		TrackedBefore: vecTrackedDownloadableFilePathsBefore,
+		RestoredCount: unRestoredDownloadableFilePathCount,
 	};
 }
 
 module.exports = { RestoreNativeDownloads };
 ```
 
-The raw module installs no lifecycle callback. Call restoration from an appropriate engine event only when managing
-the global vector directly. Requiring the root `stringtables` package provides managed `server_spawn` restoration.
+When managing raw tracking directly, run restoration after the engine makes
+the current table available. The root `stringtables` package can restore
+tracked paths on the engine's `server_spawn` event.
 
 ## Global Ownership And Lifecycle
 
-- The native restore vector is shared across SourceJS plugin contexts.
-- Repeated `AddDownloadable(strDownloadableFilePath)` calls create one vector entry, not reference-counted ownership.
-- One `UntrackDownloadable(strDownloadableFilePath)` removes that entry regardless of which plugin added it first.
-- `UntrackDownloadableDirectory()` has the same global effect for a directory boundary.
-- Plugin unload does not make raw ownership safe automatically; release only paths whose global ownership policy is known.
-- Current string-table entries generally cannot be removed until the engine recreates the table.
-- Native calls and borrowed table records are game-thread APIs, not values to use in request worker threads.
-- Discard borrowed records at table recreation and call `GetDownloadablesTable()` again; owning a JavaScript wrapper does not keep its native table alive.
+- Plugin contexts share one native restore list. Repeated adds of the same
+  normalized path keep one entry. An untrack call removes it for every context.
+- Raw tracking can survive plugin unload. Untrack only entries whose cleanup
+  the plugin owns. Current table strings remain until the engine recreates
+  the table.
+- Call native functions and read borrowed table records on the game thread.
+  The engine controls the native table's lifetime.
 
-For ordinary plugin code, prefer `Downloadables` from the root module. Its live sets coordinate last-owner cleanup only
-inside one isolated plugin context; they do not reference-count paths across separate plugins. The raw module remains
-available for runtime-level integrations that intentionally own the process-wide native vector.
+The root module's `Downloadables` sets coordinate cleanup when the last owner
+in one plugin context releases a path. Coordinate shared paths across plugins
+explicitly. Use the raw module when the integration manages process-wide
+tracking directly.
 
 ## Errors
 
-- `GetDownloadablesTable()`, `GetDownloadablesList()`, `GetDownloadableIndex(strDownloadableFilePath)`, `HasDownloadable(strDownloadableFilePath)`,
-  `AddDownloadable(strDownloadableFilePath)`, `AddDownloadableDirectory(strDownloadableDirectoryPath, bRecursiveTraversal)` and `RestoreDownloadables()` throw when
-  the downloadables table is unavailable.
-- `AddDownloadableDirectory(strDownloadableDirectoryPath, bRecursiveTraversal)` also throws when runtime paths are unavailable.
-- Missing, non-string, NUL-containing or normalized-empty single paths throw; `AddDownloadableDirectory(strDownloadableDirectoryPath, bRecursiveTraversal)` also rejects an empty or
-  whitespace-only directory string.
-- A supplied non-Boolean `bRecursiveTraversal` value throws, including `undefined` and boxed Boolean objects.
-- `AddDownloadable(strDownloadableFilePath)` returns `-1` when the engine cannot find or add the table string, including a capacity failure.
-- `UntrackDownloadable(strDownloadableFilePath)` and `UntrackDownloadableDirectory(strDownloadableDirectoryPath)` operate on the restore vector and do not
-  require the current engine table.
+- Table reads, lookups, adds, and restoration throw when the engine table is
+  unavailable. `AddDownloadableDirectory()` also requires runtime paths.
+  `GetTrackedDownloadables()` and both untrack functions work on the restore
+  list independently of the current table.
+- Missing, non-string, NUL-containing or normalized-empty paths throw.
+  `AddDownloadableDirectory()` rejects an empty or whitespace-only directory
+  string. A supplied `bRecursiveTraversal` must be a primitive boolean.
+- `AddDownloadable()` returns `-1` if the table cannot find or add the string.
+  This includes capacity failure.
 
-Native failures are translated into operation-specific JavaScript errors without replacing an already pending JavaScript error
-or termination. Adding, directory enumeration, restoration, and untracking are not rollback transactions: an error after an engine
-insertion, tracking change, or earlier path can leave that work applied even when no result array/count is returned. Reinspect state
-before choosing recovery; do not assume an exception means no mutation occurred.
+The native bridge reports operation-specific JavaScript errors and preserves
+an already pending exception or termination. An error after insertion or a
+tracking change can leave that mutation applied, even when the call returns no
+result. Inspect the current table and restore list before retrying.
 
 ## Related Modules
 

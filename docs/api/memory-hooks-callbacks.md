@@ -1,10 +1,10 @@
 # `require("memory/hooks")`
 
-> AI processing warning: this page documents callback-container primitives used by hook modules. Preserve callback identity and missing-registration behavior in examples.
+> Use the contents list to review one section at a time. Callback identity and registration lifetime are part of the API contract.
 
-The `HookBase` and `HookDecorator` exports provide JavaScript callback-container primitives. `HookBase` is an ordered `Array` subclass, and `HookDecorator` associates a callback with one collection. These classes do not themselves install native Detours hooks.
+`HookBase` is an `Array` subclass that stores callbacks in registration order. `HookDecorator` registers one callback in a collection and provides methods to invoke it and remove the registration.
 
-The public module entry point is `packages/sourcejs/memory/hooks.js`; it re-exports these classes from `packages/sourcejs/memory/hooks/index.js` and also exposes the native hook API documented in [Native memory hooks](memory-hooks.md).
+Import both classes through `require("memory/hooks")`. The public entry point `packages/sourcejs/memory/hooks.js` re-exports them from `packages/sourcejs/memory/hooks/index.js`. The same entry point exposes the API described in [Native memory hooks](memory-hooks.md).
 
 ## Contents
 
@@ -16,59 +16,62 @@ The public module entry point is `packages/sourcejs/memory/hooks.js`; it re-expo
 
 ## Import
 
+Constructing a decorator registers the supplied function immediately. This example checks the registered identity, calls the function, and removes it in `finally`.
+
 ```js
 const { HookBase, HookDecorator } = require("memory/hooks");
 
-const g_vecCallbacks = new HookBase();
-const g_Decorator = new HookDecorator((nValue) => nValue * 2, g_vecCallbacks);
+function DoubleValue(nValue) {
+	return nValue * 2;
+}
 
-const g_vecErrors = [];
+const vecCallbacks = new HookBase();
+const Decorator = new HookDecorator(DoubleValue, vecCallbacks);
 
+const vecRegistrationErrors = [];
 try {
-	if ((g_vecCallbacks.length !== 1) || (g_Decorator.Call(21) !== 42)) {
-		throw new Error("memory/hooks import check failed");
+	if ((vecCallbacks.length !== 1) || (vecCallbacks[0] !== DoubleValue) || (Decorator.Call(21) !== 42)) {
+		throw new Error("memory/hooks registration or invocation failed.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecRegistrationErrors.push(OperationError);
 } finally {
 	try {
-		if ((g_Decorator.Dispose() !== g_Decorator.Callback) || (g_vecCallbacks.length !== 0)) {
-			throw new Error("memory/hooks import cleanup failed");
+		if ((Decorator.Dispose() !== DoubleValue) || (vecCallbacks.length !== 0)) {
+			throw new Error("memory/hooks import cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecRegistrationErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecRegistrationErrors.length === 1) {
+	throw vecRegistrationErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Hook example and callback cleanup failed.");
+if (vecRegistrationErrors.length > 1) {
+	throw new AggregateError(vecRegistrationErrors, "Hook example and callback cleanup failed.");
 }
 ```
 
 ## Runtime model
 
-- `HookBase.Append()` rejects non-functions and callback identities already present in the collection. Other inherited `Array` mutation methods retain their native behavior and do not apply this validation.
-- `HookBase.Remove()` uses `Array#indexOf`-style strict equality and removes the first matching entry. It does not revalidate callability, so values added by inherited `Array` mutators can also be removed. An absent value throws an `Error`; `NaN` does not match itself.
-- `HookDecorator` delegates registration to its owner's `Append(Callback)`. The constructor checks that `Append` is callable; `Dispose()` also needs a callable `Remove`. Use a `HookBase` owner for the documented identity validation, supplied explicitly or through a subclass's static `ClassInstance`.
-- With a `HookBase` owner, `HookDecorator.Dispose()` removes and returns the current callback. Calling it again without re-registering that callback throws because it is no longer present.
-- These classes are local to one JavaScript context. They do not provide cross-plugin communication; use the serialized plugin bus for that purpose.
+- `HookBase.Append()` requires a function and rejects a callback identity already in the collection. Inherited methods such as `push()` follow normal `Array` rules.
+- `HookBase.Remove()` removes the first match using `indexOf()`. It can remove values added by inherited mutators. A missing match raises `Error`, and `NaN` is always unmatched.
+- `HookDecorator` calls its owner's `Append(Callback)` during construction. Supply the owner explicitly or through a subclass's static `ClassInstance`. `Dispose()` calls the owner's `Remove()` with the current callback.
+- With a `HookBase` owner, `Dispose()` returns the callback it removed. A second call raises `Error` unless the callback has been registered again.
+- Keep callback collections within their JavaScript context. Cross-plugin messages use the [serialized plugin bus](plugins-bus.md).
 
 Registration, removal, and decorator calls run synchronously in the calling context. Exceptions from owner methods, callback invocation, or diagnostic name reads and string conversions propagate unchanged. In particular, a user-defined diagnostic getter or conversion can throw before the usual validation `TypeError` or registration `Error` is constructed.
 
-The example event labels are project-owned demonstration values, not native engine event names.
+The examples use local demonstration labels for callbacks.
 
 ## Exports
-
-This page lists the callback-container classes; the same public module also exposes the native hook API documented in [Native memory hooks](memory-hooks.md).
 
 | Export | Kind | Signature |
 | --- | --- | --- |
 | [`HookBase`](#hookbase-1) | Class | `new HookBase()` |
-| [`HookDecorator`](#hookdecorator-1) | Class | `new HookDecorator(Callback, ClassInstance = new.target.ClassInstance)` |
+| [`HookDecorator`](#hookdecorator-1) | Class | `new HookDecorator(Callback, ClassInstance?)` |
 
 ## Class members
 
@@ -76,79 +79,85 @@ This page lists the callback-container classes; the same public module also expo
 
 | Member | Kind | Description |
 | --- | --- | --- |
-| `length` | Live field | Inherited array length; it can include holes or non-callback values introduced through ordinary array mutation. |
+| `length` | Writable property | Inherited array length. Indexes can include holes or values introduced through ordinary array mutation. |
 | [`ClassName`](#hookbaseclassname) | Getter | Runtime constructor name used by registration diagnostics. |
-| [`Append(Callback)`](#hookbaseappend) | Method | Registers and returns a function; throws a `TypeError` for non-functions or an `Error` for a duplicate identity. |
-| [`Remove(Callback)`](#hookbaseremove) | Method | Removes and returns the first strict-equality match without a separate callable check; throws an `Error` if no match is registered. |
+| [`Append(Callback)`](#hookbaseappend) | Method | Registers and returns `Callback`. A non-function raises `TypeError`. A duplicate identity raises `Error`. |
+| [`Remove(Callback)`](#hookbaseremove) | Method | Removes the first strict-equality match and returns the supplied `Callback`. A missing match raises `Error`. |
 | [`Clear()`](#hookbaseclear) | Method | Removes every entry and returns `undefined`. |
 
 ### `HookDecorator`
 
 | Member | Kind | Description |
 | --- | --- | --- |
-| `Callback` | Live field | Current callback registered with `ClassInstance`; do not replace it while registered. |
-| `ClassInstance` | Live field | Callback owner with `Append` and `Remove`; use `HookBase` for identity validation, and do not replace the owner while registered. |
-| [`Call(...vecCallbackArguments)`](#hookdecoratorcall) | Method | Invokes the current callback as a method of this decorator and returns its result; arrow and bound functions retain their own receiver semantics. |
-| [`Dispose()`](#hookdecoratordispose) | Method | Calls the owner's `Remove` and returns the current `Callback`; a `HookBase` owner throws if that exact callback is not registered. |
+| `Callback` | Writable property | Function used by `Call()` and `Dispose()`. Dispose of the current registration before assigning another function. |
+| `ClassInstance` | Writable property | Owner used for registration and removal. Dispose of the current registration before changing owners. |
+| [`Call(...vecCallbackArguments)`](#hookdecoratorcall) | Method | Invokes `Callback` with the supplied arguments and returns its result. An ordinary function receives the decorator as `this`. Arrow and bound functions retain their usual receiver behavior. |
+| [`Dispose()`](#hookdecoratordispose) | Method | Calls the current owner's `Remove()` with `Callback` and returns `Callback` on success. A `HookBase` owner raises `Error` if the callback is absent. |
 
 ## Examples
 
 ### `HookBase`
 
-Use `HookBase` when callback order and exact function identity are part of the subsystem contract.
+Register functions with `Append()` and iterate over the collection to invoke them in order. This example records the order observed by two callbacks and clears the collection afterward.
 
 ```js
 const { HookBase } = require("memory/hooks");
 
-const g_vecCallbacks = new HookBase();
-const g_vecObservedStages = [];
-const g_vecErrors = [];
+const strEventName = "ServerActivate";
+const vecCallbacks = new HookBase();
+const vecObservedStages = [];
 
 function ValidateEvent(Payload) {
-	g_vecObservedStages.push(`validate:${Payload.Name}`);
+	vecObservedStages.push(`validate:${Payload.Name}`);
 }
 
 function DispatchEvent(Payload) {
-	g_vecObservedStages.push(`dispatch:${Payload.Name}`);
+	vecObservedStages.push(`dispatch:${Payload.Name}`);
 }
 
+const vecDispatchErrors = [];
 try {
-	if ((g_vecCallbacks.Append(ValidateEvent) !== ValidateEvent) || (g_vecCallbacks.Append(DispatchEvent) !== DispatchEvent)) {
-		throw new Error("HookBase.Append did not return the registered callbacks");
+	if ((vecCallbacks.Append(ValidateEvent) !== ValidateEvent) || (vecCallbacks.Append(DispatchEvent) !== DispatchEvent)) {
+		throw new Error("HookBase.Append() did not return the registered callbacks.");
 	}
 
-	for (const Callback of g_vecCallbacks) {
-		Callback({ Name: "ServerActivate" });
+	for (const Callback of vecCallbacks) {
+		Callback({ Name: strEventName });
 	}
 
-	if ((g_vecCallbacks.length !== 2) || (g_vecObservedStages.length !== 2) || (g_vecObservedStages[0] !== "validate:ServerActivate") || (g_vecObservedStages[1] !== "dispatch:ServerActivate")) {
-		throw new Error("HookBase did not preserve callback registration order");
+	if (
+		(vecCallbacks.length !== 2)
+		|| (vecObservedStages.length !== 2)
+		|| (vecObservedStages[0] !== `validate:${strEventName}`)
+		|| (vecObservedStages[1] !== `dispatch:${strEventName}`)
+	) {
+		throw new Error("HookBase did not preserve callback registration order.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecDispatchErrors.push(OperationError);
 } finally {
 	try {
-		const ClearResult = g_vecCallbacks.Clear();
-		if ((ClearResult !== undefined) || (g_vecCallbacks.length !== 0)) {
-			throw new Error("HookBase cleanup did not empty the callback collection");
+		const ClearResult = vecCallbacks.Clear();
+		if ((ClearResult !== undefined) || (vecCallbacks.length !== 0)) {
+			throw new Error("HookBase cleanup did not empty the callback collection.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecDispatchErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecDispatchErrors.length === 1) {
+	throw vecDispatchErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Hook example and callback cleanup failed.");
+if (vecDispatchErrors.length > 1) {
+	throw new AggregateError(vecDispatchErrors, "Hook example and callback cleanup failed.");
 }
 ```
 
 ### `HookDecorator`
 
-A subclass can publish one class-level callback collection for every decorator instance.
+A subclass can supply a shared collection through its static `ClassInstance` property. When construction omits the owner, the decorator registers the function in that collection.
 
 ```js
 const { HookBase, HookDecorator } = require("memory/hooks");
@@ -158,83 +167,89 @@ class EventObserver extends HookDecorator {
 
 EventObserver.ClassInstance = new HookBase();
 
-const g_Observer = new EventObserver((Payload) => Payload.Name.toUpperCase());
+function GetUppercaseEventName(Payload) {
+	return Payload.Name.toUpperCase();
+}
 
-const g_vecErrors = [];
+const Observer = new EventObserver(GetUppercaseEventName);
 
+const vecObserverErrors = [];
 try {
-	if ((EventObserver.ClassInstance.length !== 1) || (g_Observer.Call({ Name: "PlayerSpawn" }) !== "PLAYERSPAWN")) {
-		throw new Error("HookDecorator did not register or invoke its callback");
+	if ((EventObserver.ClassInstance.length !== 1) || (Observer.Call({ Name: "PlayerSpawn" }) !== "PLAYERSPAWN")) {
+		throw new Error("HookDecorator did not register or invoke its callback.");
 	}
 
-	if ((g_Observer.Dispose() !== g_Observer.Callback) || (EventObserver.ClassInstance.length !== 0)) {
-		throw new Error("HookDecorator.Dispose did not remove and return its callback");
+	if ((Observer.Dispose() !== GetUppercaseEventName) || (EventObserver.ClassInstance.length !== 0)) {
+		throw new Error("HookDecorator.Dispose() did not remove and return its callback.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecObserverErrors.push(OperationError);
 } finally {
 	try {
-		if (EventObserver.ClassInstance.includes(g_Observer.Callback)) {
-			if (g_Observer.Dispose() !== g_Observer.Callback) {
-				throw new Error("HookDecorator cleanup failed");
-			}
+		if (EventObserver.ClassInstance.includes(GetUppercaseEventName) && (Observer.Dispose() !== GetUppercaseEventName)) {
+			throw new Error("HookDecorator cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecObserverErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecObserverErrors.length === 1) {
+	throw vecObserverErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Hook example and callback cleanup failed.");
+if (vecObserverErrors.length > 1) {
+	throw new AggregateError(vecObserverErrors, "Hook example and callback cleanup failed.");
 }
 ```
 
 ### `HookBase.Append`
 
-`Append(Callback)` returns the exact callback, which is useful when registration and local ownership happen in one expression.
+`Append(Callback)` adds one function to the end of the collection and returns that function. A non-function raises `TypeError`, and registering the same function again raises `Error`.
 
 ```js
 const { HookBase } = require("memory/hooks");
-
-const g_vecCallbacks = new HookBase();
-const g_vecErrors = [];
 
 function DoubleValue(Payload) {
 	return Payload.Value * 2;
 }
 
+const vecCallbacks = new HookBase();
+const vecAppendErrors = [];
 try {
-	if ((g_vecCallbacks.Append(DoubleValue) !== DoubleValue) || (g_vecCallbacks.length !== 1) || (DoubleValue({ Value: 21 }) !== 42)) {
-		throw new Error("HookBase.Append did not register and return the supplied callback");
+	const RegisteredCallback = vecCallbacks.Append(DoubleValue);
+	if (
+		(RegisteredCallback !== DoubleValue)
+		|| (vecCallbacks.length !== 1)
+		|| (vecCallbacks[0] !== RegisteredCallback)
+		|| (RegisteredCallback({ Value: 21 }) !== 42)
+	) {
+		throw new Error("HookBase.Append() did not register and return the supplied callback.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAppendErrors.push(OperationError);
 } finally {
 	try {
-		if ((g_vecCallbacks.Remove(DoubleValue) !== DoubleValue) || (g_vecCallbacks.length !== 0)) {
-			throw new Error("HookBase.Append example cleanup failed");
+		if ((vecCallbacks.includes(DoubleValue) && (vecCallbacks.Remove(DoubleValue) !== DoubleValue)) || (vecCallbacks.length !== 0)) {
+			throw new Error("HookBase.Append() example cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAppendErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAppendErrors.length === 1) {
+	throw vecAppendErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Hook example and callback cleanup failed.");
+if (vecAppendErrors.length > 1) {
+	throw new AggregateError(vecAppendErrors, "Hook example and callback cleanup failed.");
 }
 ```
 
 ### `HookBase.ClassName`
 
-Subclasses automatically provide a semantic name for duplicate and missing-registration errors.
+`ClassName` is a read-only getter that returns `this.constructor.name`. By default it returns the concrete class name, including a subclass name. Duplicate and missing-registration errors use this value.
 
 ```js
 const { HookBase } = require("memory/hooks");
@@ -242,120 +257,124 @@ const { HookBase } = require("memory/hooks");
 class DamageHooks extends HookBase {
 }
 
-const g_vecCallbacks = new DamageHooks();
-if (g_vecCallbacks.ClassName !== "DamageHooks") {
-	throw new Error("HookBase.ClassName did not return the runtime constructor name");
+const vecCallbacks = new DamageHooks();
+if (vecCallbacks.ClassName !== "DamageHooks") {
+	throw new Error("HookBase.ClassName did not return the runtime constructor name.");
 }
 ```
 
 ### `HookBase.Clear`
 
-Use `Clear()` for deterministic teardown when one owner controls the complete collection.
+`Clear()` takes no arguments, removes every entry, and returns `undefined`. Use it when the same owner controls the entire collection.
 
 ```js
 const { HookBase } = require("memory/hooks");
 
-const g_vecCallbacks = new HookBase();
-const g_FirstCallback = g_vecCallbacks.Append(() => "first");
-const g_SecondCallback = g_vecCallbacks.Append(() => "second");
-if ((typeof g_FirstCallback !== "function") || (typeof g_SecondCallback !== "function") || (g_vecCallbacks.length !== 2)) {
-	throw new Error("HookBase.Clear example setup failed");
+const vecCallbacks = new HookBase();
+const FirstCallback = vecCallbacks.Append(() => "first");
+const SecondCallback = vecCallbacks.Append(() => "second");
+
+if ((typeof FirstCallback !== "function") || (typeof SecondCallback !== "function") || (vecCallbacks.length !== 2)) {
+	throw new Error("HookBase.Clear() example setup failed.");
 }
 
-if ((g_vecCallbacks.Clear() !== undefined) || (g_vecCallbacks.length !== 0)) {
-	throw new Error("HookBase.Clear did not empty the callback collection");
+if ((vecCallbacks.Clear() !== undefined) || (vecCallbacks.length !== 0)) {
+	throw new Error("HookBase.Clear() did not empty the callback collection.");
 }
 ```
 
 ### `HookBase.Remove`
 
-Removal uses function identity and returns the removed callback.
+`Remove(Callback)` removes the first entry that strictly equals the supplied value and returns `Callback`. Pass the same function object used at registration. A missing match raises `Error`.
 
 ```js
 const { HookBase } = require("memory/hooks");
-
-const g_vecCallbacks = new HookBase();
 
 function ObserveServerActivate(Payload) {
 	return Payload.MapName;
 }
 
-if (g_vecCallbacks.Append(ObserveServerActivate) !== ObserveServerActivate) {
-	throw new Error("HookBase.Remove example registration failed");
+const strMapName = "test_map";
+const vecCallbacks = new HookBase();
+if (vecCallbacks.Append(ObserveServerActivate) !== ObserveServerActivate) {
+	throw new Error("HookBase.Remove() example registration failed.");
 }
 
-const g_RemovedCallback = g_vecCallbacks.Remove(ObserveServerActivate);
-if ((g_RemovedCallback !== ObserveServerActivate) || (g_RemovedCallback({ MapName: "test_map" }) !== "test_map") || (g_vecCallbacks.length !== 0)) {
-	throw new Error("HookBase.Remove did not remove and return the exact callback");
+const RemovedCallback = vecCallbacks.Remove(ObserveServerActivate);
+if ((RemovedCallback !== ObserveServerActivate) || (RemovedCallback({ MapName: strMapName }) !== strMapName) || (vecCallbacks.length !== 0)) {
+	throw new Error("HookBase.Remove() did not remove and return the exact callback.");
 }
 ```
 
 ### `HookDecorator.Call`
 
-Pass an explicit owner when a dedicated subclass would not add useful meaning.
+`Call(...vecCallbackArguments)` forwards the supplied arguments and returns the callback's result. An ordinary function receives the decorator as `this`. A callback exception propagates to the caller. The example uses an explicit owner and verifies the receiver as part of the result.
 
 ```js
 const { HookBase, HookDecorator } = require("memory/hooks");
 
-const g_vecCallbacks = new HookBase();
-const g_Decorator = new HookDecorator((strEventName, unPlayerIndex) => `${strEventName}:${unPlayerIndex}`, g_vecCallbacks);
+function DescribeEvent(strEventName, unPlayerIndex) {
+	return { Decorator: this, Description: `${strEventName}:${unPlayerIndex}` };
+}
 
-const g_vecErrors = [];
+const vecCallbacks = new HookBase();
+const Decorator = new HookDecorator(DescribeEvent, vecCallbacks);
 
+const vecCallErrors = [];
 try {
-	if ((g_vecCallbacks.length !== 1) || (g_Decorator.Call("PlayerDisconnect", 3) !== "PlayerDisconnect:3")) {
-		throw new Error("HookDecorator.Call did not forward the callback arguments");
+	const CallResult = Decorator.Call("PlayerDisconnect", 3);
+	if ((vecCallbacks.length !== 1) || (CallResult.Decorator !== Decorator) || (CallResult.Description !== "PlayerDisconnect:3")) {
+		throw new Error("HookDecorator.Call() did not preserve the callback receiver and arguments.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecCallErrors.push(OperationError);
 } finally {
 	try {
-		if ((g_Decorator.Dispose() !== g_Decorator.Callback) || (g_vecCallbacks.length !== 0)) {
-			throw new Error("HookDecorator.Call example cleanup failed");
+		if ((Decorator.Dispose() !== DescribeEvent) || (vecCallbacks.length !== 0)) {
+			throw new Error("HookDecorator.Call() example cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecCallErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecCallErrors.length === 1) {
+	throw vecCallErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Hook example and callback cleanup failed.");
+if (vecCallErrors.length > 1) {
+	throw new AggregateError(vecCallErrors, "Hook example and callback cleanup failed.");
 }
 ```
 
 ### `HookDecorator.Dispose`
 
-`Dispose()` returns the owned callback after removing it from the collection.
+`Dispose()` takes no arguments. It asks the current owner to remove `Callback` and returns `Callback` on success. With a `HookBase` owner, a repeated call raises the missing-registration `Error` unless the callback has been registered again.
 
 ```js
 const { HookBase, HookDecorator } = require("memory/hooks");
-
-const g_vecCallbacks = new HookBase();
 
 function ObserveLevelEnd() {
 	return "LevelEnd";
 }
 
-const g_Decorator = new HookDecorator(ObserveLevelEnd, g_vecCallbacks);
-const g_unCallbackCountBeforeDisposal = g_vecCallbacks.length;
-const g_RemovedCallback = g_Decorator.Dispose();
-let g_RepeatedDisposeError = null;
+const vecCallbacks = new HookBase();
+const Decorator = new HookDecorator(ObserveLevelEnd, vecCallbacks);
+const unCallbackCountBeforeDisposal = vecCallbacks.length;
+const RemovedCallback = Decorator.Dispose();
+let RepeatedDisposeError = null;
 
 try {
-	g_Decorator.Dispose();
+	Decorator.Dispose();
 } catch (CaughtError) {
-	g_RepeatedDisposeError = CaughtError;
+	RepeatedDisposeError = CaughtError;
 }
 
-if ((g_RemovedCallback !== ObserveLevelEnd) || (g_unCallbackCountBeforeDisposal !== 1) || (g_vecCallbacks.length !== 0)) {
-	throw new Error("HookDecorator.Dispose did not remove and return the owned callback");
+if ((RemovedCallback !== ObserveLevelEnd) || (unCallbackCountBeforeDisposal !== 1) || (vecCallbacks.length !== 0)) {
+	throw new Error("HookDecorator.Dispose() did not remove and return the owned callback.");
 }
 
-if (g_RepeatedDisposeError === null) {
-	throw new Error("HookDecorator.Dispose did not reject repeated disposal");
+if ((RepeatedDisposeError?.name !== "Error") || !RepeatedDisposeError.message.includes("is not registered")) {
+	throw new Error("HookDecorator.Dispose() did not report a missing registration on repeated disposal.");
 }
 ```

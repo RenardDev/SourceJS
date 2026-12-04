@@ -23,6 +23,7 @@ g_Assert(["win32", "linux"].includes(process.platform), "Requires Windows/Linux 
 const g_strConfiguration = (g_vecArguments.length === 1) ? "Debug" : "Release";
 const g_strRoot = g_Path.resolve(__dirname, "..");
 const g_strSource = g_FileSystem.readFileSync(g_Path.join(g_strRoot, "src/sourcejs/modules/ModuleBindings.cpp"), "utf8").replace(/\r\n/g, "\n");
+const g_strKeyValuesSource = g_FileSystem.readFileSync(g_Path.join(g_strRoot, "src/sourcejs/SourceSDKKeyValues.cpp"), "utf8").replace(/\r\n/g, "\n");
 const g_strTemplate = g_FileSystem.readFileSync(g_Path.join(__dirname, "fixtures/MemoryBinaryGameData.cpp"), "utf8");
 
 function Extract(strStart, strEnd, strSource = g_strSource) {
@@ -49,15 +50,21 @@ VerifyLiteralReplacement();
 
 const g_strBinaryResolver = Extract("\n\t\tstruct MemoryManagerBinaryInformation {", "\n#if defined(SOURCEJS_HAS_ISERVER)").replace(/^\t/gm, "");
 g_Assert.doesNotMatch(g_strBinaryResolver, /SDKTools/i, "The native binary lookup must not depend on SDKTools.");
-let g_strHelpers = g_strBinaryResolver + "\n\n" + Extract("\t\tstruct SourceModIServerGameData {", "\n\t\tSourceJSKeyValuesOwner LoadSDKToolsGameData(") + "\n\n" + Extract("\t\tbool ConvertSourceModPatternHexDigit(", "\n\t\tbool GetSourceModPatternByteCount(");
+const g_strGameDataComments = Extract("\n\tstd::string StripSourceModGameDataComments(", "\n\tbool LoadSourceSDKKeyValuesFromBuffer(", g_strKeyValuesSource);
+let g_strHelpers = g_strBinaryResolver + "\n\n" + Extract("\t\tconstexpr int kMissingIServerWindowsAddressOffset", "\n\t\tSourceJSKeyValuesOwner LoadSDKToolsGameData(")
+	+ g_strGameDataComments + "\n\n" + Extract("\t\tbool ConvertSourceModPatternHexDigit(", "\n\t\tbool GetSourceModPatternByteCount(");
 
-for (const Insertion of [
-	{ Indent: "\t\t\t", Call: "vecBinaryInformations.push_back(std::move(BinaryInformation));" },
-	{ Indent: "\t\t", Call: "pCollection->m_vecBinaryInformations.push_back(std::move(BinaryInformation));" },
+for (const strInsertionCall of [
+	"vecBinaries.push_back(std::move(BinaryInformation));",
+	"pCollection->m_vecBinaries.push_back(std::move(BinaryInformation));",
 ]) {
-	const strInsertion = "\n" + Insertion.Indent + Insertion.Call;
-	const strFault = "\n" + Insertion.Indent + "if (g_bFailCollection) {\n" + Insertion.Indent + '\tthrow std::runtime_error("Controlled insertion failure");\n' + Insertion.Indent + "}\n";
-	g_strHelpers = ReplaceOnce(g_strHelpers, strInsertion, strFault + strInsertion);
+	const vecInsertionLines = g_strHelpers.split("\n").filter((strLine) => strLine.trimStart() === strInsertionCall);
+	g_Assert.equal(vecInsertionLines.length, 1, "Unique insertion statement: " + strInsertionCall);
+
+	const strInsertionLine = vecInsertionLines[0];
+	const strIndent = strInsertionLine.slice(0, -strInsertionCall.length);
+	const strFault = strIndent + "if (g_bFailCollection) {\n" + strIndent + '\tthrow std::runtime_error("Controlled insertion failure");\n' + strIndent + "}\n";
+	g_strHelpers = ReplaceOnce(g_strHelpers, "\n" + strInsertionLine + "\n", "\n" + strFault + strInsertionLine + "\n");
 }
 
 const g_strMarker = "\t// SOURCEJS_MEMORY_BINARY_HELPERS";
@@ -102,7 +109,7 @@ const g_vecProfiles = (process.platform === "win32") ? [
 ];
 
 const g_vecMutations = [
-	{ Name: "GameDataDefault", Old: "m_nWindowsAddressOffset = -1;", New: "m_nWindowsAddressOffset = 0;" },
+	{ Name: "GameDataDefault", Old: "m_nWindowsAddressOffset = kMissingIServerWindowsAddressOffset;", New: "m_nWindowsAddressOffset = 0;" },
 	{ Name: "ByteOrderMark", Old: "strSource.size() >= kUTF8ByteOrderMarkByteCount", New: "strSource.empty()" },
 	{ Name: "ByteCursor", Old: "unCharacterIndex += kEscapedByteCharacterCount;", New: "unCharacterIndex += 1;" },
 	{ Name: "ByteValue", Old: "unPatternByteOut = static_cast<unsigned char>((unHighNibble << kNibbleBitCount) | unLowNibble);", New: "unPatternByteOut = static_cast<unsigned char>(((unHighNibble << kNibbleBitCount) | unLowNibble) ^ 1);" },

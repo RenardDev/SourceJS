@@ -8,6 +8,7 @@
 #include <cctype>
 #include <exception>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,6 +30,11 @@ namespace SourceJS {
 	};
 
 	constinit std::vector<std::string>* g_pLogMessages = nullptr;
+	constinit std::vector<std::string>* g_pConsoleMessages = nullptr;
+
+	void PrintServerConsole(char const* const pszFormat, ...) {
+		g_pConsoleMessages->emplace_back(pszFormat);
+	}
 
 	void LogInfo(char const* const pszFormat, ...) {
 		g_pLogMessages->emplace_back(pszFormat);
@@ -36,6 +42,14 @@ namespace SourceJS {
 
 	void LogWarning(char const* const pszFormat, ...) {
 		g_pLogMessages->emplace_back(pszFormat);
+	}
+
+	void DispatchProfilerCommand(std::span<std::string const> const spnArguments) {
+		g_pLogMessages->insert(g_pLogMessages->end(), spnArguments.begin(), spnArguments.end());
+	}
+
+	void DispatchMiniFastDLCommand(std::span<std::string const> const spnArguments) {
+		g_pLogMessages->insert(g_pLogMessages->end(), spnArguments.begin(), spnArguments.end());
 	}
 
 	template <typename TRecord>
@@ -67,9 +81,10 @@ namespace SourceJS {
 	ManagerDouble<TRecord>::ManagerDouble(std::string const& strKind) :
 		m_strKind(strKind)
 	{
+		m_bOperationResult = true;
+
 		m_vecRecords.push_back(TRecord { false });
 		m_vecRecords.push_back(TRecord { true });
-		m_bOperationResult = true;
 	}
 
 	template <typename TRecord>
@@ -160,8 +175,37 @@ namespace SourceJS {
 			m_vecArguments = vecArguments;
 		}
 
+		void DispatchCPUProfilerCommand(std::span<std::string const> const spnArguments) {
+			m_vecArguments.assign(spnArguments.begin(), spnArguments.end());
+		}
+
 		std::vector<std::string> m_vecArguments;
 	};
+
+	class MCPServer {
+	public:
+		void DispatchCommand(std::span<std::string const> const spnArguments) {
+			g_pLogMessages->insert(g_pLogMessages->end(), spnArguments.begin(), spnArguments.end());
+		}
+	};
+
+	class Application {
+	public:
+		bool RunSelfCheck() {
+			g_pLogMessages->push_back("selfcheck");
+
+			return true;
+		}
+
+		MCPServer& GetMCPServer() noexcept {
+			return m_MCPServer;
+		}
+
+	private:
+		MCPServer m_MCPServer;
+	};
+
+	constinit Application g_Application {};
 
 	class CommandDispatcher {
 	public:
@@ -243,23 +287,30 @@ int main() {
 
 	try {
 		std::vector<std::string> vecLogs {};
+		std::vector<std::string> vecConsole {};
 		SourceJS::g_pLogMessages = &vecLogs;
+		SourceJS::g_pConsoleMessages = &vecConsole;
+
 		SourceJS::PluginManager Plugins("plugins");
 		SourceJS::ExtensionManager Extensions("extensions");
 		SourceJS::ModuleRegistry Registry {};
 		SourceJS::V8Runtime Runtime {};
 		SourceJS::CommandDispatcher Dispatcher {};
 		std::size_t unScenarioCount = 0;
-		auto CheckDispatch = [&Dispatcher, &Plugins, &Extensions, &vecLogs, &unScenarioCount](const bool bWithRoot, std::vector<std::string> const& vecArguments, std::vector<std::string> const& vecExpectedCalls, char const* const pszExpectedDiagnostic) {
+
+		auto CheckDispatch = [&Dispatcher, &Plugins, &Extensions, &vecLogs, &vecConsole, &unScenarioCount](const bool bWithRoot, std::vector<std::string> const& vecArguments, std::vector<std::string> const& vecExpectedCalls, char const* const pszExpectedDiagnostic) {
 			vecLogs.clear();
+			vecConsole.clear();
 			Plugins.m_vecCalls.clear();
 			Extensions.m_vecCalls.clear();
+
 			std::vector<std::string> vecActualArguments = vecArguments;
 			if (bWithRoot) {
 				vecActualArguments.insert(vecActualArguments.begin(), "sjs");
 			}
 
 			Dispatcher.Dispatch(vecActualArguments);
+
 			std::vector<std::string> vecActualCalls = Plugins.m_vecCalls;
 			vecActualCalls.insert(vecActualCalls.end(), Extensions.m_vecCalls.begin(), Extensions.m_vecCalls.end());
 			Require(vecActualCalls == vecExpectedCalls, "Unexpected manager operation or missing route.");
@@ -276,18 +327,71 @@ int main() {
 		CheckDispatch(true, { "modules" }, {}, "PrintModules failed");
 		CheckDispatch(true, { "auth" }, {}, "runtime is not initialized");
 		Dispatcher.Initialize(&Plugins, &Extensions, &Registry, &Runtime);
+
 		Require(SourceJS::CountLoadedPlugins(Plugins.GetPlugins()) == 1, "Plugin count changed.");
 		Require(SourceJS::CountLoadedExtensions(Extensions.GetExtensions()) == 1, "Extension count changed.");
 
 		for (auto const& bWithRoot : kPrefixModes) {
-			CheckDispatch(bWithRoot, {}, {}, "Commands:");
-			Require(HasLog(vecLogs, "  sjs extensions list"), "Root help must list the selector-free extensions query.");
-			Require(HasLog(vecLogs, "  sjs auth"), "Root help must list authorization.");
-			Require(!HasLog(vecLogs, "sjs extensions [list|"), "Root help must not advertise list as a selector-taking action.");
+			CheckDispatch(bWithRoot, {}, {}, nullptr);
+			Require(vecLogs.empty(), "Root help must not write to the log.");
+			Require(HasLog(vecConsole, "Commands:"), "Root help must reach the server console.");
+
+			std::vector<std::string> const vecExpectedCommands = {
+				"Commands:",
+				"  sjs version",
+				"  sjs profiler",
+				"  sjs extensions load <name>",
+				"  sjs extensions list",
+				"  sjs extensions [unload|reload|disable|enable] <name/index>",
+				"  sjs extensions [unload_all|reload_all]",
+				"  sjs selfcheck",
+				"  sjs auth",
+				"  sjs modules",
+				"  sjs plugins load <name>",
+				"  sjs plugins [unload|reload|disable|enable] <name/index>",
+				"  sjs plugins [unload_all|reload_all]",
+				"  sjs minifastdl",
+				"  sjs minifastdl status",
+				"  sjs minifastdl enable [--enable-bz2] [--public] [--port <port>]",
+				"  sjs minifastdl disable",
+				"  sjs mcp",
+				"  sjs mcp status",
+				"  sjs mcp enable [--public] [--port <port>]",
+				"  sjs mcp disable [--grace <seconds>]",
+				"  sjs mcp auth",
+				"  sjs mcp auth status",
+				"  sjs mcp auth configure",
+				"  sjs mcp auth rotate",
+				"  sjs mcp clients",
+				"  sjs mcp clients list",
+				"  sjs mcp clients revoke <id>",
+				"  sjs mcp policy",
+				"  sjs mcp policy show",
+				"  sjs mcp policy reload",
+				"  sjs mcp audit",
+				"  sjs mcp audit query [options]",
+			};
+
+			Require(vecConsole.size() >= vecExpectedCommands.size(), "Root help must contain the entire command inventory.");
+			std::vector<std::string> const vecPrintedCommands(vecConsole.end() - static_cast<std::ptrdiff_t>(vecExpectedCommands.size()), vecConsole.end());
+			Require(vecPrintedCommands == vecExpectedCommands, "Root help commands must appear once and in dispatcher order.");
+			Require(!HasLog(vecConsole, "sjs extensions [list|"), "Root help must not advertise list as a selector-taking action.");
 
 			std::vector<std::string> const vecAuthorizationArguments { "auth", "permission", "player", "add", "STEAM_1:0:12345", "sourcejs.kick" };
 			CheckDispatch(bWithRoot, vecAuthorizationArguments, {}, nullptr);
 			Require(Runtime.m_vecArguments == vecAuthorizationArguments, "Authorization routing changed the engine tokens.");
+
+			CheckDispatch(bWithRoot, { "selfcheck" }, {}, nullptr);
+			Require(vecLogs == std::vector<std::string> { "selfcheck" }, "Selfcheck routing did not reach the application.");
+
+			CheckDispatch(bWithRoot, { "profiler", "tracy", "status" }, {}, nullptr);
+			Require(vecLogs == std::vector<std::string> { "tracy", "status" }, "Profiler routing changed its subcommand tokens.");
+
+			CheckDispatch(bWithRoot, { "minifastdl", "enable", "--enable-bz2", "--public" }, {}, nullptr);
+			Require(vecLogs == std::vector<std::string> { "enable", "--enable-bz2", "--public" }, "MiniFastDL routing changed its subcommand tokens.");
+
+			CheckDispatch(bWithRoot, { "mcp", "enable", "--public", "--port", "8080" }, {}, nullptr);
+			Require(vecLogs == std::vector<std::string> { "enable", "--public", "--port", "8080" }, "MCP routing changed its subcommand tokens.");
 
 			CheckDispatch(bWithRoot, { "version" }, {}, "SourceJS version:");
 			CheckDispatch(bWithRoot, { "modules" }, {}, "Native module contracts:");
@@ -296,6 +400,7 @@ int main() {
 			CheckDispatch(bWithRoot, { "modules", "extra" }, {}, "Dispatch rejected unexpected arguments");
 			Require(!HasLog(vecLogs, "Native module contracts:"), "Malformed module query executed.");
 			CheckDispatch(bWithRoot, { "unknown" }, {}, "Dispatch rejected unknown command");
+			Require((vecLogs.size() == 1) && HasLog(vecConsole, "Commands:"), "Unknown commands must log the warning but show help only in the console.");
 
 			for (auto const& pszKind : kManagerKinds) {
 				std::string const strKind = pszKind;
@@ -306,7 +411,7 @@ int main() {
 				Require(vecLogs == vecExpectedListLines, "Explicit manager list omitted its output.");
 				CheckDispatch(bWithRoot, { strKind, "list", "extra" }, {}, "DispatchManagerCommand rejected argument count");
 				CheckDispatch(bWithRoot, { strKind, "unknown" }, {}, "rejected unknown command");
-				Require(HasLog(vecLogs, "Commands:"), "Unknown manager action omitted help.");
+				Require((vecLogs.size() == 1) && HasLog(vecConsole, "Commands:"), "Unknown manager actions must log the warning but show help only in the console.");
 
 				for (auto const& pszAction : kSelectorActions) {
 					CheckDispatch(bWithRoot, { strKind, pszAction, "example" }, { strKind + "|" + pszAction + "|example" }, nullptr);
@@ -329,10 +434,10 @@ int main() {
 		}
 
 		std::size_t unHelperScenarioCount = 0;
-		auto CheckSelector = [&Dispatcher, &unHelperScenarioCount](std::vector<std::string> const& vecArguments, const std::size_t unIndex, char const* const pszUsage, const bool bExpectedResult, std::string const& strExpectedOutput) {
-			std::string strOutput = "preserved";
-			const bool bResult = Dispatcher.RequireSelector(vecArguments, unIndex, pszUsage, strOutput);
-			Require((bResult == bExpectedResult) && (strOutput == strExpectedOutput), "Selector validation committed a failed output or changed a valid selector.");
+		auto CheckSelector = [&Dispatcher, &unHelperScenarioCount](std::vector<std::string> const& vecArguments, const std::size_t unSelectorArgumentIndex, char const* const pszUsage, const bool bExpectedResult, std::string const& strExpectedSelector) {
+			std::string strSelector = "preserved";
+			const bool bSelectorAccepted = Dispatcher.RequireSelector(vecArguments, unSelectorArgumentIndex, pszUsage, strSelector);
+			Require((bSelectorAccepted == bExpectedResult) && (strSelector == strExpectedSelector), "Selector validation committed a failed output or changed a valid selector.");
 			++unHelperScenarioCount;
 		};
 
@@ -344,11 +449,12 @@ int main() {
 		CheckSelector({ "value" }, 0, "", false, "preserved");
 		CheckSelector({ "value" }, 1, "Usage", false, "preserved");
 
-		auto CheckOffset = [&Dispatcher, &vecLogs, &unHelperScenarioCount](std::vector<std::string> const& vecArguments, const std::size_t unIndex, const bool bExpectedResult, const std::size_t unExpectedOutput) {
+		auto CheckOffset = [&Dispatcher, &vecLogs, &unHelperScenarioCount](std::vector<std::string> const& vecArguments, const std::size_t unOffsetArgumentIndex, const bool bExpectedResult, const std::size_t unExpectedOffset) {
 			vecLogs.clear();
-			std::size_t unOutput = kPreservedOffset;
-			const bool bResult = Dispatcher.ReadClientPageOffset(7, vecArguments, unIndex, "plugins", unOutput);
-			Require((bResult == bExpectedResult) && (unOutput == unExpectedOutput), "Client offset validation committed a failed output or accepted invalid input.");
+
+			std::size_t unPageOffset = kPreservedOffset;
+			const bool bOffsetAccepted = Dispatcher.ReadClientPageOffset(7, vecArguments, unOffsetArgumentIndex, "plugins", unPageOffset);
+			Require((bOffsetAccepted == bExpectedResult) && (unPageOffset == unExpectedOffset), "Client offset validation committed a failed output or accepted invalid input.");
 
 			if (!bExpectedResult) {
 				Require(HasLog(vecLogs, "7|Usage: sjs plugins list [0|10|20|...]"), "Invalid offset omitted client usage.");
@@ -370,26 +476,29 @@ int main() {
 			CheckOffset({ pszOffset }, 0, false, kPreservedOffset);
 		}
 
-		std::string const strEmbeddedNull = std::string("10\0x", 4);
-		CheckOffset({ strEmbeddedNull }, 0, false, kPreservedOffset);
+		std::string const strOffsetWithEmbeddedNull = std::string("10\0x", 4);
+		CheckOffset({ strOffsetWithEmbeddedNull }, 0, false, kPreservedOffset);
 
 		const bool bWideOffsetFits = kWidePageOffset <= std::numeric_limits<std::size_t>::max();
 		const std::size_t unExpectedWideOffset = bWideOffsetFits ? static_cast<std::size_t>(kWidePageOffset) : kPreservedOffset;
 		CheckOffset({ "4294967300" }, 0, bWideOffsetFits, unExpectedWideOffset);
 
 		Dispatcher.Shutdown();
+
 		CheckDispatch(true, { "plugins", "load", "example" }, {}, "DispatchPlugins failed");
 		CheckDispatch(true, { "extensions", "load", "example" }, {}, "DispatchExtensions failed");
 		CheckDispatch(true, { "modules" }, {}, "PrintModules failed");
 		CheckDispatch(true, { "auth" }, {}, "runtime is not initialized");
 
 		SourceJS::g_pLogMessages = nullptr;
+		SourceJS::g_pConsoleMessages = nullptr;
 
 		std::printf("CommandDispatcherContracts PASS Scenarios=%zu HelperScenarios=%zu\n", unScenarioCount, unHelperScenarioCount);
 
 		return 0;
 	} catch (std::exception const& Exception) {
 		SourceJS::g_pLogMessages = nullptr;
+		SourceJS::g_pConsoleMessages = nullptr;
 		std::fprintf(stderr, "CommandDispatcherContracts failed: %s\n", Exception.what());
 		return 1;
 	}

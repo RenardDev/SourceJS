@@ -1,14 +1,14 @@
 # Echo Extension
 
-The [C++ implementation](Echo.cpp) includes `v8.h`. It registers `Echo` as a
-native V8 callback. SourceJS runs it inside a separate isolate for each load;
-there is no JavaScript source embedded in the library.
+The Echo extension demonstrates a native V8 callback. SourceJS creates a
+separate isolate each time the extension loads. See [Echo.cpp](Echo.cpp) for
+the C++ export and callback.
 
 ## Build and install
 
-Build with the same V8 checkout and configuration that was used for SourceJS.
-The runtime package does not include extension headers, sample libraries or
-Windows import libraries; build extensions from a repository checkout.
+Build from the repository root with the same V8 checkout and configuration as
+SourceJS. Use a matching target architecture and the extension headers from the
+checkout.
 
 For Windows x86:
 
@@ -20,22 +20,20 @@ cmake --build build/echo --config Release
 For Linux x86:
 
 ```bash
-cmake -S examples/extensions/echo -B build/echo -DCMAKE_CXX_FLAGS=-m32 -DV8_ROOT=external/v8 -DV8_CONFIG=x86.release
+cmake -S examples/extensions/echo -B build/echo -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-m32 -DV8_ROOT=external/v8 -DV8_CONFIG=x86.release
 cmake --build build/echo
 ```
 
-Use the matching compiler architecture and V8 configuration for x64.
-Copy `extension.json` and the compiled library under
-`addons/sourcejs/extensions/echo`, with the library in `bin/echo.dll` or
-`bin/echo.so`. Do not link a second V8 engine into the extension.
+For x64, use a matching generator architecture and V8 configuration. Install
+`extension.json` under `addons/sourcejs/extensions/echo`, then place the built
+library at `bin/echo.dll` on Windows or `bin/echo.so` on Linux under that directory.
 
-By default, the sample calls only inline V8 APIs. Setting
-`SOURCEJS_EXTENSION_HOST_LIBRARY` also builds `GetV8Version()` to demonstrate
-an out-of-line V8 call. Set it to the matching build's
-`sourcejs.lib` (Windows) or `sourcejs.so` (Linux). Build V8 with the project
-scripts to export its public symbols from SourceJS. On Linux make sure the
-binary links to the installation's SourceJS library, not a second copy;
-use a relative loader search path for deployment.
+The default sample uses only inline V8 APIs. Set
+`SOURCEJS_EXTENSION_HOST_LIBRARY` to the matching build's `sourcejs.lib` on
+Windows or `sourcejs.so` on Linux to include `GetV8Version()`, which calls an
+out-of-line V8 API in the host. Build V8 with the SourceJS scripts to export
+its public symbols. The Linux sample configures a loader search path relative
+to the installed extension so it can resolve the SourceJS host library.
 
 ## Load and call
 
@@ -51,12 +49,11 @@ const { LogInfo } = require("loggers");
 LogInfo("%s", Echo("SourceJS"));
 ```
 
-`Echo` returns a copy of its first argument when present. Copyable data can
-include `BigInt`, typed arrays and cyclic references. Functions, promises and
-live game objects cannot cross the isolate boundary.
+`Echo` returns a copy of its first argument when present. The isolate bridge
+supports `BigInt`, typed arrays, and cyclic data. Function, promise, and live
+game object arguments are unsupported.
 
-Run `sjs extensions unload echo` to destroy the isolated runtime and release
-the library. Saved functions throw from that point on, including after
-`sjs extensions reload echo`; use a fresh `require()` after loading again.
-See the [lifecycle and ABI contract](../../../docs/api/extensions.md) for
-cleanup obligations when writing your own extension.
+Run `sjs extensions unload echo` to release the isolate and library. Unload or
+reload invalidates previously saved exports, and calls to them throw. Use a
+fresh `require()` after loading the extension again. For cleanup obligations,
+see the [extension lifecycle and ABI contract](../../../docs/api/extensions.md).

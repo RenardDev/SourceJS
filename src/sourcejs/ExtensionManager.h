@@ -6,6 +6,9 @@
 // Compatibility profile: retain this project-canonical reserved guard spelling
 // under CODE_STYLE_GUIDE.md 2.5/4.1; the exception is limited to this header guard.
 
+// C++
+#include <cstdint>
+
 // STL
 #include <filesystem>
 #include <string>
@@ -38,12 +41,15 @@ namespace SourceJS {
 	// The manager owns the library; these handles and API callbacks expire on unload.
 	struct ExtensionRecord {
 		std::string m_strName;
+		std::string m_strVersion;
+		std::string m_strAuthor;
 		std::filesystem::path m_PathDirectory;
 		std::filesystem::path m_PathBinary;
 		SOURCEJS_EXTENSION_API m_API;
 		std::vector<ExtensionNativeModule> m_vecNativeModules;
 		ExtensionRuntimeOwner m_pRuntime;
 		void* m_hLibraryHandle;
+		bool m_bDisabledDirectory;
 		bool m_bAutoLoad;
 		bool m_bEnabled;
 		bool m_bLoaded;
@@ -60,7 +66,7 @@ namespace SourceJS {
 		ExtensionManager& operator=(ExtensionManager&&) = delete;
 
 	public:
-		void Initialize(RuntimePaths const* const pRuntimePaths, v8::Platform* pPlatform, fnInvalidateExtensionModules InvalidateModules = nullptr, void* pInvalidationData = nullptr);
+		void Initialize(RuntimePaths const* const pRuntimePaths, v8::Platform* const pPlatform, fnInvalidateExtensionModules InvalidateModules = nullptr, void* const pInvalidationData = nullptr);
 		void Shutdown();
 		void Refresh();
 		void LoadAll();
@@ -77,21 +83,21 @@ namespace SourceJS {
 		std::vector<ExtensionRecord> const& GetExtensions() const noexcept;
 
 		ExtensionNativeModule const* FindNativeModule(std::string const& strModuleName) const noexcept;
-		bool ResolveNativeBinding(std::uint64_t unID, ExtensionRuntime*& pRuntimeOut, fnSourceJSExtensionInvoke& InvokeOut, void*& pDataOut) const noexcept;
+		// Successful outputs borrow the loaded extension. Failed lookups preserve them.
+		bool ResolveNativeBinding(const std::uint64_t unID, ExtensionRuntime*& pRuntimeOut, fnSourceJSExtensionInvoke& InvokeOut, void*& pDataOut) const noexcept;
 
 	private:
+		bool LoadWithPolicy(std::string const& strSelector, const bool bAutoloadOnly);
 		ExtensionRecord* Resolve(std::string const& strSelector) noexcept;
 		ExtensionRecord* ResolveByName(std::string const& strExtensionName) noexcept;
+		std::filesystem::path ResolveDirectoryByName(std::string const& strExtensionName, const bool bDisabledDirectory) const;
+		bool BuildRecord(std::string const& strExtensionName, const bool bDisabledDirectory, ExtensionRecord& ExtensionRecordOut) const;
 		bool RemoveRecord(std::string const& strExtensionName);
 		std::vector<std::string> DiscoverNames() const;
 		void* OpenLibrary(std::filesystem::path const& PathBinary) const;
 		void* ResolveSymbol(void* const hLibraryHandle, char const* const pszSymbolName) const noexcept;
 		bool CloseLibrary(void* const hLibraryHandle) const noexcept;
 		bool IsLibraryMapped(std::filesystem::path const& PathBinary) const noexcept;
-		void LoadState();
-		void SaveState() const;
-		bool IsDisabledInState(std::string const& strExtensionName) const noexcept;
-		bool BuildRecord(std::string const& strExtensionName, ExtensionRecord& ExtensionRecordOut) const;
 
 	private:
 		RuntimePaths const* m_pRuntimePaths;
@@ -99,7 +105,6 @@ namespace SourceJS {
 		fnInvalidateExtensionModules m_InvalidateModules;
 		void* m_pInvalidationData;
 		std::vector<ExtensionRecord> m_vecExtensions;
-		std::vector<std::string> m_vecDisabledExtensionNames;
 		std::uint64_t m_unLastBindingID;
 		bool m_bChanging;
 	};

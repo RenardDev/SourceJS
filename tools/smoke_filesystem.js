@@ -39,6 +39,7 @@ try {
 		"IsSourceFileSeekable",
 		"IsSourceFileTTY",
 		"IsVPKFile",
+		"MountVPK",
 		"OpenSourceFile",
 		"ReadSourceFile",
 		"ReadSourceFileLine",
@@ -48,6 +49,7 @@ try {
 		"SeekSourceFile",
 		"FlushSourceFile",
 		"TruncateSourceFile",
+		"UnmountVPK",
 		"WriteSourceFile",
 		"WriteTextFile",
 		"DoesFileExist",
@@ -93,6 +95,7 @@ try {
 	const g_setDirectories = new Set();
 	const g_mapHandles = new Map();
 	const g_vecRemovedPaths = [];
+	const g_setMountedVPKs = new Set();
 	const g_setVPKFiles = new Set();
 	const g_setCompletedContracts = new Set();
 	const g_vecExecutedDocumentationBlocks = [];
@@ -162,6 +165,7 @@ try {
 		g_setDirectories.clear();
 		g_mapHandles.clear();
 		g_vecRemovedPaths.length = 0;
+		g_setMountedVPKs.clear();
 		g_setVPKFiles.clear();
 		g_hNextSourceFileHandle = 1n;
 		g_unNextTemporaryIndex = 1;
@@ -209,14 +213,14 @@ try {
 	function VerifyDocumentationCleanupFailures(vecBlocks, Filesystem) {
 		const unExpectedScenarioCount = 200;
 		const vecCases = [
-			{ BlockIndex: 1, Operation: "ReadTextFile", CleanupMethods: ["RemoveFile"], CleanupCalls: ["RemoveFile"] },
 			{ BlockIndex: 2, Operation: "ReadTextFile", CleanupMethods: ["RemoveFile"], CleanupCalls: ["RemoveFile"] },
-			{ BlockIndex: 3, Operation: "ReadSourceFileLine", CleanupMethods: ["CloseSourceFile", "RemoveFile"], CleanupCalls: ["CloseSourceFile", "RemoveFile"] },
-			{ BlockIndex: 4, Operation: "SaveSourceFile", CleanupMethods: ["CloseSourceFile", "RemoveFile"], CleanupCalls: ["CloseSourceFile", "RemoveFile", "RemoveFile"] },
+			{ BlockIndex: 3, Operation: "ReadTextFile", CleanupMethods: ["RemoveFile"], CleanupCalls: ["RemoveFile"] },
+			{ BlockIndex: 4, Operation: "ReadSourceFileLine", CleanupMethods: ["CloseSourceFile", "RemoveFile"], CleanupCalls: ["CloseSourceFile", "RemoveFile"] },
 			{ BlockIndex: 5, Operation: "SaveSourceFile", CleanupMethods: ["CloseSourceFile", "RemoveFile"], CleanupCalls: ["CloseSourceFile", "RemoveFile", "RemoveFile"] },
-			{ BlockIndex: 6, Operation: "WriteSourceFile", CleanupMethods: ["CloseSourceFile", "RemoveFile"], CleanupCalls: ["CloseSourceFile", "RemoveFile"] },
-			{ BlockIndex: 7, Operation: "ReadSourceFileLine", CleanupMethods: ["RemoveFile"], CleanupCalls: ["RemoveFile"] },
-			{ BlockIndex: 9, Operation: "WriteTextFile", CleanupMethods: ["RemoveFile"], CleanupCalls: ["RemoveFile"] },
+			{ BlockIndex: 6, Operation: "SaveSourceFile", CleanupMethods: ["CloseSourceFile", "RemoveFile"], CleanupCalls: ["CloseSourceFile", "RemoveFile", "RemoveFile"] },
+			{ BlockIndex: 7, Operation: "WriteSourceFile", CleanupMethods: ["CloseSourceFile", "RemoveFile"], CleanupCalls: ["CloseSourceFile", "RemoveFile"] },
+			{ BlockIndex: 8, Operation: "ReadSourceFileLine", CleanupMethods: ["RemoveFile"], CleanupCalls: ["RemoveFile"] },
+			{ BlockIndex: 10, Operation: "WriteTextFile", CleanupMethods: ["RemoveFile"], CleanupCalls: ["RemoveFile"] },
 		];
 		const vecPrimaryCases = [
 			{ Throws: false },
@@ -324,7 +328,7 @@ try {
 	}
 
 	function VerifyDocumentationConstructionFailure(strSource, Filesystem) {
-		const unConstructionBlockIndex = 6;
+		const unConstructionBlockIndex = 7;
 		const OriginalSourceFile = Filesystem.SourceFile;
 		const OriginalCloseSourceFile = Filesystem.CloseSourceFile;
 		for (const Failure of [new Error("Controlled wrapper construction failure."), null, undefined, 0]) {
@@ -474,8 +478,8 @@ try {
 	}
 
 	function VerifyDocumentationOwnership(vecBlocks, Filesystem) {
-		const unSettingsBlockIndex = 1;
-		const unLogBlockIndex = 2;
+		const unSettingsBlockIndex = 2;
+		const unLogBlockIndex = 3;
 		const strSourceDataRoot = "fixture-runtime-root/addons/sourcejs/data/sourcejs";
 		const strSettingsFilePath = `${strSourceDataRoot}/examples/filesystem-settings.json`;
 		const strLogFilePath = `${strSourceDataRoot}/examples/filesystem-audit.log`;
@@ -531,11 +535,11 @@ try {
 		g_Assert.equal(g_mapFiles.size, 0);
 		g_Assert.equal(g_mapHandles.size, 0);
 
-		const unRulesBlockIndex = 3;
-		const unStateCopyBlockIndex = 4;
-		const unRawCopyBlockIndex = 5;
-		const unWrappedFileBlockIndex = 6;
-		const unQueueBlockIndex = 7;
+		const unRulesBlockIndex = 4;
+		const unStateCopyBlockIndex = 5;
+		const unRawCopyBlockIndex = 6;
+		const unWrappedFileBlockIndex = 7;
+		const unQueueBlockIndex = 8;
 		const vecExistingFileCases = [
 			{ BlockIndex: unRulesBlockIndex, FileName: "filesystem-rules.txt" },
 			{ BlockIndex: unStateCopyBlockIndex, FileName: "filesystem-state.bin" },
@@ -582,7 +586,7 @@ try {
 			Filesystem.WriteTextFile = OriginalWriteTextFile;
 		}
 
-		const unTemporaryFileBlockIndex = 9;
+		const unTemporaryFileBlockIndex = 10;
 		const OriginalGetTemporaryFilePath = Filesystem.GetTemporaryFilePath;
 		const OriginalReadTextFile = Filesystem.ReadTextFile;
 		const strTemporaryTestPath = "/fixture/owned-temp.dat";
@@ -686,6 +690,14 @@ try {
 			},
 			IsVPKFile(strFilePath) {
 				return g_setVPKFiles.has(strFilePath);
+			},
+			MountVPK(strVPKPath) {
+				g_setMountedVPKs.add(strVPKPath);
+
+				return true;
+			},
+			UnmountVPK(strVPKPath) {
+				return g_setMountedVPKs.delete(strVPKPath);
 			},
 			OpenSourceFile(strFilePath, strFileMode = "rt", strPathID = null) {
 				const strSelectedPathID = (strPathID === null) ? "" : strPathID;
@@ -877,8 +889,8 @@ try {
 	g_Assert(g_Filesystem.WriteTextFile("cfg/sourcejs.cfg", "Enabled=1"), "WriteTextFile() should succeed");
 	g_Assert(g_Filesystem.DoesFileExist("cfg/sourcejs.cfg"), "DoesFileExist() should see written file");
 	g_Assert.equal(g_Filesystem.ReadTextFile("cfg/sourcejs.cfg"), "Enabled=1", "ReadTextFile()");
-	g_Assert(g_Filesystem.EnsureDirectoryExists("cfg/sourcejs"), "EnsureDirectoryExists() should succeed");
-	g_Assert(g_Filesystem.DoesFileExist("cfg/sourcejs"), "EnsureDirectoryExists() should create directory");
+	g_Assert(g_Filesystem.EnsureDirectoryExists("addons/sourcejs/configs"), "EnsureDirectoryExists() should succeed");
+	g_Assert(g_Filesystem.DoesFileExist("addons/sourcejs/configs"), "EnsureDirectoryExists() should create directory");
 	g_setVPKFiles.add("materials/packed.vmt");
 	g_Assert(g_Filesystem.IsVPKFile("materials/packed.vmt"), "IsVPKFile() should be the exact native API");
 
@@ -1091,10 +1103,10 @@ try {
 		"UseSourceFileLease",
 	].sort());
 
-	const g_unExpectedDocumentationBlockCount = 10;
+	const g_unExpectedDocumentationBlockCount = 11;
 	const g_strDocumentation = g_FileSystem.readFileSync(g_strDocumentationPath, "utf8");
 	const g_vecDocumentationBlocks = ExtractJavaScriptBlocks(g_strDocumentation);
-	g_Assert.equal(g_vecDocumentationBlocks.length, g_unExpectedDocumentationBlockCount, "filesystem documentation should contain ten executable workflows");
+	g_Assert.equal(g_vecDocumentationBlocks.length, g_unExpectedDocumentationBlockCount, "filesystem documentation should contain eleven executable workflows");
 	g_Assert.doesNotMatch(g_strDocumentation, /Generated by|generate_api_docs|const result =|console\.log\(result\)/);
 	g_Assert.doesNotMatch(g_strDocumentation, /`(?:handle|mode|path|pathID|bytesWritten|size|temporary)`/);
 	g_Assert.doesNotMatch(g_strDocumentation, /\bconsole\./, "Executable filesystem documentation must use typed logging.");
@@ -1112,7 +1124,7 @@ try {
 	VerifyDocumentationExecutorContracts();
 	VerifyDocumentationOwnership(g_vecDocumentationBlocks, g_Filesystem);
 	VerifyDocumentationCleanupFailures(g_vecDocumentationBlocks, g_Filesystem);
-	const g_unConstructionBlockIndex = 6;
+	const g_unConstructionBlockIndex = 7;
 	VerifyDocumentationConstructionFailure(g_vecDocumentationBlocks[g_unConstructionBlockIndex], g_Filesystem);
 	g_Assert.deepEqual([...g_setCompletedContracts].sort(), [
 		"RECORDS",

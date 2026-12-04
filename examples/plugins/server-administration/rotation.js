@@ -5,7 +5,7 @@ const { CreateConVar, FindConVar } = require("cvars");
 const { GetGameDirectory, GetInstalledMaps, GetMapName, GetServerTime, IsMapValid } = require("engines/server");
 const { ReadTextFile } = require("filesystem");
 const { GetAllPlayers } = require("filters/players");
-const { TickDelay } = require("listeners/tick");
+const { Delay } = require("listeners/tick");
 const { PagedESCMenu, PagedESCOption } = require("menus/esc");
 const { GetPlayerMenuQueue } = require("menus/queue");
 const { PagedRadioMenu, PagedRadioOption } = require("menus/radio");
@@ -27,6 +27,7 @@ const g_flRandomCycleDelaySeconds = 5;
 const g_MapChangeTime = Object.freeze({ Immediately: 0, RoundEnd: 1, MapEnd: 2 });
 const g_ExtendMapChoice = { Label: Phrase("ExtendMap", "Extend Map"), Map: null };
 const g_KeepMapChoice = { Label: Phrase("KeepMapChoice", "Don't Change"), Map: null };
+
 const g_mapNominations = new Map();
 const g_mapNominationMenus = new Map();
 const g_mapRockers = new Map();
@@ -60,12 +61,15 @@ function ReadCycleFile(strConfigurationName) {
 	}
 
 	const strGameDirectory = GetGameDirectory();
-	const strCycle = ReadTextFile(`${strGameDirectory}/${strConfigurationName}`) ?? ReadTextFile(`${strGameDirectory}/cfg/${strConfigurationName}`);
-	if (strCycle === null) {
+	const strCycleText = ReadTextFile(`${strGameDirectory}/${strConfigurationName}`)
+		?? ReadTextFile(`${strGameDirectory}/cfg/${strConfigurationName}`);
+	if (strCycleText === null) {
 		throw new Error(`Could not read map cycle "${strConfigurationName}" from the game directory or cfg/.`);
 	}
 
-	const vecMaps = strCycle.split(/\r?\n/).map((strLine) => strLine.replace(/\/\/.*$/, "").trim()).filter((strName) => /^(?:[a-z0-9_-]+\/)*[a-z0-9_-]+$/i.test(strName) && IsMapValid(strName));
+	const vecMaps = strCycleText.split(/\r?\n/)
+		.map((strLine) => strLine.replace(/\/\/.*$/, "").trim())
+		.filter((strMapName) => /^(?:[a-z0-9_-]+\/)*[a-z0-9_-]+$/i.test(strMapName) && IsMapValid(strMapName));
 	if (vecMaps.length === 0) {
 		throw new Error(`Map cycle "${strConfigurationName}" contains no installed maps.`);
 	}
@@ -109,16 +113,42 @@ function ReadCycle() {
 }
 
 function PickSequentialMap() {
-	const vecMaps = g_vecCycle.filter((strMap) => !g_setFailedNextMaps.has(strMap.toLowerCase()) && IsMapValid(strMap));
-	if (vecMaps.length === 0) {
+	const IsEligibleMap = (strMap) => !g_setFailedNextMaps.has(strMap.toLowerCase()) && IsMapValid(strMap);
+	const nFirstEligibleIndex = g_vecCycle.findIndex(IsEligibleMap);
+	if (nFirstEligibleIndex < 0) {
 		return null;
 	}
 
-	const strCurrent = GetMapName()?.toLowerCase();
-	const nCurrentIndex = vecMaps.findIndex((strMap) => strMap.toLowerCase() === strCurrent);
-	const nCycleIndex = (nCurrentIndex >= 0) ? nCurrentIndex : vecMaps.findIndex((strMap) => strMap.toLowerCase() === g_strLastMapInCycle);
+	const FindEligibleAnchor = (strNormalizedMap) => {
+		if (!strNormalizedMap) {
+			return -1;
+		}
 
-	return vecMaps[(nCycleIndex + 1) % vecMaps.length];
+		for (let unIndex = nFirstEligibleIndex; unIndex < g_vecCycle.length; ++unIndex) {
+			const strMap = g_vecCycle[unIndex];
+			if ((strMap.toLowerCase() === strNormalizedMap) && ((unIndex === nFirstEligibleIndex) || IsEligibleMap(strMap))) {
+				return unIndex;
+			}
+		}
+
+		return -1;
+	};
+
+	const strCurrentMapName = GetMapName()?.toLowerCase();
+	let nAnchorIndex = FindEligibleAnchor(strCurrentMapName);
+	if ((nAnchorIndex < 0) && (strCurrentMapName !== g_strLastMapInCycle)) {
+		nAnchorIndex = FindEligibleAnchor(g_strLastMapInCycle);
+	}
+
+	if (nAnchorIndex >= 0) {
+		for (let unIndex = nAnchorIndex + 1; unIndex < g_vecCycle.length; ++unIndex) {
+			if (IsEligibleMap(g_vecCycle[unIndex])) {
+				return g_vecCycle[unIndex];
+			}
+		}
+	}
+
+	return g_vecCycle[nFirstEligibleIndex];
 }
 
 function PickRandomMap() {
@@ -128,10 +158,10 @@ function PickRandomMap() {
 		return null;
 	}
 
-	const unExclude = Math.trunc(Number(g_Options.RandomCycleExclude.Value));
-	const vecRecent = GetPreviousMaps(unExclude).map((strMap) => strMap.toLowerCase());
-	for (let unIndex = 0; unIndex <= vecRecent.length; ++unIndex) {
-		const setExcluded = new Set(vecRecent.slice(unIndex));
+	const unRecentMapLimit = Math.trunc(Number(g_Options.RandomCycleExclude.Value));
+	const vecRecentMaps = GetPreviousMaps(unRecentMapLimit).map((strMap) => strMap.toLowerCase());
+	for (let unHistoryOffset = 0; unHistoryOffset <= vecRecentMaps.length; ++unHistoryOffset) {
+		const setExcluded = new Set(vecRecentMaps.slice(unHistoryOffset));
 		const vecAvailable = vecCandidates.filter((strMap) => !setExcluded.has(strMap.toLowerCase()));
 		if (vecAvailable.length > 0) {
 			return vecAvailable[Math.floor(Math.random() * vecAvailable.length)];
@@ -156,24 +186,45 @@ function PublishNextMap(strMap) {
 }
 
 function CancelRandomNextMap() {
-	const Delay = g_RandomNextMapDelay;
+	const DelayInstance = g_RandomNextMapDelay;
 	g_RandomNextMapDelay = null;
 
-	if (Delay) {
-		Delay.DisposeTickDelay();
+	if (DelayInstance) {
+		DelayInstance.DisposeDelay();
 	}
 }
 
 function CancelQueuedMapVote() {
 	const Request = g_QueuedMapVote;
 	g_QueuedMapVote = null;
-	Request?.Delay?.DisposeTickDelay();
+
+	Request?.Delay?.DisposeDelay();
 }
 
 function CancelAutomaticVoteCheck() {
-	if (g_AutomaticVote) {
-		g_AutomaticVote.DisposeTickDelay();
-		g_AutomaticVote = null;
+	const DelayInstance = g_AutomaticVote;
+	g_AutomaticVote = null;
+
+	DelayInstance?.DisposeDelay();
+}
+
+function CancelPendingMapTimers(vecFailures) {
+	for (const Cancel of [CancelRandomNextMap, CancelAutomaticVoteCheck, CancelQueuedMapVote]) {
+		try {
+			Cancel();
+		} catch (Failure) {
+			vecFailures.push(Failure);
+		}
+	}
+}
+
+function ThrowMapCleanupFailures(vecFailures, strMessage) {
+	if (vecFailures.length === 1) {
+		throw vecFailures[0];
+	}
+
+	if (vecFailures.length > 1) {
+		throw new AggregateError(vecFailures, strMessage);
 	}
 }
 
@@ -200,10 +251,10 @@ function SetManualNextMap(unClientIndex, vecArguments) {
 	++g_unManualNextMapRevision;
 	g_strRoundEndMap = null;
 
-	CancelRandomNextMap();
-	CancelAutomaticVoteCheck();
-	CancelQueuedMapVote();
+	const vecFailures = [];
+	CancelPendingMapTimers(vecFailures);
 
+	ThrowMapCleanupFailures(vecFailures, "Could not cancel all pending map rotation timers.");
 	ReportAdminActivity(unClientIndex, GetMessageAuthor(unClientIndex), Phrase("NextMap", "Set the next map to {Map}.", { Map: strMap }));
 
 	return Result;
@@ -224,25 +275,25 @@ function PublishSequentialNextMap(strCurrent) {
 		return;
 	}
 
-	const strNext = PickSequentialMap();
-	if (!strNext) {
+	const strNextMap = PickSequentialMap();
+	if (!strNextMap) {
 		return;
 	}
 
 	try {
-		PublishNextMap(strNext);
+		PublishNextMap(strNextMap);
 	} catch (Failure) {
 		LogWarning(`Could not choose the sequential next map: ${Failure?.message ?? "unknown error"}`);
 		return;
 	}
 
-	return strNext;
+	return strNextMap;
 }
 
 function ScheduleRandomNextMap(strCurrent, strSequentialMap) {
 	// Server configuration can change the mode or map list after ServerActivate.
-	const Delay = new TickDelay(g_flRandomCycleDelaySeconds, () => {
-		if (g_RandomNextMapDelay !== Delay) {
+	const DelayTimer = new Delay(g_flRandomCycleDelaySeconds, () => {
+		if (g_RandomNextMapDelay !== DelayTimer) {
 			return;
 		}
 
@@ -259,7 +310,8 @@ function ScheduleRandomNextMap(strCurrent, strSequentialMap) {
 
 		const strOverride = NextLevel.Value;
 		const strNormalizedOverride = strOverride?.toLowerCase();
-		if (strOverride && (strNormalizedOverride !== strCurrent?.toLowerCase()) && (strNormalizedOverride !== strSequentialMap?.toLowerCase()) && IsMapValid(strOverride)) {
+		if (strOverride && (strNormalizedOverride !== strCurrent?.toLowerCase())
+			&& (strNormalizedOverride !== strSequentialMap?.toLowerCase()) && IsMapValid(strOverride)) {
 			return;
 		}
 
@@ -274,7 +326,7 @@ function ScheduleRandomNextMap(strCurrent, strSequentialMap) {
 		}
 	}, [], true);
 
-	g_RandomNextMapDelay = Delay;
+	g_RandomNextMapDelay = DelayTimer;
 }
 
 function ApplyRotationVote(unClientIndex, strMap, nChangeTime) {
@@ -300,19 +352,20 @@ function GetTimeLimitUnitsPerMinute() {
 
 function GetMapExtensionLimits() {
 	const flRoundStep = Number(g_Options.ExtendRoundStep.Value);
-	const vecSteps = [
+	const vecLimitSteps = [
 		["mp_timelimit", Number(g_Options.ExtendTimeStep.Value) * GetTimeLimitUnitsPerMinute()],
 		["mp_winlimit", flRoundStep],
 		["mp_maxrounds", flRoundStep],
 		["mp_fraglimit", Number(g_Options.ExtendFragStep.Value)],
 	];
 
-	return vecSteps.map(([strName, flStep]) => {
+	return vecLimitSteps.map(([strName, flStep]) => {
 		const Limit = FindConVar(strName);
 		const flValue = Number(Limit.Value);
 
 		return { Limit, Value: flValue, Step: flStep };
-	}).filter((Entry) => (Entry.Limit.Exists === true) && Number.isFinite(Entry.Value) && (Entry.Value > 0) && Number.isFinite(Entry.Value + Entry.Step) && (Entry.Step > 0));
+	}).filter((Entry) => (Entry.Limit.Exists === true) && Number.isFinite(Entry.Value) && (Entry.Value > 0)
+		&& Number.isFinite(Entry.Value + Entry.Step) && (Entry.Step > 0));
 }
 
 function GetMapContinuationChoice(nChangeTime) {
@@ -357,13 +410,17 @@ function ExtendCurrentMap() {
 function StartMapBallot(unClientIndex, vecChoices, nChangeTime, unExcludedIndex, bRunoff = false, bAutomatic = false) {
 	const unDurationSeconds = Math.trunc(Number(g_Options.VoteDuration.Value));
 	const unManualNextMapRevision = g_unManualNextMapRevision;
-	StartVote(unClientIndex, bRunoff ? Phrase("Runoff", "Runoff: choose the next map") : Phrase("ChooseMap", "Choose the next map"), vecChoices.map((Choice) => Choice.Label), {
+	const Question = bRunoff ? Phrase("Runoff", "Runoff: choose the next map") : Phrase("ChooseMap", "Choose the next map");
+	const vecChoiceLabels = vecChoices.map((Choice) => Choice.Label);
+	StartVote(unClientIndex, Question, vecChoiceLabels, {
 		ResolveResult(unIndex, vecCounts) {
 			if (unManualNextMapRevision !== g_unManualNextMapRevision) {
 				return Phrase("MapVoteIgnored", "Map vote result ignored: an administrator selected the next map.");
 			}
 
-			const vecResults = vecChoices.map((Choice, unChoiceIndex) => ({ Choice, Index: unChoiceIndex, Votes: vecCounts[unChoiceIndex] })).filter((Entry) => Entry.Votes > 0).sort((First, Second) => (Second.Votes - First.Votes) || (First.Index - Second.Index));
+			const vecResults = vecChoices.map((Choice, unChoiceIndex) => ({ Choice, Index: unChoiceIndex, Votes: vecCounts[unChoiceIndex] }))
+				.filter((Entry) => Entry.Votes > 0)
+				.sort((First, Second) => (Second.Votes - First.Votes) || (First.Index - Second.Index));
 			if (vecResults.length === 0) {
 				const vecValidMaps = vecChoices.map((Choice) => Choice.Map).filter((strMap) => (strMap !== null) && IsMapValid(strMap));
 				if ((Number(g_Options.VoteNoBallots.Value) === 1) && (vecValidMaps.length > 0) && !HasPendingMapChange()) {
@@ -384,7 +441,10 @@ function StartMapBallot(unClientIndex, vecChoices, nChangeTime, unExcludedIndex,
 
 			if (!bRunoff && RunnerUp && (Number(g_Options.VoteRunoff.Value) === 1) && ((100 * Winner.Votes) < (unTotalVotes * flRunoffPercent))) {
 				StartMapBallot(unIndex, [Winner.Choice, RunnerUp.Choice], nChangeTime, unExcludedIndex, true, bAutomatic);
-				return (unRecipientIndex) => Translate(unRecipientIndex, "RunoffChoices", "Map vote runoff: {First} or {Second}.", { First: RenderPhrase(unRecipientIndex, Winner.Choice.Label), Second: RenderPhrase(unRecipientIndex, RunnerUp.Choice.Label) });
+				return (unRecipientIndex) => Translate(unRecipientIndex, "RunoffChoices", "Map vote runoff: {First} or {Second}.", {
+					First: RenderPhrase(unRecipientIndex, Winner.Choice.Label),
+					Second: RenderPhrase(unRecipientIndex, RunnerUp.Choice.Label),
+				});
 			}
 
 			if (Winner.Choice === g_KeepMapChoice) {
@@ -417,8 +477,8 @@ function FillRandomMapChoices(vecMaps, vecCandidates, unLimit) {
 
 function SelectRotationVoteMaps(unLimit) {
 	const strCurrent = GetMapName()?.toLowerCase();
-	const unExclude = Math.trunc(Number(g_Options.VoteExclude.Value));
-	const setRecent = new Set(GetPreviousMaps(unExclude).map((strMap) => strMap.toLowerCase()));
+	const unRecentMapLimit = Math.trunc(Number(g_Options.VoteExclude.Value));
+	const setRecentMaps = new Set(GetPreviousMaps(unRecentMapLimit).map((strMap) => strMap.toLowerCase()));
 	const setSeen = new Set([strCurrent]);
 	const vecMaps = [];
 
@@ -446,7 +506,7 @@ function SelectRotationVoteMaps(unLimit) {
 		}
 
 		setSeen.add(strKey);
-		const vecCandidates = setRecent.has(strKey) ? vecRecent : vecAvailable;
+		const vecCandidates = setRecentMaps.has(strKey) ? vecRecent : vecAvailable;
 		vecCandidates.push(strMap);
 	}
 
@@ -457,9 +517,11 @@ function SelectRotationVoteMaps(unLimit) {
 }
 
 function PruneNominations(unExcludedIndex = 0) {
-	const mapUsers = new Map(GetAllPlayers().filter((Player) => Player.Connected && !Player.FakeClient && (Player.Index !== unExcludedIndex)).map((Player) => [Player.Index, Player.UserID]));
+	const mapUserIDsByIndex = new Map(GetAllPlayers()
+		.filter((Player) => Player.Connected && !Player.FakeClient && (Player.Index !== unExcludedIndex))
+		.map((Player) => [Player.Index, Player.UserID]));
 	for (const [strMap, Nomination] of g_mapNominations) {
-		if (!g_vecCycle.includes(strMap) || !IsMapValid(strMap) || ((Nomination.Index !== 0) && (mapUsers.get(Nomination.Index) !== Nomination.UserID))) {
+		if (!g_vecCycle.includes(strMap) || !IsMapValid(strMap) || ((Nomination.Index !== 0) && (mapUserIDsByIndex.get(Nomination.Index) !== Nomination.UserID))) {
 			g_mapNominations.delete(strMap);
 		}
 	}
@@ -468,17 +530,33 @@ function PruneNominations(unExcludedIndex = 0) {
 function CloseNominationMenu(unClientIndex) {
 	const Menu = g_mapNominationMenus.get(unClientIndex);
 	g_mapNominationMenus.delete(unClientIndex);
+
 	Menu?.CloseMenu();
 }
 
 function CloseNominationMenus() {
-	for (const unIndex of [...g_mapNominationMenus.keys()]) {
-		CloseNominationMenu(unIndex);
+	const vecFailures = [];
+
+	for (const unClientIndex of [...g_mapNominationMenus.keys()]) {
+		try {
+			CloseNominationMenu(unClientIndex);
+		} catch (Failure) {
+			vecFailures.push(Failure);
+		}
+	}
+
+	if (vecFailures.length === 1) {
+		throw vecFailures[0];
+	}
+
+	if (vecFailures.length > 1) {
+		throw new AggregateError(vecFailures, "Could not close the nomination menus.");
 	}
 }
 
 function StartRotationVote(unClientIndex, nChangeTime, unExcludedIndex = 0, bAutomatic = false) {
 	PruneNominations(unExcludedIndex);
+
 	const ContinuationChoice = GetMapContinuationChoice(nChangeTime);
 	const vecMaps = SelectRotationVoteMaps(GetRotationVoteMapLimit(ContinuationChoice));
 	if (vecMaps.length < g_unMinimumVoteMaps) {
@@ -497,15 +575,16 @@ function StartRotationVote(unClientIndex, nChangeTime, unExcludedIndex = 0, bAut
 }
 
 function ScheduleQueuedMapVote(Request) {
-	const Delay = new TickDelay(g_flMapVoteRetrySeconds, () => {
-		if ((g_QueuedMapVote !== Request) || (Request.Delay !== Delay)) {
+	const DelayTimer = new Delay(g_flMapVoteRetrySeconds, () => {
+		if ((g_QueuedMapVote !== Request) || (Request.Delay !== DelayTimer)) {
 			return;
 		}
 
 		g_QueuedMapVote = null;
 
 		const { Index: unClientIndex, UserID: unUserID, Chat: bChat } = Request;
-		if ((unClientIndex !== 0) && !GetAllPlayers().some((Player) => Player.Connected && (Player.Index === unClientIndex) && (Player.UserID === unUserID))) {
+		if ((unClientIndex !== 0)
+			&& !GetAllPlayers().some((Player) => Player.Connected && (Player.Index === unClientIndex) && (Player.UserID === unUserID))) {
 			return;
 		}
 
@@ -533,7 +612,7 @@ function ScheduleQueuedMapVote(Request) {
 		}
 	}, [], true);
 
-	Request.Delay = Delay;
+	Request.Delay = DelayTimer;
 	g_QueuedMapVote = Request;
 }
 
@@ -559,12 +638,12 @@ function RequestMapVote(unClientIndex, vecArguments, bChat) {
 		return null;
 	}
 
-	const Player = GetAllPlayers().find((Target) => Target.Connected && (Target.Index === unClientIndex));
-	if ((unClientIndex !== 0) && !Player) {
+	const Initiator = GetAllPlayers().find((Target) => Target.Connected && (Target.Index === unClientIndex));
+	if ((unClientIndex !== 0) && !Initiator) {
 		throw CommandFailure("PlayerDisconnected", "The vote initiator is no longer connected.");
 	}
 
-	ScheduleQueuedMapVote({ Index: unClientIndex, UserID: Player?.UserID ?? 0, Chat: bChat, Delay: null });
+	ScheduleQueuedMapVote({ Index: unClientIndex, UserID: Initiator?.UserID ?? 0, Chat: bChat, Delay: null });
 
 	return Phrase("MapVoteQueued", "Map vote queued until the current vote ends.");
 }
@@ -580,9 +659,15 @@ function ResetTimeLeftRounds() {
 }
 
 function ResetMapRotation() {
+	const vecFailures = [];
 	g_mapNominations.clear();
 	g_mapRockers.clear();
-	CloseNominationMenus();
+
+	try {
+		CloseNominationMenus();
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
 
 	g_flMapStarted = null;
 	g_bMapLoadedLate = false;
@@ -599,9 +684,9 @@ function ResetMapRotation() {
 	ResetMapVoteScores();
 	ResetTimeLeftRounds();
 
-	CancelRandomNextMap();
-	CancelAutomaticVoteCheck();
-	CancelQueuedMapVote();
+	CancelPendingMapTimers(vecFailures);
+
+	ThrowMapCleanupFailures(vecFailures, "Could not reset all map rotation resources.");
 }
 
 function GetMapTimeRemaining() {
@@ -617,10 +702,17 @@ function GetMapTimeRemaining() {
 			return Phrase("MapTimeElapsed", "The map time limit has elapsed.");
 		}
 
-		vecLimits.push(Phrase("MapTimeRemaining", "Approximate map time remaining: {Minutes}m {Seconds}s.", { Minutes: Math.floor(unSeconds / g_unSecondsPerMinute), Seconds: unSeconds % g_unSecondsPerMinute }));
+		vecLimits.push(Phrase("MapTimeRemaining", "Approximate map time remaining: {Minutes}m {Seconds}s.", {
+			Minutes: Math.floor(unSeconds / g_unSecondsPerMinute),
+			Seconds: unSeconds % g_unSecondsPerMinute,
+		}));
 	}
 
-	for (const [strName, strKey, strLabel] of [["mp_maxrounds", g_bMapLoadedLate ? "RoundLimit" : "RoundsLeft", g_bMapLoadedLate ? "Round limit" : "Rounds remaining"], ["mp_winlimit", "WinLimit", "Win limit"], ["mp_fraglimit", "FragLimit", "Frag limit"]]) {
+	for (const [strName, strKey, strLabel] of [
+		["mp_maxrounds", g_bMapLoadedLate ? "RoundLimit" : "RoundsLeft", g_bMapLoadedLate ? "Round limit" : "Rounds remaining"],
+		["mp_winlimit", "WinLimit", "Win limit"],
+		["mp_fraglimit", "FragLimit", "Frag limit"],
+	]) {
 		const Limit = FindConVar(strName);
 		const nValue = Math.trunc(Number(Limit.Value));
 		if ((Limit.Exists === true) && (nValue > 0) && Number.isFinite(nValue)) {
@@ -632,15 +724,16 @@ function GetMapTimeRemaining() {
 	return (vecLimits.length > 0) ? JoinPhrases(vecLimits) : Phrase("NoMapTime", "No map time limit is available.");
 }
 
-function ScheduleMapTimeAnnouncement(flNow) {
+function RefreshMapTimeAnnouncementSchedule(flNow = null) {
 	const flInterval = Number(g_Options.TimeLeftInterval.Value);
 	const flActiveInterval = (Number.isFinite(flInterval) && (flInterval >= 1)) ? flInterval : 0;
-	if (flActiveInterval === g_flTimeLeftAnnouncementInterval) {
-		return;
+	const flCurrentTime = (flActiveInterval > 0) ? (flNow ?? GetServerTime()) : null;
+	if (flActiveInterval !== g_flTimeLeftAnnouncementInterval) {
+		g_flTimeLeftAnnouncementInterval = flActiveInterval;
+		g_flNextTimeLeftAnnouncement = (flCurrentTime !== null) ? (flCurrentTime + flActiveInterval) : null;
 	}
 
-	g_flTimeLeftAnnouncementInterval = flActiveInterval;
-	g_flNextTimeLeftAnnouncement = (flActiveInterval > 0) ? (flNow + flActiveInterval) : null;
+	return flCurrentTime;
 }
 
 function AnnounceMapTime() {
@@ -648,10 +741,8 @@ function AnnounceMapTime() {
 		return;
 	}
 
-	const flNow = GetServerTime();
-	ScheduleMapTimeAnnouncement(flNow);
-
-	if ((g_flNextTimeLeftAnnouncement === null) || (flNow < g_flNextTimeLeftAnnouncement)) {
+	const flNow = RefreshMapTimeAnnouncementSchedule();
+	if ((flNow === null) || (g_flNextTimeLeftAnnouncement === null) || (flNow < g_flNextTimeLeftAnnouncement)) {
 		return;
 	}
 
@@ -666,7 +757,8 @@ function AnnounceMapTime() {
 }
 
 function CanCheckAutomaticVote() {
-	return (g_flMapStarted !== null) && (Number(g_Options.Chooser.Value) === 1) && (FindConVar("nextlevel").Exists === true) && (GetChosenMap() === null);
+	return (g_flMapStarted !== null) && (Number(g_Options.Chooser.Value) === 1)
+		&& (FindConVar("nextlevel").Exists === true) && (GetChosenMap() === null);
 }
 
 function GetPositiveMapLimit(strConVarName) {
@@ -697,7 +789,8 @@ function GetAutomaticVoteTriggers(vecPlayers) {
 	const flFragLimit = GetPositiveMapLimit("mp_fraglimit");
 	if ((flFragLimit !== null) && (g_mapFragScorers.size > 0)) {
 		for (const Player of vecPlayers) {
-			if (Player.Connected && (g_mapFragScorers.get(Player.Index) === Player.UserID) && (Player.Frags >= (flFragLimit - unFragLead))) {
+			if (Player.Connected && (g_mapFragScorers.get(Player.Index) === Player.UserID)
+				&& (Player.Frags >= (flFragLimit - unFragLead))) {
 				setTriggers.add(`frag:${Player.UserID}:${Player.Frags}:${flFragLimit}:${unFragLead}`);
 			}
 		}
@@ -717,16 +810,17 @@ function GetAutomaticVoteTriggers(vecPlayers) {
 
 function ScheduleAutomaticVote() {
 	if (!g_AutomaticVote && CanCheckAutomaticVote()) {
-		const Delay = new TickDelay(g_flAutomaticVoteCheckSeconds, () => {
-			if (g_AutomaticVote !== Delay) {
+		const DelayTimer = new Delay(g_flAutomaticVoteCheckSeconds, () => {
+			if (g_AutomaticVote !== DelayTimer) {
 				return;
 			}
 
 			g_AutomaticVote = null;
+
 			CheckAutomaticVote();
 		}, [], true);
 
-		g_AutomaticVote = Delay;
+		g_AutomaticVote = DelayTimer;
 	}
 }
 
@@ -745,7 +839,9 @@ function CheckAutomaticVote() {
 		}
 	}
 
-	if ((setTriggers.size === g_setUsedAutomaticVoteTriggers.size) || HasPendingMapChange() || IsVoteActive() || g_QueuedMapVote || (g_vecCycle.filter((strMap) => (strMap !== strCurrent) && IsMapValid(strMap)).length < g_unMinimumVoteMaps) || !vecPlayers.some((Player) => Player.Connected && !Player.FakeClient)) {
+	if ((setTriggers.size === g_setUsedAutomaticVoteTriggers.size) || HasPendingMapChange() || IsVoteActive() || g_QueuedMapVote
+		|| (g_vecCycle.filter((strMap) => (strMap !== strCurrent) && IsMapValid(strMap)).length < g_unMinimumVoteMaps)
+		|| !vecPlayers.some((Player) => Player.Connected && !Player.FakeClient)) {
 		ScheduleAutomaticVote();
 		return;
 	}
@@ -778,7 +874,10 @@ function RecoverFailedNextMap(strMap) {
 
 	const strCurrentMap = GetMapName()?.toLowerCase();
 	const nFailedMapIndex = g_vecCycle.findIndex((strMap) => strMap.toLowerCase() === strFailedMap);
-	const vecCandidates = [...g_vecCycle.slice(nFailedMapIndex + 1), ...g_vecCycle.slice(0, nFailedMapIndex + 1)];
+	const vecCandidates = [
+		...g_vecCycle.slice(nFailedMapIndex + 1),
+		...g_vecCycle.slice(0, nFailedMapIndex + 1),
+	];
 	const strFallback = vecCandidates.find((strMap) => {
 		const strNormalizedMap = strMap.toLowerCase();
 
@@ -813,14 +912,15 @@ function HandleChangeLevelFailure(Event) {
 
 function InitializeMapRotation(bLateLoad) {
 	ResetMapRotation();
+
 	g_flMapStarted = GetServerTime();
 	g_bMapLoadedLate = bLateLoad;
-	ScheduleMapTimeAnnouncement(g_flMapStarted);
+	RefreshMapTimeAnnouncementSchedule(g_flMapStarted);
 
 	try {
 		g_vecCycle = ReadCycle();
 	} catch (Failure) {
-		LogWarning(`Could not load the map cycle: ${Failure.message} Keeping the previous list.`);
+		LogWarning(`Could not load the map cycle: ${Failure?.message ?? "Unknown error."} Keeping the previous list.`);
 	}
 
 	const strCurrent = GetMapName();
@@ -854,20 +954,20 @@ function RecordMapVoteRound(Event) {
 
 	++g_unTimeLeftCompletedRounds;
 
-	const nFirstPlayingTeamIndex = 2;
+	const unFirstPlayingTeamIndex = 2;
 	const strWinnerKey = bWinPanel ? "winning_team" : ((strName === "round_win") ? "team" : "winner");
 	const nWinner = Event.GetEventInteger(strWinnerKey);
-	if (!bWinPanel && (nWinner < nFirstPlayingTeamIndex)) {
+	if (!bWinPanel && (nWinner < unFirstPlayingTeamIndex)) {
 		return;
 	}
 
 	++g_unCompletedRounds;
 
-	if (nWinner >= nFirstPlayingTeamIndex) {
-		const nRedWinPanelTeamIndex = 2;
-		const nBlueWinPanelTeamIndex = 3;
+	if (nWinner >= unFirstPlayingTeamIndex) {
+		const unRedWinPanelTeamIndex = 2;
+		const unBlueWinPanelTeamIndex = 3;
 		const unPreviousWins = g_mapTeamWins.get(nWinner) ?? 0;
-		const strScoreKey = (nWinner === nRedWinPanelTeamIndex) ? "red_score" : ((nWinner === nBlueWinPanelTeamIndex) ? "blue_score" : "");
+		const strScoreKey = (nWinner === unRedWinPanelTeamIndex) ? "red_score" : ((nWinner === unBlueWinPanelTeamIndex) ? "blue_score" : "");
 		const nScore = (bWinPanel && strScoreKey) ? Event.GetEventInteger(strScoreKey, -1) : -1;
 		g_mapTeamWins.set(nWinner, (nScore >= 0) ? nScore : (unPreviousWins + 1));
 	}
@@ -923,8 +1023,9 @@ function GetMapNominationReason(strMap) {
 		return Phrase("CurrentMapLabel", "Current map");
 	}
 
-	const unExclude = Math.trunc(Number(g_Options.NominationHistoryLength.Value));
-	if ((Number(g_Options.NominationExcludeOld.Value) === 1) && GetPreviousMaps(unExclude).some((strPreviousMap) => strPreviousMap.toLowerCase() === strMapKey)) {
+	const unRecentMapLimit = Math.trunc(Number(g_Options.NominationHistoryLength.Value));
+	if ((Number(g_Options.NominationExcludeOld.Value) === 1)
+		&& GetPreviousMaps(unRecentMapLimit).some((strPreviousMap) => strPreviousMap.toLowerCase() === strMapKey)) {
 		return Phrase("RecentlyPlayed", "Recently played");
 	}
 
@@ -937,6 +1038,7 @@ function GetMapNominationReason(strMap) {
 
 function StoreNomination(Player, strMap) {
 	PruneNominations();
+
 	const Reason = GetMapNominationReason(strMap);
 	if (Reason) {
 		throw new CommandError((unIndex) => {
@@ -950,9 +1052,10 @@ function StoreNomination(Player, strMap) {
 	if (Previous) {
 		// Replacing a nomination keeps its place in the vote.
 		const [strPrevious] = Previous;
-		const vecEntries = [...g_mapNominations].map(([strName, Nomination]) => [(strName === strPrevious) ? strMap : strName, Nomination]);
+		const vecNominations = [...g_mapNominations].map(([strName, Nomination]) => [(strName === strPrevious) ? strMap : strName, Nomination]);
 		g_mapNominations.clear();
-		for (const [strName, Nomination] of vecEntries) {
+
+		for (const [strName, Nomination] of vecNominations) {
 			g_mapNominations.set(strName, Nomination);
 		}
 
@@ -983,12 +1086,12 @@ function OpenNominationMenu(Player, vecMaps) {
 		}
 
 		try {
-			const Current = RequireNominationPlayer(unClientIndex);
-			if (Current.UserID !== Player.UserID) {
+			const CurrentPlayer = RequireNominationPlayer(unClientIndex);
+			if (CurrentPlayer.UserID !== Player.UserID) {
 				return;
 			}
 
-			const Response = StoreNomination(Current, strMap);
+			const Response = StoreNomination(CurrentPlayer, strMap);
 			if (Response) {
 				Reply(unClientIndex, Response, true);
 			}
@@ -1023,7 +1126,8 @@ function OpenNominationMenu(Player, vecMaps) {
 
 	for (const strMap of vecMaps) {
 		const Reason = GetMapNominationReason(strMap);
-		Menu.AppendMenuItem(new Option(Reason ? `${strMap} (${RenderPhrase(Player.Index, Reason)})` : strMap, strMap, { Selectable: Reason === null }));
+		const strLabel = Reason ? `${strMap} (${RenderPhrase(Player.Index, Reason)})` : strMap;
+		Menu.AppendMenuItem(new Option(strLabel, strMap, { Selectable: Reason === null }));
 	}
 
 	g_mapNominationMenus.set(Player.Index, Menu);
@@ -1033,7 +1137,14 @@ function OpenNominationMenu(Player, vecMaps) {
 			throw CommandFailure("MenuUnavailable", "The game could not display the nomination menu. Specify a map name instead.");
 		}
 	} catch (Failure) {
-		CloseNominationMenu(Player.Index);
+		if (g_mapNominationMenus.get(Player.Index) === Menu) {
+			try {
+				CloseNominationMenu(Player.Index);
+			} catch (CleanupFailure) {
+				throw new AggregateError([Failure, CleanupFailure], "Nomination menu delivery and cleanup failed.");
+			}
+		}
+
 		throw Failure;
 	}
 }
@@ -1052,9 +1163,9 @@ function NominateMap(unClientIndex, vecArguments) {
 		return null;
 	}
 
-	const strExact = g_vecCycle.find((strMap) => strMap.toLowerCase() === strQuery);
-	if (strExact) {
-		return StoreNomination(Player, strExact);
+	const strExactMap = g_vecCycle.find((strMap) => strMap.toLowerCase() === strQuery);
+	if (strExactMap) {
+		return StoreNomination(Player, strExactMap);
 	}
 
 	const vecMatches = g_vecCycle.filter((strMap) => strMap.toLowerCase().includes(strQuery));
@@ -1091,6 +1202,7 @@ function ForceMapNomination(unClientIndex, vecArguments) {
 	}
 
 	g_mapNominations.set(strMap, { Index: 0, UserID: 0 });
+
 	const unLimit = GetRotationVoteMapLimit(GetMapContinuationChoice(g_MapChangeTime.MapEnd));
 	while (g_mapNominations.size > unLimit) {
 		g_mapNominations.delete(g_mapNominations.keys().next().value);
@@ -1143,8 +1255,8 @@ function GetRockTheVoteRestriction() {
 
 function GetRockTheVotePopulation(unExcludedIndex = 0) {
 	const vecPlayers = GetAllPlayers().filter((Player) => Player.Connected && !Player.FakeClient && (Player.Index !== unExcludedIndex));
-	const unMinimum = Math.trunc(Number(g_Options.RTVMinimumPlayers.Value));
-	const unRequired = (vecPlayers.length < unMinimum) ? Infinity : Math.max(1, Math.ceil(vecPlayers.length * Number(g_Options.RTVNeeded.Value)));
+	const unMinimumPlayers = Math.trunc(Number(g_Options.RTVMinimumPlayers.Value));
+	const unRequired = (vecPlayers.length < unMinimumPlayers) ? Infinity : Math.max(1, Math.ceil(vecPlayers.length * Number(g_Options.RTVNeeded.Value)));
 	const unRockedCount = vecPlayers.filter((Player) => g_mapRockers.get(Player.Index) === Player.UserID).length;
 
 	return { Players: vecPlayers, Count: unRockedCount, Required: unRequired };
@@ -1167,8 +1279,14 @@ function StartRockTheVote(unExcludedIndex = 0) {
 }
 
 function ForgetMapVoter(unClientIndex) {
+	const vecFailures = [];
+
 	if (g_QueuedMapVote?.Index === unClientIndex) {
-		CancelQueuedMapVote();
+		try {
+			CancelQueuedMapVote();
+		} catch (Failure) {
+			vecFailures.push(Failure);
+		}
 	}
 
 	g_mapFragScorers.delete(unClientIndex);
@@ -1179,8 +1297,15 @@ function ForgetMapVoter(unClientIndex) {
 		}
 	}
 
-	CloseNominationMenu(unClientIndex);
+	try {
+		CloseNominationMenu(unClientIndex);
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
+
 	g_mapRockers.delete(unClientIndex);
+
+	ThrowMapCleanupFailures(vecFailures, "Could not clear all map vote state for the disconnected player.");
 
 	if (GetRockTheVoteRestriction() === null) {
 		const Population = GetRockTheVotePopulation(unClientIndex);
@@ -1219,6 +1344,7 @@ function RockTheVote(unClientIndex) {
 	}
 
 	g_mapRockers.set(unClientIndex, CurrentPlayer.UserID);
+
 	const unCount = Population.Count + 1;
 	const Progress = Phrase("RTVProgress", "{Player} rocked the vote: {Count}/{Total}.", { Player: CurrentPlayer.Name, Count: unCount, Total: Population.Required });
 
@@ -1256,6 +1382,7 @@ function RegisterMapRotationCommands() {
 	const unMaximumVoteDurationSeconds = 255;
 	const unMaximumTimeLeftIntervalSeconds = 1_800;
 	const unMaximumRTVPlayerThreshold = 255;
+
 	g_Options = {
 		MapCycleFile: CreateConVar("sjs_mapcyclefile", "", "Map cycle file relative to the game directory or cfg; * uses installed maps, empty uses the engine setting."),
 		NextMap: CreateConVar("sjs_nextmap_enabled", "0", "Automatically set the next sequential map.", 0, 0, 1),
@@ -1312,6 +1439,7 @@ function RegisterMapRotationCommands() {
 
 		return bChat ? Phrase("ConsoleOutput", "See console for map history.") : null;
 	});
+
 	DefineCommand("setnextmap", "map", "<map>", SetManualNextMap);
 	DefineCommand("mapvote", "vote", "", RequestMapVote);
 	DefineCommand("nominate", null, "[map]", NominateMap, false, null, "Only connected players can nominate maps.");

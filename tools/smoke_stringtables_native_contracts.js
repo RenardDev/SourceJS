@@ -106,7 +106,8 @@ function CheckContracts(strSource) {
 			g_Assert.equal(strDefinition.split(strGuard).length - 1, Boundary.Guards, Boundary.Name + ": complete exception-state checks.");
 		}
 
-		for (const vecMatch of strDefinition.slice(nFrame).matchAll(/^(\t{3,})if \([^\n]+\) \{\n((?:\1\t[^\n]*\n)+)\1\}/gm)) {
+		const GuardPattern = /^(\t{3,})if \([^\n]+(?:\n\1\t(?:&&|\|\|) [^\n]+)*\) \{\n((?:\1\t[^\n]*\n)+)\1\}/gm;
+		for (const vecMatch of strDefinition.slice(nFrame).matchAll(GuardPattern)) {
 			if (vecMatch[0].includes("StringTableFailure.HasCaught()")) {
 				g_Assert(vecMatch[0].includes(strRethrow), Boundary.Name + ": preserve guarded V8 failures.");
 			}
@@ -126,7 +127,9 @@ function CheckContracts(strSource) {
 	g_Assert(strRead.indexOf("strValueOut.swap(strParsedValue);") > strRead.indexOf("strParsedValue.find("));
 
 	const strUserDataTarget = GetDefinition(strSource, "ReadStringUserDataTarget");
-	g_Assert(strUserDataTarget.includes("!CallbackInformation[1]->IsInt32()"));
+	g_Assert(strUserDataTarget.includes("kTableNameArgumentIndex = 0;"));
+	g_Assert(strUserDataTarget.includes("kStringIndexArgumentIndex = 1;"));
+	g_Assert(strUserDataTarget.includes("!CallbackInformation[kStringIndexArgumentIndex]->IsInt32()"));
 	g_Assert(strUserDataTarget.includes("(nStringIndex >= 0) && (nStringIndex < pStringTable->GetNumStrings())"));
 
 	const strGetUserData = GetDefinition(strSource, "GetStringUserDataCallback");
@@ -156,6 +159,7 @@ function CheckContracts(strSource) {
 	}
 
 	const strInstall = GetDefinition(strSource, "InstallStringTablesTableProperty");
+	g_Assert(strInstall.includes("MakeString(pIsolate, pszPropertyName, v8::NewStringType::kInternalized)"));
 	g_Assert(strInstall.includes("static_cast<v8::PropertyAttribute>(v8::ReadOnly | v8::DontDelete)"));
 	g_Assert(strInstall.includes("v8::Int32::New(pIsolate, static_cast<int>(TableProperty))"));
 	g_Assert(strInstall.includes("SetNativeDataProperty(LocalContext, LocalPropertyNameString, GetStringTablesTableProperty, nullptr, LocalStringTablePropertyValue, kPropertyAttributes).FromMaybe(false)"));
@@ -192,7 +196,7 @@ function CheckContracts(strSource) {
 	const strFind = GetDefinition(strSource, "FindStringTableCallback");
 	g_Assert(strFind.includes("if (LocalStringTableObject.IsEmpty() || StringTableFailure.HasCaught()"));
 
-	const strGet = GetDefinition(strSource, "GetStringCallback");
+	const strGet = GetDefinition(strSource, "GetStringCallback").replace(/\n\t+(?=\|\|)/g, " ");
 	g_Assert(strGet.includes("if (!GetInt32Argument(pIsolate, LocalContext, LocalStringTableStringIndexValue, kStringTableStringIndexArgumentErrorMessage, nStringTableStringIndex) || StringTableFailure.HasCaught()"));
 	g_Assert(strGet.includes("if ((nStringTableStringIndex < kFirstStringTableStringIndex) || (nStringTableStringIndex >= nStringTableStringCount)) {\n\t\t\t\tCallbackInformation.GetReturnValue().Set(v8::Null(pIsolate));\n\t\t\t\treturn;\n\t\t\t}"));
 	g_Assert(strGet.includes("MakeString(pIsolate, pStringTable->GetString(nStringTableStringIndex))"));
@@ -673,6 +677,7 @@ for (const Mutation of [
 	{ Name: "GetStringTablesTableProperty", Old: "!LocalPropertyDataValue->IsInt32()", New: "false" },
 	{ Name: "GetStringTablesTableProperty", Old: "v8::kEmbedderDataTypeTagDefault", New: "0" },
 	{ Name: "InstallStringTablesTableProperty", Old: "v8::ReadOnly | v8::DontDelete", New: "v8::ReadOnly" },
+	{ Name: "InstallStringTablesTableProperty", Old: "v8::NewStringType::kInternalized", New: "v8::NewStringType::kNormal" },
 	{ Name: "InstallStringTablesTableProperty", Old: "static_cast<int>(TableProperty)", New: "0" },
 	{ Name: "InstallStringTablesTableProperty", Old: "GetStringTablesTableProperty, nullptr, LocalStringTablePropertyValue, kPropertyAttributes", New: "GetStringTablesTableProperty, nullptr" },
 	{ Name: "InstallStringTablesTableProperty", Old: "if (!bPropertyInstalled ||", New: "if (" },

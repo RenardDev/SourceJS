@@ -90,9 +90,42 @@ function VerifyAnimation() {
 	const Entity = { Index: 4 };
 	const FirstHitbox = { Bone: 0, Name: "First", Group: 8, Mins: new Vector(0, 0, 0), Maxs: new Vector(2, 4, 6) };
 	const SecondHitbox = { Bone: 0, Name: "Second", Group: 9, Mins: new Vector(2, 0, 0), Maxs: new Vector(4, 4, 6) };
+	const RootBone = { Name: "RootBone", Parent: -1 };
+	const vecHitboxes = [FirstHitbox, SecondHitbox];
+	let unBoneEnumerations = 0;
+	let unHitboxEnumerations = 0;
+	let unBoneReads = 0;
+	let unHitboxReads = 0;
+	const HitboxSet = {
+		HitboxCount: vecHitboxes.length,
+		Hitboxes() {
+			++unHitboxEnumerations;
+			if (this.HitboxCount < 0) {
+				throw new Error("Invalid native hitbox count.");
+			}
+
+			return vecHitboxes;
+		},
+		GetHitbox(unIndex) {
+			++unHitboxReads;
+			return vecHitboxes[unIndex] ?? null;
+		},
+	};
 	const Header = {
-		Bones: () => [{ Name: "RootBone", Parent: -1 }],
-		GetHitboxSet: (unIndex) => (unIndex === 1) ? { Hitboxes: () => [FirstHitbox, SecondHitbox] } : null,
+		BoneCount: 1,
+		Bones() {
+			++unBoneEnumerations;
+			if (this.BoneCount < 0) {
+				throw new Error("Invalid native bone count.");
+			}
+
+			return [RootBone];
+		},
+		GetBone(unIndex) {
+			++unBoneReads;
+			return (unIndex === 0) ? RootBone : null;
+		},
+		GetHitboxSet: (unIndex) => (unIndex === 1) ? HitboxSet : null,
 		Attachments: () => [{ Name: "Eyes", LocalBone: 0 }],
 	};
 	const mapProperties = new Map([["m_nHitboxSet", 1], ["m_nSequence", 0], ["m_flCycle", 0], ["m_flPlaybackRate", 1], [32, 0.5]]);
@@ -126,6 +159,8 @@ function VerifyAnimation() {
 	Assert.deepEqual(Animation.FindHitboxesByGroup(Entity, 0), []);
 
 	const Bounds = Animation.GetHitbox(Entity, vecMatches[0].Index, vecMatches[0].Set);
+	Assert.equal(unHitboxEnumerations, 3);
+	Assert.equal(unHitboxReads, 1);
 	Assert.deepEqual(Bounds.Center, { X: 98, Y: 203, Z: 303 });
 	Assert.equal(Bounds.Tick, 313);
 	Assert.equal(Bounds.Set, 1);
@@ -134,7 +169,26 @@ function VerifyAnimation() {
 	Assert.notEqual(Bounds.Mins, SecondHitbox.Mins);
 	Assert.equal(Animation.GetHitbox(Entity, "Absent"), null);
 	Assert.equal(Animation.GetHitbox(Entity, 0, 0), null);
+	Assert.equal(Animation.GetHitbox(Entity, 2), null);
+	Assert.equal(Animation.GetHitbox(Entity, -0).Index, 0);
+	Assert.equal(unHitboxEnumerations, 4);
+	Assert.equal(unHitboxReads, 3);
+
+	Assert.equal(Animation.GetBone(Entity, -0).Index, 0);
+	Assert.equal(Animation.GetBone(Entity, 1), null);
+	Assert.equal(unBoneEnumerations, 0);
+	Assert.equal(unBoneReads, 2);
 	Assert.equal(Animation.GetBone(Entity, "RootBone").Angles.Yaw, 90);
+	Assert.equal(unBoneEnumerations, 1);
+	Assert.throws(() => Animation.GetBone(Entity, -1), RangeError);
+	Assert.throws(() => Animation.GetHitbox(Entity, -1, null), RangeError);
+	Header.BoneCount = -1;
+	HitboxSet.HitboxCount = -1;
+	Assert.throws(() => Animation.GetBone(Entity, 0), /Invalid native bone count/);
+	Assert.throws(() => Animation.GetHitbox(Entity, 0), /Invalid native hitbox count/);
+	Header.BoneCount = 1;
+	HitboxSet.HitboxCount = vecHitboxes.length;
+
 	Assert.equal(Animation.GetAttachment(Entity, "Eyes").Position.Z, 300);
 	Assert.equal(Animation.FindSequencesByActivity(Entity, 7).length, 1);
 	Assert.equal(Animation.GetPoseParameter(Entity, "Yaw").Value, 0);

@@ -1,0 +1,7 @@
+{
+	"Name": "view-angle-ray",
+	"Entry": "index.js",
+	"Version": "0.4.0",
+	"Author": "RenardDev",
+	"Description": "Draws a private world-space beam from the view angles in each player's user command."
+}

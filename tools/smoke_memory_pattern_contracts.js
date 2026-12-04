@@ -48,7 +48,7 @@ const g_strHelpers = [
 const g_vecMutations = [
 	{ Name: "HexLetterValueWrong", Old: "kHexLetterBaseValue = 0xA;", New: "kHexLetterBaseValue = 0xB;" },
 	{ Name: "NibblesReversed", Old: "(nHighDigitValue << kNibbleBitCount) | nLowDigitValue", New: "(nLowDigitValue << kNibbleBitCount) | nHighDigitValue" },
-	{ Name: "InvalidLowDigitAccepted", Old: "nLowDigitValue < 0x0", New: "false" },
+	{ Name: "InvalidLowDigitAccepted", Old: "nLowDigitValue < 0", New: "false" },
 	{ Name: "WildcardFlagLost", Old: "AppendPatternByte(kWildcardByteValue, true);", New: "AppendPatternByte(kWildcardByteValue, false);" },
 	{ Name: "WildcardRunNotCollapsed", Old: "while ((unPatternOffset < unPatternLength) && IsWildcardCharacter(strBytePattern[unPatternOffset]))", New: "if ((unPatternOffset < unPatternLength) && IsWildcardCharacter(strBytePattern[unPatternOffset]))" },
 	{ Name: "OutputNotCommitted", Old: "vecPatternBytesOut.swap(vecParsedPatternBytes);", New: "vecPatternBytesOut.clear();" },

@@ -124,9 +124,11 @@ function AssertPlayerLookupContracts(strSource) {
 	}
 
 	const strCandidates = ExtractFunction(strSource, "void AddPlayerSteamIDCandidates(");
-	g_Assert.ok(strCandidates.includes("SteamID2Stream << \"STEAM_\" << static_cast<int>(SteamID.GetEUniverse())"));
-	g_Assert.ok(strCandidates.includes("SteamID64Stream << SteamIDToUInt64(SteamID);"));
-	g_Assert.ok(strCandidates.includes("SteamID.GetUnAccountInstance() != kSteamID3ImplicitAccountInstance"));
+	g_Assert.ok(strCandidates.includes("const int nUniverse = static_cast<int>(SteamID.GetEUniverse());"));
+	g_Assert.ok(strCandidates.includes('SteamID2Stream << "STEAM_" << nUniverse'));
+	g_Assert.ok(strCandidates.includes("SteamID64Stream << ConvertSteamIDToUInt64(SteamID);"));
+	g_Assert.ok(strCandidates.includes("const std::uint32_t unAccountInstance = SteamID.GetUnAccountInstance();"));
+	g_Assert.ok(strCandidates.includes("unAccountInstance != kSteamID3ImplicitAccountInstance"));
 
 	const nCandidateIndex = strCandidates.indexOf("AddPlayerNetworkIDCandidate(vecNetworkIDCandidates, strRawSteamID)");
 	const nParsingIndex = strCandidates.indexOf("ParseSteamID(");
@@ -137,8 +139,13 @@ function AssertPlayerLookupContracts(strSource) {
 		g_Assert.ok(strQuery.includes("int nEntityIndex = kInvalidEntityIndex;"));
 		g_Assert.match(strQuery, /if \(!GetEntityIndexFromValue\([^\n]+\)\) \{\s*return;/);
 		g_Assert.ok(!strQuery.includes("GetValueIndex("));
-		g_Assert.ok(strQuery.indexOf("GetEntityIndexFromValue(") < strQuery.indexOf("RequirePlayerInformationFromIndex("));
+		const nPlayerLookup = Math.max(strQuery.indexOf("RequirePlayerInformationFromIndex("), strQuery.indexOf("RequireConnectedHumanPlayerEngineServer("));
+		g_Assert.ok(strQuery.indexOf("GetEntityIndexFromValue(") < nPlayerLookup);
 	}
+
+	const strConnectedHumanLookup = ExtractFunction(strSource, "IVEngineServer* RequireConnectedHumanPlayerEngineServer(");
+	g_Assert.match(strConnectedHumanLookup, /RequirePlayerInformationFromIndex\(pIsolate, nEntityIndex, nullptr, pszOperationName\);\s*if \(!pPlayerInformation \|\| !RequireConnectedHumanPlayerInformation\(pIsolate, pPlayerInformation, pszOperationName\)\) \{\s*return nullptr;/);
+	g_Assert.ok(strConnectedHumanLookup.indexOf("return RequireEngineServer(pIsolate, pszOperationName);") > strConnectedHumanLookup.indexOf("!RequireConnectedHumanPlayerInformation("));
 
 	const strConstantGroup = ExtractFunction(strSource, "v8::Local<v8::Object> MakeEntityConstantGroup(");
 	g_Assert.match(strConstantGroup, /if \(!MaybeLocalNativeValue\.ToLocal\(&LocalNativeValue\)\) \{\s*return \{\};/);
@@ -211,7 +218,7 @@ for (const strResult of ["LocalPlayer", "LocalEdict", "LocalBaseEntity", "LocalB
 AssertRegression("void SpawnPlayerCallback(", "!GetEntityIndexFromValue(", "GetEntityIndexFromValue(");
 AssertRegression("void SpawnPlayerCallback(", "Set(true);\n#endif", "Set(true);");
 AssertRegression("void SpawnPlayerCallback(", '" VSERVERTOOLS_INTERFACE_VERSION "', "VSERVERTOOLS001");
-AssertRegression("void AddPlayerSteamIDCandidates(", "SteamID64Stream << SteamIDToUInt64(SteamID)", "SteamID64Stream << static_cast<double>(SteamIDToUInt64(SteamID))");
+AssertRegression("void AddPlayerSteamIDCandidates(", "SteamID64Stream << ConvertSteamIDToUInt64(SteamID)", "SteamID64Stream << static_cast<double>(ConvertSteamIDToUInt64(SteamID))");
 AssertRegression("void AddPlayerSteamIDCandidates(", "AddPlayerNetworkIDCandidate(vecNetworkIDCandidates, strRawSteamID)", "IgnoredPlayerNetworkIDCandidate(vecNetworkIDCandidates, strRawSteamID)");
 
 for (const strName of ["GetPlayerIndexFromUserIDCallback", "GetPlayerFromUserIDCallback", "ConvertPlayerHelperValueCallback", "SpawnPlayerCallback", "GetPlayerIndexFromNameCallback", "GetPlayerIndexFromNetworkIDCallback", "GetEntityCallback", "GetEntityCountCallback", "GetMaximumEntityCountCallback", ...g_vecPlayerQuerySignatures.map(strSignature => strSignature.slice("void ".length, -1))]) {
@@ -225,6 +232,7 @@ for (const strSignature of g_vecPlayerQuerySignatures) {
 	AssertRegression(strSignature, "int nEntityIndex = kInvalidEntityIndex;", "int nEntityIndex = 0;");
 }
 
+AssertRegression("IVEngineServer* RequireConnectedHumanPlayerEngineServer(", "!RequireConnectedHumanPlayerInformation(pIsolate, pPlayerInformation, pszOperationName)", "false");
 AssertRegression("v8::Local<v8::Object> MakeEntityConstantGroup(", "!MaybeLocalNativeValue.ToLocal(&LocalNativeValue)", "false");
 AssertRegression("v8::Local<v8::Object> MakeEntityConstantGroup(", "SetRecordProperty(", "SetValue(");
 AssertRegression("v8::Local<v8::Object> MakeEntityConstantGroup(", "LocalNativeValue->IsUndefined()", "LocalNativeValue->IsNullOrUndefined()");

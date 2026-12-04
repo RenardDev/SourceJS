@@ -1,10 +1,18 @@
 # `require("memory/hooks/messages")`
 
-> AI processing warning: this module installs native engine vtable hooks and exposes mutable user-message buffers. Preserve backend capability checks, exact callback signatures and last-callback cleanup when changing examples.
+> AI navigation: see Runtime model for backend selection, Callback contracts for
+> packet lifetimes, and Examples for registration and cleanup.
 
-`memory/hooks/messages` observes and edits outgoing Source user messages. It supports raw bitbuffer or protobuf callbacks for the selected SDK and a backend-independent decoded `UserMessageHook` for messages implemented by `messages/implementation`.
+`memory/hooks/messages` observes and edits outgoing Source user messages.
+It exposes a raw bitbuffer or protobuf hook class for the selected SDK.
+`UserMessageHook` decodes messages supported by `messages/implementation`
+on either backend.
 
-The module lives at `packages/sourcejs/memory/hooks/messages.js`; vtable hook options and native buffer adapters live in `src/sourcejs/modules/ModuleBindings.cpp`. See [`messages`](messages.md), [`messages/implementation`](messages-implementation.md), [`bitbuffers`](bitbuffers.md) and [`filters/recipients`](filters-recipients.md).
+The module lives at `packages/sourcejs/memory/hooks/messages.js`.
+`src/sourcejs/modules/ModuleBindings.cpp` supplies the native hook options
+and buffer adapters. See [`messages`](messages.md),
+[`messages/implementation`](messages-implementation.md),
+[`bitbuffers`](bitbuffers.md) and [`filters/recipients`](filters-recipients.md).
 
 ## Contents
 
@@ -19,24 +27,34 @@ The module lives at `packages/sourcejs/memory/hooks/messages.js`; vtable hook op
 ## Import
 
 ```js
-const g_MessageHooks = require("memory/hooks/messages");
+const MessageHooks = require("memory/hooks/messages");
 const {
 	HOOK_STATUS,
 	UserMessageHook,
 	UserMessageHookBase,
 	EnsureNativeHooks,
 	Backend,
-} = g_MessageHooks;
+} = MessageHooks;
 
-const g_strSelectedBackend = Backend();
-const g_strRawClassName = (g_strSelectedBackend === "bitbuffer") ? "BitBufferUserMessageHook" : "ProtobufUserMessageHook";
-const g_strUnavailableClassName = (g_strSelectedBackend === "bitbuffer") ? "ProtobufUserMessageHook" : "BitBufferUserMessageHook";
+const strSelectedBackend = Backend();
+if ((strSelectedBackend !== "bitbuffer") && (strSelectedBackend !== "protobuf")) {
+	throw new Error("memory/hooks/messages returned an unsupported backend.");
+}
 
-if ((HOOK_STATUS.Backend !== g_strSelectedBackend) || (typeof UserMessageHook !== "function") || (typeof UserMessageHookBase !== "function") || (typeof EnsureNativeHooks !== "function")) {
+if (
+	(HOOK_STATUS.Backend !== strSelectedBackend)
+	|| (typeof UserMessageHook !== "function")
+	|| (typeof UserMessageHookBase !== "function")
+	|| (typeof EnsureNativeHooks !== "function")
+) {
 	throw new Error("memory/hooks/messages did not expose its mandatory live API.");
 }
 
-if ((typeof g_MessageHooks[g_strRawClassName] !== "function") || Object.hasOwn(g_MessageHooks, g_strUnavailableClassName)) {
+const bUsesBitBuffer = strSelectedBackend === "bitbuffer";
+const strRawClassName = bUsesBitBuffer ? "BitBufferUserMessageHook" : "ProtobufUserMessageHook";
+const strUnavailableClassName = bUsesBitBuffer ? "ProtobufUserMessageHook" : "BitBufferUserMessageHook";
+
+if ((typeof MessageHooks[strRawClassName] !== "function") || Object.hasOwn(MessageHooks, strUnavailableClassName)) {
 	throw new Error("memory/hooks/messages did not match the selected raw backend.");
 }
 ```
@@ -44,18 +62,45 @@ if ((typeof g_MessageHooks[g_strRawClassName] !== "function") || Object.hasOwn(g
 ## Runtime model
 
 - `Backend()` returns exactly `"bitbuffer"` or `"protobuf"` for the selected SDK.
-- A bitbuffer SDK exports `BitBufferUserMessageHook`; a protobuf SDK exports `ProtobufUserMessageHook`. The unavailable raw class is omitted rather than replaced by a stub.
-- `UserMessageHook` is backend-independent. It uses the concrete implementation returned by `messages/implementation.GetUserMessageImplementation(nMessageIndex)`.
-- A message may be selected by a non-empty engine name or safe non-negative index. Construction resolves and stores both `MessageName` and `MessageIndex`.
-- Registering the first callback installs the required native vtable hooks. Disposing the last callback attempts to remove those hooks; normal completion also clears pending bitbuffer state.
-- Failed native removal retains the owned handle and its installed status. When no callbacks remain, another `DisposeUserMessageHook()` call retries cleanup but still returns `false` if it removes no callback. Registration reuses retained, fully configured hooks; incomplete installations must be released before retrying, so no duplicate hooks are created.
-- Bitbuffer cleanup attempts both owned native removals independently and clears transient message state even when removal throws. A single removal failure is rethrown unchanged; multiple failures use `AggregateError` in begin/end order. On either backend, installation rollback preserves the registration failure first and a thrown cleanup failure second in an `AggregateError`; bitbuffer cleanup can itself be an aggregate. Thrown primitives retain their exact values, and failed native handles remain owned for retry. Callback removal can already have completed when cleanup throws: inspect live status instead of treating callback removal as proof that native cleanup completed.
-- Registrations and callback maps belong to the current plugin's isolated JavaScript context. Native hook ownership is also removed when that context unloads.
-- `HOOK_STATUS` is a stable object with realtime getters for this context's retained native-hook handles. The `Installed` flags do not query the native registry or verify that dispatch callbacks are fully configured. Do not copy it when current cleanup ownership matters.
-- `EnsureNativeHooks()` installs the current backend hooks without adding a callback. Pair it with a real registration and disposal so the hooks can be released before plugin unload.
-- The native bridge creates hook-option fields, recipient/buffer snapshot fields, protobuf adapter methods, and their internal binding fields as own writable, enumerable, configurable data properties. Inherited setters and non-writable prototype properties do not intercept their creation. `ObjectAddress` is a borrowed `bigint` address; `Arguments` and recipient `Indices` are dense arrays with own indexed entries. Bitbuffer `Bytes` is a copied `Uint8Array`, not a live native-memory view. These snapshot guarantees do not validate a supplied native address or extend native-object lifetime.
-- Sending examples require an active map and at least one connected player because the engine has no client recipient in the game main menu.
-- The `TextMsg` sending examples also require the selected SDK to export `messages.GetBaseMessageConstants`; SDKs without those constants can still use the import and registration examples.
+- A bitbuffer SDK exports `BitBufferUserMessageHook`. A protobuf SDK exports
+  `ProtobufUserMessageHook`.
+- `UserMessageHook` uses the resolved message index to call
+  `messages/implementation.GetUserMessageImplementation` on either backend.
+  Construction accepts a non-empty engine name or a non-negative safe integer
+  and resolves both `MessageName` and `MessageIndex`.
+- The first registration installs the native hooks. Disposing the last
+  callback attempts to remove them. A failed removal retains the handle and
+  its installed flag. When no callbacks remain, another
+  `DisposeUserMessageHook()` retries native cleanup and returns `false` if it
+  removes no JavaScript callback.
+- Registration reuses retained hooks when fully configured. It must release
+  any incomplete installation before trying again.
+- Bitbuffer cleanup attempts both native removals independently and clears
+  pending message state even when removal throws. It rethrows one thrown
+  value unchanged, including a primitive. If both removals throw, their
+  values appear in begin/end order in `AggregateError.errors`.
+- For either backend, a thrown installation failure precedes a thrown
+  rollback failure in `AggregateError.errors`. The latter can itself be a
+  bitbuffer cleanup aggregate. If a disposal throws, the JavaScript callback
+  may already be gone. Inspect the live installed flags to find handles
+  still owned by the module.
+- Registrations belong to the plugin's isolated JavaScript context.
+  SourceJS also removes native hook ownership when that context unloads.
+- `HOOK_STATUS` exposes getters for this context's currently retained native
+  handles. Read it again after each lifecycle operation. The installed flags
+  describe retention even if dispatch callbacks are partly configured.
+- `EnsureNativeHooks()` installs the selected backend's hooks and returns
+  `undefined` on success. Use a matching registration and disposal when the
+  hooks need to be released before plugin unload.
+- The bridge creates hook option and snapshot fields, protobuf adapter
+  methods and their internal binding fields as own writable, enumerable and
+  configurable data properties. `Arguments` and recipient `Indices` are
+  dense arrays with own indexed entries. Bitbuffer `Bytes` is a copied
+  `Uint8Array`. A borrowed `ObjectAddress` is a `bigint` and stays valid only
+  for the lifetime of the underlying object.
+- Sending examples require an active map and at least one connected player.
+  Examples that send `TextMsg` additionally require the SDK to export
+  `messages.GetBaseMessageConstants`.
 
 ## Exports
 
@@ -81,7 +126,11 @@ function OnBitBufferMessage(Recipients, Reader, Writer) {
 }
 ```
 
-Each raw callback receives a fresh reader over the same live writer, with both cursors reset to bit zero. A writer left at bit zero after the raw callbacks is restored to the original end position before decoded callbacks run. After successful dispatch, final bytes, bit count, cursor and overflow state are written back to the engine buffer.
+Each raw callback receives a fresh reader over the shared working writer.
+Both cursors start at bit zero. If the writer is still at zero after raw
+dispatch, SourceJS restores its original cursor before running decoded
+callbacks. Successful dispatch commits the final bytes, bit count, cursor
+and overflow state to the engine buffer.
 
 ### Protobuf callback
 
@@ -92,7 +141,9 @@ function OnProtobufMessage(Recipients, Buffer) {
 }
 ```
 
-Raw protobuf callbacks run before decoded callbacks and share the same native buffer.
+Raw protobuf callbacks share an adapter to the current native message and run
+before decoded callbacks. Use the adapter only during synchronous dispatch.
+Edits through it take effect on the native message as they happen.
 
 ### Decoded callback
 
@@ -102,27 +153,48 @@ function OnUserMessage(Recipients, Data) {
 }
 ```
 
-When `Data.HasUserMessageChanged()` is true after all decoded callbacks, SourceJS serializes the changed fields back through the active backend. Raw callbacks run first, so decoding observes their edits. Each callback map takes a snapshot immediately before its iteration; removing a callback does not remove it from a snapshot already taken. Callbacks execute synchronously: a returned Promise is not awaited.
+Decoding observes edits made by raw callbacks. After decoded dispatch, SourceJS
+serializes the data through the active backend if
+`Data.HasUserMessageChanged()` returns `true`. For protobuf, it clears the
+native message first and writes the fields represented by the implementation.
+Use a raw protobuf callback when additional fields must survive.
 
-On protobuf, changed decoded data clears the native message before reserialization. Fields not represented by the selected implementation are therefore not preserved. Do not use a decoded hook when those additional fields must survive; use the raw protobuf adapter instead.
+`Recipients` is a JavaScript snapshot. Changing it does not change delivery of
+the current native message. Callbacks execute synchronously, and their return
+values are ignored, including Promises.
+
+Each phase iterates a snapshot of its selected callback set. Removing a
+callback that is already in the snapshot leaves that invocation scheduled for
+the current phase. Protobuf selects both sets before running raw callbacks.
+Bitbuffer looks up the decoded set after the raw phase.
 
 ## Class members
 
 ### `UserMessageHookBase`
 
-The base class can resolve message metadata without a callback, but its abstract `Store` getter prevents direct registration. Use one of the supplied concrete hook classes for registration; a custom subclass must preserve callback-map dispatch and native-hook ownership. Do not mutate `MessageIndex` or `MessageName` after construction: callback maps use the stored `MessageIndex`, while `MessageName` supplies resolved metadata and diagnostics.
+Use `new UserMessageHookBase(UserMessage)` to resolve metadata. Register
+callbacks through a concrete hook class because the base implementation of
+`Store` throws. Treat `MessageIndex` and `MessageName` as read-only after
+construction. The callback maps use the index, and diagnostics use the name.
 
 | Member | Kind | Description |
 | --- | --- | --- |
 | `MessageIndex` | Field | Resolved safe non-negative engine message index. |
 | `MessageName` | Field | Resolved non-empty engine message name. |
-| `Callback` | Live field | Currently registered callback, or `null`. Use registration/disposal methods to change ownership rather than assigning this field. |
+| `Callback` | Live field | Registered callback or `null`. Change it through registration and disposal. |
 | `Store` | Getter | Owning callback map; abstract on the base class. |
 | `RequiredBackend` | Getter | Required raw backend, or `null` for portable hooks. |
-| [`RegisterUserMessageHook(Callback)`](#usermessagehookbaseregisterusermessagehook) | Method | Validates and replaces the current callback, reuses configured native hooks, and returns the callback. Attempts rollback if disposal fails. |
-| [`DisposeUserMessageHook()`](#usermessagehookbasedisposeusermessagehook) | Method | Removes the current callback, attempts to remove unused native hooks even if no callback remains, and returns whether the callback was removed. |
+| [`RegisterUserMessageHook(Callback)`](#usermessagehookbaseregisterusermessagehook) | Method | Registers or replaces a callback and returns that function. |
+| [`DisposeUserMessageHook()`](#usermessagehookbasedisposeusermessagehook) | Method | Removes the callback and releases unused native hooks. Returns whether a callback was removed if cleanup completes. |
 
-Duplicate callbacks and invalid callback ownership are rejected before changing the existing registration. Replacement adds the new callback before disposing the previous one so native hooks remain in use. If disposal throws or reports failure, registration attempts to restore the previous callback and remove the replacement; failed rollback throws an `AggregateError` containing the replacement error and cleanup errors. Custom disposal overrides must preserve the normal callback-store and native-hook ownership contracts.
+Registration rejects duplicates and invalid callback ownership before
+changing the current entry. Replacement appends the new callback before
+disposing the old one so the native hooks remain in use. If disposal fails,
+registration tries to restore the old callback and remove the new one. A
+failed rollback throws an `AggregateError` with the replacement failure
+first, followed by any restoration and removal failures. Custom subclasses
+must preserve callback-map dispatch and native ownership, including when
+overriding disposal.
 
 ### Raw hook classes
 
@@ -132,20 +204,28 @@ The native bitbuffer sender and hook metadata use the same `IVEngineServer::User
 
 ### `UserMessageHook`
 
-`UserMessageHook` uses the portable decoded callback map. Its dispatch path selects the concrete serializer returned by `messages/implementation` for `MessageIndex`.
+`UserMessageHook` uses the decoded callback map on either backend. Dispatch
+looks up the serializer for `MessageIndex`. A message without a supported
+serializer can still be resolved as metadata, but decoded dispatch throws.
 
 ### `HOOK_STATUS`
 
 | Property | Description |
 | --- | --- |
-| `Backend` | Realtime selected backend string. |
+| `Backend` | Current backend string. |
 | `BitBufferBeginInstalled` | Whether this context retains an `IVEngineServer::UserMessageBegin` hook handle. |
 | `BitBufferEndInstalled` | Whether this context retains an `IVEngineServer::MessageEnd` hook handle. |
 | `ProtobufSendInstalled` | Whether this context retains an `IVEngineServer::SendUserMessage` hook handle. |
 
 ## Examples
 
-Run the raw sending examples independently in an otherwise hook-free plugin context. Constructing metadata without a callback makes the hook object available for cleanup even if registration fails. Cleanup checks both callback removal and live native-hook status: `DisposeUserMessageHook()` returning `true` does not prove that native removal succeeded. Each example preserves a single thrown value, aggregates multiple failures in occurrence order, and leaves any retained native handle for its owner to investigate instead of silently treating failed removal as success. Duplicate disposal is checked only after successful cleanup.
+Run the raw sending examples independently in a plugin context with no other
+message hooks. Construct the hook without a callback so you have an object
+to dispose even when registration fails. Check the removal result for
+JavaScript callback ownership and `HOOK_STATUS` for native handles. Each
+example rethrows a single failure unchanged and aggregates multiple failures
+in occurrence order. Examples check repeat disposal only after successful
+cleanup.
 
 ### `BitBufferUserMessageHook`
 
@@ -153,12 +233,12 @@ Register a raw bitbuffer callback only when that class is present on the selecte
 
 ```js
 const { GetBaseMessageConstants, GetUserMessageIndex, SendUserMessage } = require("messages");
-const g_MessageHooks = require("memory/hooks/messages");
+const MessageHooks = require("memory/hooks/messages");
 const { GetAllPlayers } = require("players");
-const { Backend, HOOK_STATUS } = g_MessageHooks;
+const { Backend, HOOK_STATUS } = MessageHooks;
 
 if (Backend() !== "bitbuffer") {
-	if (Object.hasOwn(g_MessageHooks, "BitBufferUserMessageHook")) {
+	if (Object.hasOwn(MessageHooks, "BitBufferUserMessageHook")) {
 		throw new Error("The protobuf build unexpectedly exported the bitbuffer hook class.");
 	}
 
@@ -169,7 +249,13 @@ if (Backend() !== "bitbuffer") {
 	const vecErrors = [];
 	let unCallbackCount = 0;
 
-	if ((Recipient === null) || (Recipient === undefined) || !Number.isSafeInteger(Recipient.Index) || (nMessageIndex < 0)) {
+	if (
+		(Recipient === null)
+		|| (Recipient === undefined)
+		|| !Number.isSafeInteger(Recipient.Index)
+		|| !Number.isSafeInteger(nMessageIndex)
+		|| (nMessageIndex < 0)
+	) {
 		throw new Error("The bitbuffer example requires a connected player and TextMsg.");
 	}
 
@@ -194,6 +280,7 @@ if (Backend() !== "bitbuffer") {
 		Writer.WriteString(strParameter2);
 		Writer.WriteString(strParameter3);
 		Writer.WriteString(strParameter4);
+
 		unCallbackCount += 1;
 	}
 
@@ -201,14 +288,19 @@ if (Backend() !== "bitbuffer") {
 		throw new Error("The bitbuffer sending example requires an otherwise hook-free plugin context.");
 	}
 
-	const Hook = new g_MessageHooks.BitBufferUserMessageHook(nMessageIndex);
+	const Hook = new MessageHooks.BitBufferUserMessageHook(nMessageIndex);
 
 	try {
 		if (Hook.RegisterUserMessageHook(RewriteTextMessage) !== RewriteTextMessage) {
 			throw new Error("The bitbuffer hook did not retain its callback identity.");
 		}
 
-		if ((Hook.MessageIndex !== nMessageIndex) || (Hook.MessageName !== "TextMsg") || (Hook.RequiredBackend !== "bitbuffer") || (Hook.Callback !== RewriteTextMessage)) {
+		if (
+			(Hook.MessageIndex !== nMessageIndex)
+			|| (Hook.MessageName !== "TextMsg")
+			|| (Hook.RequiredBackend !== "bitbuffer")
+			|| (Hook.Callback !== RewriteTextMessage)
+		) {
 			throw new Error("BitBufferUserMessageHook did not retain its resolved registration.");
 		}
 
@@ -220,7 +312,7 @@ if (Backend() !== "bitbuffer") {
 			{ Type: "string", Value: "" },
 			{ Type: "string", Value: "" },
 		], true);
-		if (!bSent || (unCallbackCount !== 1)) {
+		if ((bSent !== true) || (unCallbackCount !== 1)) {
 			throw new Error("The outgoing bitbuffer TextMsg did not pass through the raw hook.");
 		}
 	} catch (CaughtError) {
@@ -236,7 +328,12 @@ if (Backend() !== "bitbuffer") {
 		}
 
 		try {
-			if ((Hook.Callback !== null) || HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled) {
+			if (
+				(Hook.Callback !== null)
+				|| HOOK_STATUS.BitBufferBeginInstalled
+				|| HOOK_STATUS.BitBufferEndInstalled
+				|| HOOK_STATUS.ProtobufSendInstalled
+			) {
 				throw new Error("The bitbuffer example did not finish releasing its hooks.");
 			}
 		} catch (CaughtError) {
@@ -260,16 +357,17 @@ if (Backend() !== "bitbuffer") {
 
 ### `ProtobufUserMessageHook`
 
-The same capability pattern keeps a plugin loadable on bitbuffer and protobuf games without a fallback class.
+Check the selected backend before constructing a protobuf hook. The example
+uses the native field names from the SDK's `TextMsg` schema.
 
 ```js
 const { GetBaseMessageConstants, GetUserMessageIndex, SendUserMessage } = require("messages");
-const g_MessageHooks = require("memory/hooks/messages");
+const MessageHooks = require("memory/hooks/messages");
 const { GetAllPlayers } = require("players");
-const { Backend, HOOK_STATUS } = g_MessageHooks;
+const { Backend, HOOK_STATUS } = MessageHooks;
 
 if (Backend() !== "protobuf") {
-	if (Object.hasOwn(g_MessageHooks, "ProtobufUserMessageHook")) {
+	if (Object.hasOwn(MessageHooks, "ProtobufUserMessageHook")) {
 		throw new Error("The bitbuffer build unexpectedly exported the protobuf hook class.");
 	}
 
@@ -280,12 +378,22 @@ if (Backend() !== "protobuf") {
 	const vecErrors = [];
 	let unCallbackCount = 0;
 
-	if ((Recipient === null) || (Recipient === undefined) || !Number.isSafeInteger(Recipient.Index) || (nMessageIndex < 0)) {
+	if (
+		(Recipient === null)
+		|| (Recipient === undefined)
+		|| !Number.isSafeInteger(Recipient.Index)
+		|| !Number.isSafeInteger(nMessageIndex)
+		|| (nMessageIndex < 0)
+	) {
 		throw new Error("The protobuf example requires a connected player and TextMsg.");
 	}
 
 	function RewriteTextMessage(Recipients, Buffer) {
-		if (!Recipients.RecipientIndexes.includes(Recipient.Index) || (Buffer.GetInt32("msg_dst") !== HUDDestination.Console) || (Buffer.GetRepeatedString("params", 0) !== "Original protobuf message")) {
+		if (
+			!Recipients.RecipientIndexes.includes(Recipient.Index)
+			|| (Buffer.GetInt32("msg_dst") !== HUDDestination.Console)
+			|| (Buffer.GetRepeatedString("params", 0) !== "Original protobuf message")
+		) {
 			throw new Error("The protobuf hook received an unexpected TextMsg payload.");
 		}
 
@@ -302,14 +410,19 @@ if (Backend() !== "protobuf") {
 		throw new Error("The protobuf sending example requires an otherwise hook-free plugin context.");
 	}
 
-	const Hook = new g_MessageHooks.ProtobufUserMessageHook(nMessageIndex);
+	const Hook = new MessageHooks.ProtobufUserMessageHook(nMessageIndex);
 
 	try {
 		if (Hook.RegisterUserMessageHook(RewriteTextMessage) !== RewriteTextMessage) {
 			throw new Error("The protobuf hook did not retain its callback identity.");
 		}
 
-		if ((Hook.MessageIndex !== nMessageIndex) || (Hook.MessageName !== "TextMsg") || (Hook.RequiredBackend !== "protobuf") || (Hook.Callback !== RewriteTextMessage)) {
+		if (
+			(Hook.MessageIndex !== nMessageIndex)
+			|| (Hook.MessageName !== "TextMsg")
+			|| (Hook.RequiredBackend !== "protobuf")
+			|| (Hook.Callback !== RewriteTextMessage)
+		) {
 			throw new Error("ProtobufUserMessageHook did not retain its resolved registration.");
 		}
 
@@ -321,7 +434,7 @@ if (Backend() !== "protobuf") {
 			{ Kind: "ADD", Name: "params", Type: "string", Value: "" },
 			{ Kind: "ADD", Name: "params", Type: "string", Value: "" },
 		], true);
-		if (!bSent || (unCallbackCount !== 1)) {
+		if ((bSent !== true) || (unCallbackCount !== 1)) {
 			throw new Error("The outgoing protobuf TextMsg did not pass through the raw hook.");
 		}
 	} catch (CaughtError) {
@@ -337,7 +450,12 @@ if (Backend() !== "protobuf") {
 		}
 
 		try {
-			if ((Hook.Callback !== null) || HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled) {
+			if (
+				(Hook.Callback !== null)
+				|| HOOK_STATUS.BitBufferBeginInstalled
+				|| HOOK_STATUS.BitBufferEndInstalled
+				|| HOOK_STATUS.ProtobufSendInstalled
+			) {
 				throw new Error("The protobuf example did not finish releasing its hooks.");
 			}
 		} catch (CaughtError) {
@@ -361,57 +479,70 @@ if (Backend() !== "protobuf") {
 
 ### `UserMessageHook`
 
-Use the portable hook when `messages/implementation` has a serializer for the selected message. Mutating the decoded data marks it for reserialization.
+Use the portable hook for messages with a serializer in
+`messages/implementation`. Setting the decoded `TextMsg` text flags the
+record for reserialization.
 
 ```js
 const { GetBaseMessageConstants, GetUserMessageIndex, SendUserMessage } = require("messages");
-const g_MessageHooks = require("memory/hooks/messages");
-const { UserMessageHook, Backend } = g_MessageHooks;
+const MessageHooks = require("memory/hooks/messages");
+const { UserMessageHook, Backend } = MessageHooks;
 const { GetAllPlayers } = require("players");
 
-const g_Recipient = GetAllPlayers()[0];
-const g_nMessageIndex = GetUserMessageIndex("TextMsg");
-const g_strSelectedBackend = Backend();
-const g_HUDDestination = GetBaseMessageConstants().HUDDestination;
-const g_vecErrors = [];
-let g_unCallbackCount = 0;
+const Recipient = GetAllPlayers()[0];
+const nMessageIndex = GetUserMessageIndex("TextMsg");
+const strSelectedBackend = Backend();
+const HUDDestination = GetBaseMessageConstants().HUDDestination;
+const vecErrors = [];
+let unCallbackCount = 0;
 
-if ((g_Recipient === null) || (g_Recipient === undefined) || !Number.isSafeInteger(g_Recipient.Index) || (g_nMessageIndex < 0)) {
+if (
+	(Recipient === null)
+	|| (Recipient === undefined)
+	|| !Number.isSafeInteger(Recipient.Index)
+	|| !Number.isSafeInteger(nMessageIndex)
+	|| (nMessageIndex < 0)
+) {
 	throw new Error("The decoded-hook example requires a connected player and TextMsg.");
 }
 
 function RewriteDecodedMessage(Recipients, Data) {
-	if (!Recipients.RecipientIndexes.includes(g_Recipient.Index) || (Data.Message !== "Original decoded message")) {
+	if (!Recipients.RecipientIndexes.includes(Recipient.Index) || (Data.Message !== "Original decoded message")) {
 		throw new Error("The decoded hook received an unexpected TextMsg payload.");
 	}
 
 	Data.Message = "[SourceJS] rewritten by the decoded hook\n";
 
-	if (!Data.HasUserMessageChanged()) {
+	if (Data.HasUserMessageChanged() !== true) {
 		throw new Error("The decoded message did not record its live mutation.");
 	}
 
-	g_unCallbackCount += 1;
+	unCallbackCount += 1;
 }
 
-if (g_MessageHooks.HOOK_STATUS.BitBufferBeginInstalled || g_MessageHooks.HOOK_STATUS.BitBufferEndInstalled || g_MessageHooks.HOOK_STATUS.ProtobufSendInstalled) {
+if (MessageHooks.HOOK_STATUS.BitBufferBeginInstalled || MessageHooks.HOOK_STATUS.BitBufferEndInstalled || MessageHooks.HOOK_STATUS.ProtobufSendInstalled) {
 	throw new Error("The decoded sending example requires an otherwise hook-free plugin context.");
 }
 
-const g_Hook = new UserMessageHook(g_nMessageIndex);
+const Hook = new UserMessageHook(nMessageIndex);
 
 try {
-	if (g_Hook.RegisterUserMessageHook(RewriteDecodedMessage) !== RewriteDecodedMessage) {
+	if (Hook.RegisterUserMessageHook(RewriteDecodedMessage) !== RewriteDecodedMessage) {
 		throw new Error("The decoded hook did not retain its callback identity.");
 	}
 
-	if ((g_Hook.MessageIndex !== g_nMessageIndex) || (g_Hook.MessageName !== "TextMsg") || (g_Hook.RequiredBackend !== null)) {
+	if (
+		(Hook.MessageIndex !== nMessageIndex)
+		|| (Hook.MessageName !== "TextMsg")
+		|| (Hook.RequiredBackend !== null)
+		|| (Hook.Callback !== RewriteDecodedMessage)
+	) {
 		throw new Error("UserMessageHook did not resolve the portable TextMsg implementation.");
 	}
 
-	const vecFields = (g_strSelectedBackend === "bitbuffer")
+	const vecFields = (strSelectedBackend === "bitbuffer")
 		? [
-			{ Type: "byte", Value: g_HUDDestination.Console },
+			{ Type: "byte", Value: HUDDestination.Console },
 			{ Type: "string", Value: "Original decoded message" },
 			{ Type: "string", Value: "" },
 			{ Type: "string", Value: "" },
@@ -419,56 +550,64 @@ try {
 			{ Type: "string", Value: "" },
 		]
 		: [
-			{ Kind: "SET", Name: "msg_dst", Type: "int32", Value: g_HUDDestination.Console },
+			{ Kind: "SET", Name: "msg_dst", Type: "int32", Value: HUDDestination.Console },
 			{ Kind: "ADD", Name: "params", Type: "string", Value: "Original decoded message" },
 			{ Kind: "ADD", Name: "params", Type: "string", Value: "" },
 			{ Kind: "ADD", Name: "params", Type: "string", Value: "" },
 			{ Kind: "ADD", Name: "params", Type: "string", Value: "" },
 			{ Kind: "ADD", Name: "params", Type: "string", Value: "" },
 		];
-	if (!SendUserMessage("TextMsg", [g_Recipient.Index], vecFields, true) || (g_unCallbackCount !== 1)) {
+	const bSent = SendUserMessage("TextMsg", [Recipient.Index], vecFields, true);
+	if ((bSent !== true) || (unCallbackCount !== 1)) {
 		throw new Error("The outgoing TextMsg did not pass through the decoded hook.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
 	try {
-		const bHadCallback = g_Hook.Callback !== null;
-		if (g_Hook.DisposeUserMessageHook() !== bHadCallback) {
+		const bHadCallback = Hook.Callback !== null;
+		if (Hook.DisposeUserMessageHook() !== bHadCallback) {
 			throw new Error("The decoded hook did not release its registration.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 
 	try {
-		if ((g_Hook.Callback !== null) || g_MessageHooks.HOOK_STATUS.BitBufferBeginInstalled || g_MessageHooks.HOOK_STATUS.BitBufferEndInstalled || g_MessageHooks.HOOK_STATUS.ProtobufSendInstalled) {
+		if (
+			(Hook.Callback !== null)
+			|| MessageHooks.HOOK_STATUS.BitBufferBeginInstalled
+			|| MessageHooks.HOOK_STATUS.BitBufferEndInstalled
+			|| MessageHooks.HOOK_STATUS.ProtobufSendInstalled
+		) {
 			throw new Error("The decoded example did not finish releasing its hooks.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Decoded message dispatch and cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Decoded message dispatch and cleanup failed.");
 }
 ```
 
 ### `UserMessageHookBase`
 
-The base class owns resolution and lifecycle but leaves `Store` abstract. Inspect it through a concrete hook instead of instantiating it for registration. Run this metadata example in an otherwise hook-free context: even an empty disposal may release unused context-owned native hooks.
+Use the base class to inspect resolved metadata and a concrete class to
+register a callback. Run this example in a context with no other hooks
+because even an empty disposal can release unused handles.
 
 ```js
 const { GetUserMessageIndex } = require("messages");
 const { HOOK_STATUS, UserMessageHook, UserMessageHookBase } = require("memory/hooks/messages");
 
-const g_nMessageIndex = GetUserMessageIndex("TextMsg");
-if (g_nMessageIndex < 0) {
+const nMessageIndex = GetUserMessageIndex("TextMsg");
+if (!Number.isSafeInteger(nMessageIndex) || (nMessageIndex < 0)) {
 	throw new Error("The selected SDK does not declare TextMsg.");
 }
 
@@ -476,76 +615,94 @@ if (HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || 
 	throw new Error("The base metadata example requires an otherwise hook-free plugin context.");
 }
 
-const g_BaseHook = new UserMessageHookBase(g_nMessageIndex);
-const g_ConcreteHook = new UserMessageHook(g_nMessageIndex);
-let g_StoreError = null;
+const BaseHook = new UserMessageHookBase(nMessageIndex);
+const ConcreteHook = new UserMessageHook(nMessageIndex);
+let StoreError = null;
 
 try {
-	g_BaseHook.Store;
+	BaseHook.Store;
 } catch (CaughtError) {
-	g_StoreError = CaughtError;
+	StoreError = CaughtError;
 }
 
-if (!(g_ConcreteHook instanceof UserMessageHookBase) || (g_BaseHook.MessageIndex !== g_nMessageIndex) || (g_BaseHook.MessageName !== "TextMsg") || (g_BaseHook.Callback !== null) || (g_BaseHook.RequiredBackend !== null)) {
+if (
+	!(ConcreteHook instanceof UserMessageHookBase)
+	|| (BaseHook.MessageIndex !== nMessageIndex)
+	|| (BaseHook.MessageName !== "TextMsg")
+	|| (BaseHook.Callback !== null)
+	|| (BaseHook.RequiredBackend !== null)
+) {
 	throw new Error("UserMessageHookBase did not retain its resolved message state.");
 }
 
-if (!(g_StoreError instanceof TypeError) || (g_BaseHook.DisposeUserMessageHook() !== false)) {
-	throw new Error("The base class did not reject Store access or empty DisposeUserMessageHook().");
+if (!(StoreError instanceof TypeError)) {
+	throw new Error("The base class did not reject Store access.");
+}
+
+if (BaseHook.DisposeUserMessageHook() !== false) {
+	throw new Error("The base class reported removal despite having no registered callback.");
 }
 ```
 
 ### `Backend()`
 
-Use `Backend()` for raw-buffer feature selection; portable decoded hooks normally do not need this branch.
+Use `Backend()` to select the raw hook class. It returns `"bitbuffer"` or
+`"protobuf"` for the current SDK. A decoded hook can use either backend.
 
 ```js
-const g_MessageHooks = require("memory/hooks/messages");
-const { Backend } = g_MessageHooks;
+const MessageHooks = require("memory/hooks/messages");
+const { Backend, HOOK_STATUS } = MessageHooks;
 
-const g_strSelectedBackend = Backend();
-const g_strRawClassName = (g_strSelectedBackend === "bitbuffer") ? "BitBufferUserMessageHook" : "ProtobufUserMessageHook";
-const g_strUnavailableClassName = (g_strSelectedBackend === "bitbuffer") ? "ProtobufUserMessageHook" : "BitBufferUserMessageHook";
-if ((g_strSelectedBackend !== "bitbuffer") && (g_strSelectedBackend !== "protobuf")) {
-	throw new Error(`Unsupported user-message backend: ${g_strSelectedBackend}.`);
+const strSelectedBackend = Backend();
+if ((strSelectedBackend !== "bitbuffer") && (strSelectedBackend !== "protobuf")) {
+	throw new Error(`Unsupported user-message backend: ${strSelectedBackend}.`);
 }
 
-if ((g_MessageHooks.HOOK_STATUS.Backend !== g_strSelectedBackend) || (typeof g_MessageHooks[g_strRawClassName] !== "function") || Object.hasOwn(g_MessageHooks, g_strUnavailableClassName)) {
+const bUsesBitBuffer = strSelectedBackend === "bitbuffer";
+const strRawClassName = bUsesBitBuffer ? "BitBufferUserMessageHook" : "ProtobufUserMessageHook";
+const strUnavailableClassName = bUsesBitBuffer ? "ProtobufUserMessageHook" : "BitBufferUserMessageHook";
+
+if (
+	(HOOK_STATUS.Backend !== strSelectedBackend)
+	|| (typeof MessageHooks[strRawClassName] !== "function")
+	|| Object.hasOwn(MessageHooks, strUnavailableClassName)
+) {
 	throw new Error("The raw hook class does not match the selected backend.");
 }
 ```
 
 ### `EnsureNativeHooks`
 
-Call `EnsureNativeHooks()` only while a real registration owns cleanup; disposing the final registration attempts to remove the native hooks.
+This example calls `EnsureNativeHooks()` twice while a registration owns
+cleanup. Each call returns `undefined` on success and reuses the configured
+hooks. Disposing the registration attempts native removal.
 
 ```js
 const { GetUserMessageIndex } = require("messages");
 const { HOOK_STATUS, UserMessageHook, EnsureNativeHooks } = require("memory/hooks/messages");
 
-const g_nMessageIndex = GetUserMessageIndex("TextMsg");
-if (g_nMessageIndex < 0) {
+const nMessageIndex = GetUserMessageIndex("TextMsg");
+if (!Number.isSafeInteger(nMessageIndex) || (nMessageIndex < 0)) {
 	throw new Error("The selected SDK does not declare TextMsg.");
 }
 
-const g_vecErrors = [];
-const g_HookStatusBefore = {
-	BitBufferBegin: HOOK_STATUS.BitBufferBeginInstalled,
-	BitBufferEnd: HOOK_STATUS.BitBufferEndInstalled,
-	ProtobufSend: HOOK_STATUS.ProtobufSendInstalled,
+const vecErrors = [];
+const HookStatusBefore = {
+	BitBufferBeginInstalled: HOOK_STATUS.BitBufferBeginInstalled,
+	BitBufferEndInstalled: HOOK_STATUS.BitBufferEndInstalled,
+	ProtobufSendInstalled: HOOK_STATUS.ProtobufSendInstalled,
 };
-
-if (HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled) {
+if (HookStatusBefore.BitBufferBeginInstalled || HookStatusBefore.BitBufferEndInstalled || HookStatusBefore.ProtobufSendInstalled) {
 	throw new Error("The installation example requires an otherwise hook-free plugin context.");
 }
 
 function ObserveTextMessage() {
 }
 
-const g_CleanupHook = new UserMessageHook(g_nMessageIndex);
+const CleanupHook = new UserMessageHook(nMessageIndex);
 
 try {
-	if (g_CleanupHook.RegisterUserMessageHook(ObserveTextMessage) !== ObserveTextMessage) {
+	if (CleanupHook.RegisterUserMessageHook(ObserveTextMessage) !== ObserveTextMessage) {
 		throw new Error("The installation example did not retain its callback identity.");
 	}
 
@@ -553,200 +710,233 @@ try {
 		throw new Error("EnsureNativeHooks() returned an unexpected value.");
 	}
 
-	const bExpectedInstalled = (HOOK_STATUS.Backend === "bitbuffer") ? (HOOK_STATUS.BitBufferBeginInstalled && HOOK_STATUS.BitBufferEndInstalled && !HOOK_STATUS.ProtobufSendInstalled) : (!HOOK_STATUS.BitBufferBeginInstalled && !HOOK_STATUS.BitBufferEndInstalled && HOOK_STATUS.ProtobufSendInstalled);
-	if (!bExpectedInstalled) {
+	const strSelectedBackend = HOOK_STATUS.Backend;
+	const bUsesBitBuffer = strSelectedBackend === "bitbuffer";
+	const bUsesProtobuf = strSelectedBackend === "protobuf";
+	if (
+		(HOOK_STATUS.BitBufferBeginInstalled !== bUsesBitBuffer)
+		|| (HOOK_STATUS.BitBufferEndInstalled !== bUsesBitBuffer)
+		|| (HOOK_STATUS.ProtobufSendInstalled !== bUsesProtobuf)
+	) {
 		throw new Error("EnsureNativeHooks() did not preserve the selected backend hooks.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
 	try {
-		const bHadCallback = g_CleanupHook.Callback !== null;
-		if (g_CleanupHook.DisposeUserMessageHook() !== bHadCallback) {
+		const bHadCallback = CleanupHook.Callback !== null;
+		if (CleanupHook.DisposeUserMessageHook() !== bHadCallback) {
 			throw new Error("The cleanup registration did not release its callback.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 
 	try {
-		if ((g_CleanupHook.Callback !== null) || (HOOK_STATUS.BitBufferBeginInstalled !== g_HookStatusBefore.BitBufferBegin) || (HOOK_STATUS.BitBufferEndInstalled !== g_HookStatusBefore.BitBufferEnd) || (HOOK_STATUS.ProtobufSendInstalled !== g_HookStatusBefore.ProtobufSend)) {
+		if (
+			(CleanupHook.Callback !== null)
+			|| (HOOK_STATUS.BitBufferBeginInstalled !== HookStatusBefore.BitBufferBeginInstalled)
+			|| (HOOK_STATUS.BitBufferEndInstalled !== HookStatusBefore.BitBufferEndInstalled)
+			|| (HOOK_STATUS.ProtobufSendInstalled !== HookStatusBefore.ProtobufSendInstalled)
+		) {
 			throw new Error("Reported hook status did not return to its starting values.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Native hook installation and cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Native hook installation and cleanup failed.");
 }
 ```
 
 ### `HOOK_STATUS`
 
-Read the stable object's getters before and after a registration instead of saving copied booleans as long-lived state.
+Keep the `HOOK_STATUS` object and read its getters after each lifecycle
+operation. The example uses a copy of the initial flags for comparison.
 
 ```js
 const { GetUserMessageIndex } = require("messages");
-const g_MessageHooks = require("memory/hooks/messages");
-const { HOOK_STATUS, UserMessageHook } = g_MessageHooks;
+const MessageHooks = require("memory/hooks/messages");
+const { HOOK_STATUS, UserMessageHook } = MessageHooks;
 
-const g_nMessageIndex = GetUserMessageIndex("TextMsg");
-const g_vecErrors = [];
-const g_HookStatusBefore = {
-	BitBufferBegin: HOOK_STATUS.BitBufferBeginInstalled,
-	BitBufferEnd: HOOK_STATUS.BitBufferEndInstalled,
-	ProtobufSend: HOOK_STATUS.ProtobufSendInstalled,
+const nMessageIndex = GetUserMessageIndex("TextMsg");
+const vecErrors = [];
+const HookStatusBefore = {
+	BitBufferBeginInstalled: HOOK_STATUS.BitBufferBeginInstalled,
+	BitBufferEndInstalled: HOOK_STATUS.BitBufferEndInstalled,
+	ProtobufSendInstalled: HOOK_STATUS.ProtobufSendInstalled,
 };
-
-if (HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled) {
+if (HookStatusBefore.BitBufferBeginInstalled || HookStatusBefore.BitBufferEndInstalled || HookStatusBefore.ProtobufSendInstalled) {
 	throw new Error("The status example requires an otherwise hook-free plugin context.");
 }
 
-if ((HOOK_STATUS !== g_MessageHooks.HOOK_STATUS) || (g_nMessageIndex < 0)) {
-	throw new Error("HOOK_STATUS identity or TextMsg resolution changed.");
+if (!Number.isSafeInteger(nMessageIndex) || (nMessageIndex < 0)) {
+	throw new Error("The selected SDK does not declare TextMsg.");
 }
 
 function ObserveTextMessage() {
 }
 
-const g_Hook = new UserMessageHook(g_nMessageIndex);
+const Hook = new UserMessageHook(nMessageIndex);
 
 try {
-	if (g_Hook.RegisterUserMessageHook(ObserveTextMessage) !== ObserveTextMessage) {
+	if (Hook.RegisterUserMessageHook(ObserveTextMessage) !== ObserveTextMessage) {
 		throw new Error("The status example did not retain its callback identity.");
 	}
 
-	const bCurrentBackendInstalled = (HOOK_STATUS.Backend === "bitbuffer") ? (HOOK_STATUS.BitBufferBeginInstalled && HOOK_STATUS.BitBufferEndInstalled) : HOOK_STATUS.ProtobufSendInstalled;
-	if (!bCurrentBackendInstalled) {
+	const bUsesBitBuffer = HOOK_STATUS.Backend === "bitbuffer";
+	if (
+		(HOOK_STATUS !== MessageHooks.HOOK_STATUS)
+		|| (HOOK_STATUS.BitBufferBeginInstalled !== bUsesBitBuffer)
+		|| (HOOK_STATUS.BitBufferEndInstalled !== bUsesBitBuffer)
+		|| (HOOK_STATUS.ProtobufSendInstalled === bUsesBitBuffer)
+	) {
 		throw new Error("HOOK_STATUS did not update after callback registration.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
 	try {
-		const bHadCallback = g_Hook.Callback !== null;
-		if (g_Hook.DisposeUserMessageHook() !== bHadCallback) {
+		const bHadCallback = Hook.Callback !== null;
+		if (Hook.DisposeUserMessageHook() !== bHadCallback) {
 			throw new Error("The status example did not remove its callback.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 
 	try {
-		if ((g_Hook.Callback !== null) || (HOOK_STATUS.BitBufferBeginInstalled !== g_HookStatusBefore.BitBufferBegin) || (HOOK_STATUS.BitBufferEndInstalled !== g_HookStatusBefore.BitBufferEnd) || (HOOK_STATUS.ProtobufSendInstalled !== g_HookStatusBefore.ProtobufSend)) {
+		if (
+			(Hook.Callback !== null)
+			|| (HOOK_STATUS.BitBufferBeginInstalled !== HookStatusBefore.BitBufferBeginInstalled)
+			|| (HOOK_STATUS.BitBufferEndInstalled !== HookStatusBefore.BitBufferEndInstalled)
+			|| (HOOK_STATUS.ProtobufSendInstalled !== HookStatusBefore.ProtobufSendInstalled)
+		) {
 			throw new Error("HOOK_STATUS did not return to its starting values after callback disposal.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Hook status verification and cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Hook status verification and cleanup failed.");
 }
 ```
 
 ### `UserMessageHookBase.DisposeUserMessageHook`
 
-`DisposeUserMessageHook()` returns `true` when it removes the owned callback and `false` when it removes none. The example preserves pre-existing callbacks, attempts each owned cleanup once, and checks duplicate disposal only when it started without native hooks and cleanup succeeded.
+`DisposeUserMessageHook()` returns `true` when it removes its callback and
+`false` when it removes none. A native cleanup failure can throw after
+callback removal. This example verifies that the pre-existing callbacks
+remain and checks repeat disposal only after successful cleanup in a
+context that started with no native handles.
 
 ```js
 const { GetUserMessageIndex } = require("messages");
 const { HOOK_STATUS, UserMessageHook } = require("memory/hooks/messages");
 
-const g_nMessageIndex = GetUserMessageIndex("TextMsg");
-if (g_nMessageIndex < 0) {
+const nMessageIndex = GetUserMessageIndex("TextMsg");
+if (!Number.isSafeInteger(nMessageIndex) || (nMessageIndex < 0)) {
 	throw new Error("The selected SDK does not declare TextMsg.");
 }
 
-const g_vecErrors = [];
-const g_bNativeHooksWereInstalled = HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled;
-const g_Hook = new UserMessageHook(g_nMessageIndex);
-const g_vecPreviousCallbacks = Array.from(g_Hook.Store.get(g_nMessageIndex) ?? []);
-let g_bDisposalAttempted = false;
+const vecErrors = [];
+const bNativeHooksWereInstalled = HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled;
+const Hook = new UserMessageHook(nMessageIndex);
+const vecPreviousCallbacks = Array.from(Hook.Store.get(nMessageIndex) ?? []);
+let bDisposalAttempted = false;
 
 function ObserveTextMessage() {
 }
 
 try {
-	if (g_Hook.RegisterUserMessageHook(ObserveTextMessage) !== ObserveTextMessage) {
+	if (Hook.RegisterUserMessageHook(ObserveTextMessage) !== ObserveTextMessage) {
 		throw new Error("The disposal example did not retain its callback identity.");
 	}
 
-	g_bDisposalAttempted = true;
+	bDisposalAttempted = true;
 
-	const bRemoved = g_Hook.DisposeUserMessageHook();
-	if (!bRemoved || (g_Hook.Callback !== null)) {
+	const bRemoved = Hook.DisposeUserMessageHook();
+	if ((bRemoved !== true) || (Hook.Callback !== null)) {
 		throw new Error("DisposeUserMessageHook() did not release exactly one owned registration.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
-	if (!g_bDisposalAttempted) {
+	if (!bDisposalAttempted) {
 		try {
-			const bHadCallback = g_Hook.Callback !== null;
-			if (g_Hook.DisposeUserMessageHook() !== bHadCallback) {
+			const bHadCallback = Hook.Callback !== null;
+			if (Hook.DisposeUserMessageHook() !== bHadCallback) {
 				throw new Error("The disposal example did not remove its remaining callback.");
 			}
 		} catch (CaughtError) {
-			g_vecErrors.push(CaughtError);
+			vecErrors.push(CaughtError);
 		}
 	}
 
 	try {
-		const vecRemainingCallbacks = Array.from(g_Hook.Store.get(g_nMessageIndex) ?? []);
-		if ((g_Hook.Callback !== null) || (vecRemainingCallbacks.length !== g_vecPreviousCallbacks.length) || g_vecPreviousCallbacks.some(Callback => !vecRemainingCallbacks.includes(Callback))) {
+		const vecRemainingCallbacks = Array.from(Hook.Store.get(nMessageIndex) ?? []);
+		if (
+			(Hook.Callback !== null)
+			|| (vecRemainingCallbacks.length !== vecPreviousCallbacks.length)
+			|| vecPreviousCallbacks.some((Callback) => !vecRemainingCallbacks.includes(Callback))
+		) {
 			throw new Error("The disposal example did not restore its callback ownership.");
 		}
 
-		if (!g_bNativeHooksWereInstalled && (HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled)) {
+		if (!bNativeHooksWereInstalled && (HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled)) {
 			throw new Error("The disposal example left its native hooks installed.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Callback disposal and cleanup verification failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Callback disposal and cleanup verification failed.");
 }
 
-if (!g_bNativeHooksWereInstalled && (g_Hook.DisposeUserMessageHook() !== false)) {
+if (!bNativeHooksWereInstalled && (Hook.DisposeUserMessageHook() !== false)) {
 	throw new Error("The disposal example reported duplicate callback removal.");
 }
 ```
 
 ### `UserMessageHookBase.RegisterUserMessageHook`
 
-`RegisterUserMessageHook()` registers or replaces the owned callback while retaining the resolved message. Replacement adds the new callback before removing the previous one, so configured native hooks remain installed. Registrations owned by other hook objects are preserved. Run without unrelated callback-map mutation during this synchronous example; the saved callback inventory is only an ownership comparison, not a mutable replacement store.
+`RegisterUserMessageHook(Callback)` returns the function it registers for the
+resolved message. The example verifies that the new registration replaces
+only the callback owned by this hook. Keep the shared callback map stable
+during the example. The saved array is used to verify ownership after
+cleanup.
 
 ```js
 const { GetUserMessageIndex } = require("messages");
 const { HOOK_STATUS, UserMessageHook } = require("memory/hooks/messages");
 
-const g_nMessageIndex = GetUserMessageIndex("TextMsg");
-if (g_nMessageIndex < 0) {
+const nMessageIndex = GetUserMessageIndex("TextMsg");
+if (!Number.isSafeInteger(nMessageIndex) || (nMessageIndex < 0)) {
 	throw new Error("The selected SDK does not declare TextMsg.");
 }
 
-const g_vecErrors = [];
-const g_bNativeHooksWereInstalled = HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled;
-const g_Hook = new UserMessageHook(g_nMessageIndex);
-const g_vecPreviousCallbacks = Array.from(g_Hook.Store.get(g_nMessageIndex) ?? []);
+const vecErrors = [];
+const bNativeHooksWereInstalled = HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled;
+const Hook = new UserMessageHook(nMessageIndex);
+const vecPreviousCallbacks = Array.from(Hook.Store.get(nMessageIndex) ?? []);
 
 function RewriteConnectionMessage(Recipients, Data) {
 	Data.Message = "Player connected";
@@ -757,63 +947,119 @@ function RewriteDisconnectionMessage(Recipients, Data) {
 }
 
 try {
-	if (g_Hook.RegisterUserMessageHook(RewriteConnectionMessage) !== RewriteConnectionMessage) {
+	if (Hook.RegisterUserMessageHook(RewriteConnectionMessage) !== RewriteConnectionMessage) {
 		throw new Error("RegisterUserMessageHook() did not return the first callback.");
 	}
 
-	const CurrentCallback = g_Hook.RegisterUserMessageHook(RewriteDisconnectionMessage);
-	const setCallbacks = g_Hook.Store.get(g_nMessageIndex);
-	if ((CurrentCallback !== RewriteDisconnectionMessage) || (g_Hook.Callback !== RewriteDisconnectionMessage) || (setCallbacks === undefined) || setCallbacks.has(RewriteConnectionMessage) || !setCallbacks.has(RewriteDisconnectionMessage)) {
+	const RegisteredCallback = Hook.RegisterUserMessageHook(RewriteDisconnectionMessage);
+	const setCallbacks = Hook.Store.get(nMessageIndex);
+	if (
+		(RegisteredCallback !== RewriteDisconnectionMessage)
+		|| (Hook.Callback !== RewriteDisconnectionMessage)
+		|| (setCallbacks === undefined)
+		|| setCallbacks.has(RewriteConnectionMessage)
+		|| !setCallbacks.has(RewriteDisconnectionMessage)
+	) {
 		throw new Error("RegisterUserMessageHook() did not replace the owned callback exactly.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
 	try {
-		const bHadCallback = g_Hook.Callback !== null;
-		if (g_Hook.DisposeUserMessageHook() !== bHadCallback) {
+		const bHadCallback = Hook.Callback !== null;
+		if (Hook.DisposeUserMessageHook() !== bHadCallback) {
 			throw new Error("The replacement hook did not release its callback.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 
 	try {
-		const vecRemainingCallbacks = Array.from(g_Hook.Store.get(g_nMessageIndex) ?? []);
-		if ((g_Hook.Callback !== null) || (vecRemainingCallbacks.length !== g_vecPreviousCallbacks.length) || g_vecPreviousCallbacks.some(Callback => !vecRemainingCallbacks.includes(Callback))) {
+		const vecRemainingCallbacks = Array.from(Hook.Store.get(nMessageIndex) ?? []);
+		if (
+			(Hook.Callback !== null)
+			|| (vecRemainingCallbacks.length !== vecPreviousCallbacks.length)
+			|| vecPreviousCallbacks.some((Callback) => !vecRemainingCallbacks.includes(Callback))
+		) {
 			throw new Error("The replacement example did not restore its callback ownership.");
 		}
 
-		if (!g_bNativeHooksWereInstalled && (HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled)) {
+		if (!bNativeHooksWereInstalled && (HOOK_STATUS.BitBufferBeginInstalled || HOOK_STATUS.BitBufferEndInstalled || HOOK_STATUS.ProtobufSendInstalled)) {
 			throw new Error("The replacement example left its native hooks installed.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Callback replacement and cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Callback replacement and cleanup failed.");
 }
 ```
 
 ## Errors and lifecycle
 
-- Sending, metadata, installation and status examples require an otherwise hook-free plugin context. The final disposal/replacement examples instead compare the callback inventory they found and preserve other owners; they only require native hooks to be gone when none were installed initially. They do not promise to restore an unowned manual installation made by `EnsureNativeHooks()` without a callback.
-- Message selectors must be a non-empty engine name or safe non-negative index. Missing registry entries throw during construction; there is no guessed message number.
-- Callback registration requires a function. Registering the same callback twice on one hook, or through another hook for the same message/store, throws.
-- `UserMessageHookBase.Store` is abstract. Instantiate a concrete backend or decoded hook before registration.
-- A raw hook class exists only for the selected backend. Attempting to use the omitted class produces the normal V8 missing-property error; a present class still verifies its required backend during `RegisterUserMessageHook()`.
-- Bitbuffer and protobuf hook installation share the real SDK member-address decoder rather than guessing vtable slots. GNU-compatible Linux x86/x64 requires a tagged, aligned virtual offset with no `this` adjustment; Windows MSVC x86/x64 requires the supported single-inheritance thunk representation. Unsupported representations fail resolution. Windows instruction reads validate the whole range and copy only complete reads; this does not validate arbitrary native addresses supplied to other adapters.
-- The bitbuffer hook-option, recipient-filter and state callback boundaries and the protobuf hook-option, recipient-filter, adapter-creation and method-dispatch boundaries translate C++ exceptions into contextual JavaScript errors. Record installation preserves an existing JavaScript property exception or execution termination instead of replacing it with a generic installation error. Shared hook-option creation, bitbuffer recipient/state record creation, and protobuf recipient/adapter creation also retain an already caught JavaScript exception during C++ unwinding. These boundaries do not roll back property-setter or native side effects.
-- Protobuf adapter method installation and private binding-property reads preserve original JavaScript errors and execution termination. A null native message address is rejected before committing binding metadata; repeated-field indices are committed only after range validation. `SetRepeatedInt32()`, `SetRepeatedUInt32()`, `SetRepeatedFloat()`, `SetRepeatedDouble()`, and `SetRepeatedEnum()` revalidate the saved index after successful value coercion; enum writes do so after the declared-value lookup. Index/value conversions are not repeated. Conversion failures and undeclared-enum errors retain their original error instead of a later range error. Nested-message adapters also borrow native storage, whose owner must remain valid throughout each operation, including coercion. These checks do not establish native-address validity or extend the dispatch-scoped message lifetime.
-- The native protobuf adapter's `Parse()` preserves original JavaScript byte-conversion errors and execution termination before calling the SDK parser, including an already caught JavaScript error during C++ unwinding. Failed byte conversion never reaches the SDK parse call. Invalid conversion results, byte lengths beyond the SDK's signed `int` range, and SDK parse failures keep the existing parse diagnostic. This boundary does not make parsing transactional or extend native-message lifetime.
-- `EnsureNativeHooks()` alone creates native ownership without a public release handle. Prefer a real callback registration and call `EnsureNativeHooks()` only as an idempotent check while that registration owns cleanup.
-- `Reader`, `Writer` and `Buffer` are dispatch-scoped; do not retain them after callback completion. `Buffer` is a live native protobuf adapter, while bitbuffer state is applied back to the engine buffer when dispatch ends. `Recipients` is a JavaScript `RecipientFilter` built from copied native recipient data, not a borrowed native filter wrapper.
-- Native-to-JavaScript recipient snapshots in both backends copy indices/flags before output property setters can run JavaScript. Bitbuffer state snapshots likewise copy bytes/cursor/capacity/overflow before those setters. Reentrant setters cannot mix later native values into either snapshot. These snapshots do not validate arbitrary native addresses or extend the lifetime of borrowed filters/buffers.
-- Bitbuffer state application copies up to the native capacity, leaves any remaining bytes unchanged, clamps the cursor to that capacity and sets the overflow flag only when the supplied state requests it. The SDK's `SeekToBit` returns `void`; a successful adapter return is not a separate SDK success status or a rollback guarantee. Native filter and buffer addresses must remain valid throughout dispatch on the game thread.
-- A thrown callback stops the current JavaScript message dispatch; later callbacks and final bitbuffer-state application in that dispatch are skipped. Native protobuf edits already made are not rolled back. Throwing is not a message-cancellation API: the native vtable-hook path can still continue through the original engine trampoline. Keep callbacks deterministic and dispose registrations in `finally`; cleanup does not undo message edits.
+### Registration failures
+
+Construction throws if the message name or index has no registry entry.
+Registration requires a function and rejects duplicate identity within the same
+message and store. A raw hook also verifies its required backend at registration.
+
+`EnsureNativeHooks()` can acquire hooks without a callback and returns no
+public release handle. The disposal and replacement examples preserve other
+callback owners. A pre-existing installation without an owner can be released
+when the last callback is disposed.
+
+Both backends resolve the virtual member through the SDK member-address
+decoder. GNU-compatible Linux x86/x64 requires a tagged, aligned virtual offset
+without a `this` adjustment. Windows MSVC x86/x64 requires a supported
+single-inheritance thunk. Unsupported representations fail resolution. On
+Windows the decoder validates the full instruction read range and copies
+only complete reads.
+
+### Native adapters
+
+The bridge translates C++ exceptions during hook option creation, recipient
+filter access, bitbuffer state access, and protobuf adapter creation and
+dispatch. Record and adapter installation, protobuf binding reads, and record
+creation during C++ unwinding preserve pending JavaScript exceptions or
+execution termination. Side effects can already have occurred when an error
+reaches the caller.
+
+Protobuf adapter creation rejects a null message address before writing binding
+metadata. Repeated-field operations check index bounds before committing the
+index. `SetRepeatedInt32()`, `SetRepeatedUInt32()`, `SetRepeatedFloat()`,
+`SetRepeatedDouble()` and `SetRepeatedEnum()` recheck the saved index after
+successful value coercion. Enum writes also complete the declared-value
+lookup before that recheck. The bridge converts index and value once and
+preserves conversion and undeclared-enum errors.
+
+`Parse()` preserves JavaScript byte-conversion exceptions and execution
+termination, including an exception caught before C++ unwinding. The SDK
+parser is reached only after byte conversion succeeds. Invalid conversion
+results, lengths beyond the SDK's signed `int` range and SDK parse failures
+produce the existing parse diagnostic. A parse failure can leave the native
+message changed.
+
+### Dispatch lifetime
+
+Use `Reader`, `Writer` and `Buffer` within the callback. Nested protobuf
+adapters also borrow native storage. Keep the owner valid through each
+operation, including JavaScript coercion. Native filter and buffer addresses
+must remain valid throughout dispatch on the game thread.
+
+Recipient snapshots copy indices and flags before JavaScript property
+operations. Bitbuffer snapshots likewise copy bytes, cursor, capacity and
+overflow before those operations, so later reentrant changes cannot affect
+the snapshot. When applying the bitbuffer state, SourceJS copies bytes up to
+native capacity, leaves the remaining bytes unchanged, clamps the cursor
+and sets overflow if requested. The SDK's `SeekToBit` returns `void`.
+
+A thrown callback stops the current JavaScript dispatch, including later
+callbacks and bitbuffer commit. Previous raw protobuf edits remain in place.
+The native hook may still invoke the original engine function. Dispose
+registrations in `finally` so they are released even if dispatch throws.

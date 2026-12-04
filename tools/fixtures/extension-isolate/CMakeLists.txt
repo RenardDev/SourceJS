@@ -7,6 +7,7 @@ set(V8_CONFIG "x86.release" CACHE STRING "V8 build configuration.")
 option(SOURCEJS_TEST_V8_IMPORTS "Test an extension using out-of-line V8 APIs exported by its host." OFF)
 
 include("${strSourceJSRoot}/cmake/SourceJSPackage.cmake")
+include("${strSourceJSRoot}/cmake/SourceJSRapidJSON.cmake")
 enable_testing()
 add_subdirectory("${strSourceJSRoot}/examples/extensions/echo" echo)
 target_compile_definitions(echo PRIVATE SOURCEJS_ECHO_VERIFY_ISOLATE)
@@ -16,6 +17,9 @@ set(vecContractSources
 	"${strSourceJSRoot}/src/sourcejs/ExtensionBindings.cpp"
 	"${strSourceJSRoot}/src/sourcejs/ExtensionManager.cpp"
 	"${strSourceJSRoot}/src/sourcejs/ExtensionRuntime.cpp"
+	"${strSourceJSRoot}/src/sourcejs/LoadPath.cpp"
+	"${strSourceJSRoot}/src/sourcejs/ManagerManifest.cpp"
+	"${strSourceJSRoot}/src/sourcejs/ManagerState.cpp"
 	"${strSourceJSRoot}/src/sourcejs/RuntimePaths.cpp"
 )
 if(MSVC)
@@ -32,7 +36,8 @@ set_target_properties(ExtensionIsolateContracts PROPERTIES MSVC_RUNTIME_LIBRARY 
 target_compile_features(ExtensionIsolateContracts PRIVATE cxx_std_20)
 target_include_directories(ExtensionIsolateContracts PRIVATE "${strSourceJSRoot}/src")
 target_include_directories(ExtensionIsolateContracts SYSTEM PRIVATE "${V8_ROOT}/include")
-target_compile_definitions(ExtensionIsolateContracts PRIVATE SOURCEJS_SDK_BRANCH="fixture")
+target_link_libraries(ExtensionIsolateContracts PRIVATE RapidJSON)
+target_compile_definitions(ExtensionIsolateContracts PRIVATE SOURCEJS_SDK_BRANCH="fixture" SOURCEJS_EXTENSION_TEST_NO_MCP)
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
 	target_compile_definitions(ExtensionIsolateContracts PRIVATE SOURCEJS_TARGET_ARCH="x86")

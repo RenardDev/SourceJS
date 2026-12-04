@@ -10,14 +10,17 @@
 #include <algorithm>
 #include <cctype>
 #include <limits>
+#include <span>
 #include <sstream>
 
 // Project
 #include "sourcejs/Application.h"
 #include "sourcejs/ExtensionManager.h"
 #include "sourcejs/Log.h"
+#include "sourcejs/MiniFastDL.h"
 #include "sourcejs/ModuleRegistry.h"
 #include "sourcejs/PluginManager.h"
+#include "sourcejs/Profiler.h"
 #include "sourcejs/V8Runtime.h"
 
 // ================================================================
@@ -32,8 +35,8 @@ namespace SourceJS {
 
 		std::size_t CountLoadedPlugins(std::vector<PluginRecord> const& vecPlugins) noexcept {
 			std::size_t unCount = 0;
-			for (std::size_t unIndex = 0; unIndex < vecPlugins.size(); ++unIndex) {
-				if (vecPlugins[unIndex].m_bLoaded) {
+			for (auto const& Plugin : vecPlugins) {
+				if (Plugin.m_bLoaded) {
 					++unCount;
 				}
 			}
@@ -43,8 +46,8 @@ namespace SourceJS {
 
 		std::size_t CountLoadedExtensions(std::vector<ExtensionRecord> const& vecExtensions) noexcept {
 			std::size_t unCount = 0;
-			for (std::size_t unIndex = 0; unIndex < vecExtensions.size(); ++unIndex) {
-				if (vecExtensions[unIndex].m_bLoaded) {
+			for (auto const& Extension : vecExtensions) {
+				if (Extension.m_bLoaded) {
 					++unCount;
 				}
 			}
@@ -111,8 +114,8 @@ namespace SourceJS {
 
 		std::string const& strCommandName = vecArguments[unCommandArgumentIndex];
 		const std::size_t unSubcommandArgumentIndex = unCommandArgumentIndex + kSubcommandArgumentOffset;
-		const bool bIsRootQuery = (strCommandName == "version") || (strCommandName == "modules");
-		if (bIsRootQuery && (unSubcommandArgumentIndex != vecArguments.size())) {
+		const bool bRejectsArguments = (strCommandName == "version") || (strCommandName == "selfcheck") || (strCommandName == "modules");
+		if (bRejectsArguments && (unSubcommandArgumentIndex != vecArguments.size())) {
 			LogWarning("Dispatch rejected unexpected arguments Command=\"%s\"", strCommandName.c_str());
 			PrintRoot();
 			return;
@@ -120,6 +123,46 @@ namespace SourceJS {
 
 		if (strCommandName == "version") {
 			PrintVersion();
+			return;
+		}
+
+		if (strCommandName == "profiler") {
+			std::span<std::string const> const spnProfilerArguments = std::span<std::string const>(vecArguments).subspan(unSubcommandArgumentIndex);
+			if (!spnProfilerArguments.empty() && (spnProfilerArguments.front() == "v8")) {
+				if (!m_pRuntime) {
+					LogWarning("V8 CPU profiler requires an initialized runtime.");
+					return;
+				}
+
+				m_pRuntime->DispatchCPUProfilerCommand(spnProfilerArguments.subspan(kSubcommandArgumentOffset));
+				return;
+			}
+
+			DispatchProfilerCommand(spnProfilerArguments);
+			return;
+		}
+
+		if (strCommandName == "extensions") {
+			DispatchExtensions(vecArguments, unSubcommandArgumentIndex);
+			return;
+		}
+
+		if (strCommandName == "selfcheck") {
+			if (!g_Application.RunSelfCheck()) {
+				LogWarning("SelfCheck detected issues.");
+			}
+
+			return;
+		}
+
+		if (strCommandName == "auth") {
+			if (!m_pRuntime) {
+				LogWarning("DispatchAuthenticationCommand failed: runtime is not initialized.");
+				return;
+			}
+
+			std::vector<std::string> const vecCommandArguments = std::vector<std::string>(vecArguments.begin() + static_cast<std::ptrdiff_t>(unCommandArgumentIndex), vecArguments.end());
+			m_pRuntime->DispatchAuthenticationCommand(vecCommandArguments);
 			return;
 		}
 
@@ -133,19 +176,13 @@ namespace SourceJS {
 			return;
 		}
 
-		if (strCommandName == "extensions") {
-			DispatchExtensions(vecArguments, unSubcommandArgumentIndex);
+		if (strCommandName == "minifastdl") {
+			DispatchMiniFastDLCommand(std::span<std::string const>(vecArguments).subspan(unSubcommandArgumentIndex));
 			return;
 		}
 
-		if (strCommandName == "auth") {
-			if (!m_pRuntime) {
-				LogWarning("DispatchAuthenticationCommand failed: runtime is not initialized.");
-				return;
-			}
-
-			std::vector<std::string> const vecCommandArguments = std::vector<std::string>(vecArguments.begin() + static_cast<std::ptrdiff_t>(unCommandArgumentIndex), vecArguments.end());
-			m_pRuntime->DispatchAuthenticationCommand(vecCommandArguments);
+		if (strCommandName == "mcp") {
+			g_Application.GetMCPServer().DispatchCommand(std::span<std::string const>(vecArguments).subspan(unSubcommandArgumentIndex));
 			return;
 		}
 
@@ -202,29 +239,51 @@ namespace SourceJS {
 	}
 
 	void CommandDispatcher::PrintRoot() const {
-		LogInfo("SourceJS %s (%s/%s, sdk %s)", SOURCEJS_VERSION, SOURCEJS_TARGET_PLATFORM, SOURCEJS_TARGET_ARCH, SOURCEJS_SDK_BRANCH);
+		PrintServerConsole("SourceJS %s (%s/%s, sdk %s)", SOURCEJS_VERSION, SOURCEJS_TARGET_PLATFORM, SOURCEJS_TARGET_ARCH, SOURCEJS_SDK_BRANCH);
 
 		if (m_pPluginManager) {
 			std::vector<PluginRecord> const& vecPlugins = m_pPluginManager->GetPlugins();
-			LogInfo("Plugins: %zu loaded.", CountLoadedPlugins(vecPlugins));
+			PrintServerConsole("Plugins: %zu loaded.", CountLoadedPlugins(vecPlugins));
 		}
 
 		if (m_pExtensionManager) {
 			std::vector<ExtensionRecord> const& vecExtensions = m_pExtensionManager->GetExtensions();
-			LogInfo("Extensions: %zu loaded.", CountLoadedExtensions(vecExtensions));
+			PrintServerConsole("Extensions: %zu loaded.", CountLoadedExtensions(vecExtensions));
 		}
 
-		LogInfo("Commands:");
-		LogInfo("  sjs version");
-		LogInfo("  sjs plugins load <name>");
-		LogInfo("  sjs plugins [unload|reload|disable|enable] <name/index>");
-		LogInfo("  sjs plugins [unload_all|reload_all]");
-		LogInfo("  sjs extensions load <name>");
-		LogInfo("  sjs extensions list");
-		LogInfo("  sjs extensions [unload|reload|disable|enable] <name/index>");
-		LogInfo("  sjs extensions [unload_all|reload_all]");
-		LogInfo("  sjs modules");
-		LogInfo("  sjs auth");
+		PrintServerConsole("Commands:");
+		PrintServerConsole("  sjs version");
+		PrintServerConsole("  sjs profiler");
+		PrintServerConsole("  sjs extensions load <name>");
+		PrintServerConsole("  sjs extensions list");
+		PrintServerConsole("  sjs extensions [unload|reload|disable|enable] <name/index>");
+		PrintServerConsole("  sjs extensions [unload_all|reload_all]");
+		PrintServerConsole("  sjs selfcheck");
+		PrintServerConsole("  sjs auth");
+		PrintServerConsole("  sjs modules");
+		PrintServerConsole("  sjs plugins load <name>");
+		PrintServerConsole("  sjs plugins [unload|reload|disable|enable] <name/index>");
+		PrintServerConsole("  sjs plugins [unload_all|reload_all]");
+		PrintServerConsole("  sjs minifastdl");
+		PrintServerConsole("  sjs minifastdl status");
+		PrintServerConsole("  sjs minifastdl enable [--enable-bz2] [--public] [--port <port>]");
+		PrintServerConsole("  sjs minifastdl disable");
+		PrintServerConsole("  sjs mcp");
+		PrintServerConsole("  sjs mcp status");
+		PrintServerConsole("  sjs mcp enable [--public] [--port <port>]");
+		PrintServerConsole("  sjs mcp disable [--grace <seconds>]");
+		PrintServerConsole("  sjs mcp auth");
+		PrintServerConsole("  sjs mcp auth status");
+		PrintServerConsole("  sjs mcp auth configure");
+		PrintServerConsole("  sjs mcp auth rotate");
+		PrintServerConsole("  sjs mcp clients");
+		PrintServerConsole("  sjs mcp clients list");
+		PrintServerConsole("  sjs mcp clients revoke <id>");
+		PrintServerConsole("  sjs mcp policy");
+		PrintServerConsole("  sjs mcp policy show");
+		PrintServerConsole("  sjs mcp policy reload");
+		PrintServerConsole("  sjs mcp audit");
+		PrintServerConsole("  sjs mcp audit query [options]");
 	}
 
 	void CommandDispatcher::PrintVersion() const {
@@ -244,8 +303,8 @@ namespace SourceJS {
 
 		LogInfo("Native module contracts:");
 
-		for (std::size_t unIndex = 0; unIndex < vecModules.size(); ++unIndex) {
-			LogInfo("  %s", vecModules[unIndex].c_str());
+		for (auto const& strModuleName : vecModules) {
+			LogInfo("  %s", strModuleName.c_str());
 		}
 	}
 
@@ -271,6 +330,7 @@ namespace SourceJS {
 		std::string const& strPluginAction = vecArguments[unActionArgumentIndex];
 		const std::size_t unSelectorArgumentIndex = unActionArgumentIndex + kSelectorArgumentOffset;
 		std::string strPluginSelector {};
+
 		if (strPluginAction == "load") {
 			if (RequireSelector(vecArguments, unSelectorArgumentIndex, "sjs plugins load <name>", strPluginSelector)) {
 				m_pPluginManager->Load(strPluginSelector);
@@ -346,6 +406,7 @@ namespace SourceJS {
 		std::string const& strExtensionAction = vecArguments[unActionArgumentIndex];
 		const std::size_t unSelectorArgumentIndex = unActionArgumentIndex + kSelectorArgumentOffset;
 		std::string strExtensionSelector {};
+
 		if (strExtensionAction == "load") {
 			if (RequireSelector(vecArguments, unSelectorArgumentIndex, "sjs extensions load <name>", strExtensionSelector)) {
 				m_pExtensionManager->Load(strExtensionSelector);
@@ -401,8 +462,8 @@ namespace SourceJS {
 	}
 
 	void CommandDispatcher::PrintLines(std::vector<std::string> const& vecLines) const {
-		for (std::size_t unIndex = 0; unIndex < vecLines.size(); ++unIndex) {
-			LogInfo("%s", vecLines[unIndex].c_str());
+		for (auto const& strLine : vecLines) {
+			LogInfo("%s", strLine.c_str());
 		}
 	}
 
@@ -464,10 +525,19 @@ namespace SourceJS {
 
 		PrintClientLine(nClientIndex, PluginPageHeaderStream.str());
 
-		for (std::size_t unIndex = unPageOffset; unIndex < unPageEnd; ++unIndex) {
+		for (std::size_t unPluginIndex = unPageOffset; unPluginIndex < unPageEnd; ++unPluginIndex) {
+			PluginRecord const& Plugin = vecPlugins[unPluginIndex];
 			std::ostringstream PluginLineStream {};
 
-			PluginLineStream << (unIndex + 1) << ". " << vecPlugins[unIndex].m_strName;
+			PluginLineStream << (unPluginIndex + 1) << ". " << Plugin.m_strName;
+
+			if (!Plugin.m_strVersion.empty()) {
+				PluginLineStream << " [Version " << Plugin.m_strVersion << ']';
+			}
+
+			if (!Plugin.m_strAuthor.empty()) {
+				PluginLineStream << " [" << Plugin.m_strAuthor << ']';
+			}
 
 			PrintClientLine(nClientIndex, PluginLineStream.str());
 		}
@@ -502,10 +572,19 @@ namespace SourceJS {
 
 		PrintClientLine(nClientIndex, ExtensionPageHeaderStream.str());
 
-		for (std::size_t unIndex = unPageOffset; unIndex < unPageEnd; ++unIndex) {
+		for (std::size_t unExtensionIndex = unPageOffset; unExtensionIndex < unPageEnd; ++unExtensionIndex) {
+			ExtensionRecord const& Extension = vecExtensions[unExtensionIndex];
 			std::ostringstream ExtensionLineStream {};
 
-			ExtensionLineStream << (unIndex + 1) << ". " << vecExtensions[unIndex].m_strName;
+			ExtensionLineStream << (unExtensionIndex + 1) << ". " << Extension.m_strName;
+
+			if (!Extension.m_strVersion.empty()) {
+				ExtensionLineStream << " [Version " << Extension.m_strVersion << ']';
+			}
+
+			if (!Extension.m_strAuthor.empty()) {
+				ExtensionLineStream << " [" << Extension.m_strAuthor << ']';
+			}
 
 			PrintClientLine(nClientIndex, ExtensionLineStream.str());
 		}
@@ -569,8 +648,8 @@ namespace SourceJS {
 			return false;
 		}
 
-		for (std::size_t unCharacterIndex = 0; unCharacterIndex < strPageOffset.size(); ++unCharacterIndex) {
-			if (!std::isdigit(static_cast<unsigned char>(strPageOffset[unCharacterIndex]))) {
+		for (auto const& chDigit : strPageOffset) {
+			if (!std::isdigit(static_cast<unsigned char>(chDigit))) {
 				PrintClientLine(nClientIndex, std::string("Usage: sjs ") + pszCommandKind + " list [0|10|20|...]");
 				return false;
 			}
@@ -578,7 +657,9 @@ namespace SourceJS {
 
 		char* pszParseEnd = nullptr;
 		const unsigned long long unParsedPageOffset = std::strtoull(strPageOffset.c_str(), &pszParseEnd, 10);
-		if ((pszParseEnd != (strPageOffset.c_str() + strPageOffset.size())) || (unParsedPageOffset > static_cast<unsigned long long>(std::numeric_limits<std::size_t>::max())) || ((unParsedPageOffset % kClientPageSize) != 0)) {
+		if ((pszParseEnd != (strPageOffset.c_str() + strPageOffset.size()))
+			|| (unParsedPageOffset > static_cast<unsigned long long>(std::numeric_limits<std::size_t>::max()))
+			|| ((unParsedPageOffset % kClientPageSize) != 0)) {
 			PrintClientLine(nClientIndex, std::string("Usage: sjs ") + pszCommandKind + " list [0|10|20|...]");
 			return false;
 		}

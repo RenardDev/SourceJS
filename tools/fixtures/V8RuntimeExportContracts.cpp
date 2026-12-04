@@ -8,6 +8,8 @@
 
 // STL
 #include <string>
+#include <string_view>
+#include <type_traits>
 
 // Template fixture, not standalone: compile through tools/smoke_plugin_manager_native_contracts.js.
 // The included CallExportFunction is real; V8 handles, lookup and calls are doubles.
@@ -21,7 +23,9 @@ namespace Fixture {
 		std::size_t m_unLogs;
 		std::size_t m_unLookups;
 		std::size_t m_unCalls;
+		std::size_t m_unProfiledCalls;
 		void const* m_pExpectedReceiver;
+		std::string_view m_strvExpectedZone;
 		char m_szLastDiagnostic[kDiagnosticCapacity];
 	};
 
@@ -42,6 +46,13 @@ namespace v8 {
 	public:
 		explicit Local(TValue* const pValue = nullptr) :
 			m_pValue(pValue)
+		{
+		}
+
+		template <typename TOther>
+		requires std::is_convertible_v<TOther*, TValue*>
+		Local(Local<TOther> const Other) :
+			m_pValue(Other.operator->())
 		{
 		}
 
@@ -72,8 +83,12 @@ namespace v8 {
 		{
 		}
 
+		bool IsEmpty() const {
+			return m_Value.IsEmpty();
+		}
+
 		bool ToLocal(Local<TValue>* const pValueOut) const {
-			if (m_Value.IsEmpty()) {
+			if (IsEmpty()) {
 				return false;
 			}
 
@@ -168,7 +183,7 @@ namespace v8 {
 	class Function : public Object {
 	public:
 		Function();
-		MaybeLocal<Value> Call(Local<Context> const LocalContext, Local<Object> const LocalReceiver, const int nArgumentCount, Local<Value>* const pArguments);
+		MaybeLocal<Value> Call(Local<Context> const LocalContext, Local<Value> const LocalReceiver, const int nArgumentCount, Local<Value>* const pArguments);
 	};
 
 	Function::Function() :
@@ -176,7 +191,7 @@ namespace v8 {
 	{
 	}
 
-	MaybeLocal<Value> Function::Call(Local<Context> const LocalContext, Local<Object> const LocalReceiver, const int nArgumentCount, Local<Value>* const pArguments) {
+	MaybeLocal<Value> Function::Call(Local<Context> const LocalContext, Local<Value> const LocalReceiver, const int nArgumentCount, Local<Value>* const pArguments) {
 		Fixture::Check(!LocalContext.IsEmpty() && (LocalReceiver.operator->() == Fixture::g_State.m_pExpectedReceiver) && (nArgumentCount == 0) && !pArguments);
 		++Fixture::g_State.m_unCalls;
 
@@ -231,6 +246,19 @@ namespace SourceJS {
 		va_end(Arguments);
 		Fixture::Check((nLength >= 0) && (static_cast<std::size_t>(nLength) < Fixture::kDiagnosticCapacity));
 	}
+
+	using fnFixtureExceptionLogger = void(*)(char const*, ...);
+
+	fnFixtureExceptionLogger GetExceptionLogger(v8::TryCatch const&) {
+		return LogError;
+	}
+
+	v8::MaybeLocal<v8::Value> CallProfiledFunction(V8Runtime const& Runtime, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Function> const LocalFunction, v8::Local<v8::Value> const LocalReceiver, const int nArgumentCount, v8::Local<v8::Value>* const pArguments, std::string_view const strvZoneName) {
+		Fixture::Check(Runtime.m_pIsolate && (strvZoneName == Fixture::g_State.m_strvExpectedZone));
+		++Fixture::g_State.m_unProfiledCalls;
+
+		return LocalFunction->Call(LocalContext, LocalReceiver, nArgumentCount, pArguments);
+	}
 } // namespace SourceJS
 
 // Project
@@ -238,10 +266,12 @@ namespace SourceJS {
 
 namespace Fixture {
 	void CheckExport(SourceJS::V8Runtime& Runtime, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Value> const LocalExportsValue, char const* const pszFunctionName, const bool bExpectedResult, const std::size_t unExpectedLogs, const std::size_t unExpectedLookups, const std::size_t unExpectedCalls, char const* const pszExpectedStage = nullptr) {
+		g_State.m_strvExpectedZone = pszFunctionName ? pszFunctionName : "";
 		Check(Runtime.CallExportFunction("TestPlugin", LocalContext, LocalExportsValue, pszFunctionName) == bExpectedResult);
 		Check(g_State.m_unLogs == unExpectedLogs);
 		Check(g_State.m_unLookups == unExpectedLookups);
 		Check(g_State.m_unCalls == unExpectedCalls);
+		Check(g_State.m_unProfiledCalls == unExpectedCalls);
 
 		if (unExpectedLogs != 0) {
 			Check(std::strstr(g_State.m_szLastDiagnostic, "CallExportFunction failed Module=\"TestPlugin\" Function=\"load\"") == g_State.m_szLastDiagnostic);

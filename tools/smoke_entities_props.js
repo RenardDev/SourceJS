@@ -920,7 +920,7 @@ function VerifyTemporaryPropertySnapshotDocumentation(strTypedSource, Modules, E
 	const unExpectedFiniteCases = 21;
 	const unExpectedRawCases = 18;
 	const strSource = strTypedSource.replaceAll("\r\n", "\n");
-	const vecHelperBindingMatch = /const (\w+) = function WithTemporaryEntityProperty\(/.exec(strSource);
+	const vecHelperBindingMatch = /^function (WithTemporaryEntityProperty)\(/m.exec(strSource);
 	g_Assert.ok(vecHelperBindingMatch);
 
 	const CreateInvoker = (strCode, FixtureProperties) => {
@@ -1311,7 +1311,7 @@ function VerifyTemporaryPropertyDocumentation(vecDocumentationBlocks) {
 		loggers: DocumentationLoggers,
 	};
 	const strTypedSource = vecDocumentationBlocks[unTypedPropertyBlockIndex];
-	const vecHelperBindingMatch = /const (\w+) = function WithTemporaryEntityProperty\(/.exec(strTypedSource);
+	const vecHelperBindingMatch = /^function (WithTemporaryEntityProperty)\(/m.exec(strTypedSource);
 	g_Assert.ok(vecHelperBindingMatch, "The reviewed typed-property example must declare its temporary-property helper.");
 
 	const PluginModule = { exports: {} };
@@ -1644,7 +1644,8 @@ delete require.cache[g_strPropertiesPath];
 const g_Properties = require(g_strPropertiesPath);
 g_Assert.strictEqual(g_Properties, g_NativeProperties);
 g_Assert.equal(g_vecExpectedExports.length, g_unExpectedPropertyExportCount);
-g_Assert.deepEqual(Object.keys(g_Properties).sort(), g_vecExpectedExports.slice().sort());
+g_Assert.deepEqual(Object.keys(g_Properties).sort(), [...g_vecExpectedExports, "AddSendPropertyHook"].sort());
+g_Assert.equal(typeof g_Properties.AddSendPropertyHook, "function");
 
 const g_Player = Entity(1);
 const g_Weapon = Entity(2);
@@ -1816,7 +1817,8 @@ const g_strStateBeforeDocumentation = SnapshotEntityState();
 const g_setReferencedExports = new Set();
 const g_TrackedProperties = TrackModule(g_Properties, g_setReferencedExports);
 const g_strDocumentation = g_FileSystem.readFileSync(g_strDocumentationPath, "utf8");
-const g_vecDocumentationBlocks = ExtractJavaScriptBlocks(g_strDocumentation);
+// The hook documentation runs with a proxy fixture in smoke_send_property_hooks.js.
+const g_vecDocumentationBlocks = ExtractJavaScriptBlocks(g_strDocumentation).filter((strSource) => !strSource.includes('const { AddSendPropertyHook } = require("entities/props");'));
 
 const g_unExpectedDocumentationBlockCount = 14;
 g_Assert.equal(g_vecDocumentationBlocks.length, g_unExpectedDocumentationBlockCount);
@@ -1926,7 +1928,7 @@ for (const strExportName of g_vecExpectedExports) {
 
 g_Assert.equal(g_strDocumentation.includes("Generated reference"), false);
 g_Assert.equal(g_strDocumentation.includes("parseWeaponINI(\"Welcome to the SourceJS server!\")"), false);
-g_Assert.match(g_strDocumentation, /It has no default export or alternate module path\./);
+g_Assert.ok(g_strDocumentation.includes("The package adds `AddSendPropertyHook()` to that object."), "The import section must explain the hook helper added by the package.");
 
 delete require.cache[g_strPropertiesPath];
 delete globalThis.sourcejs;

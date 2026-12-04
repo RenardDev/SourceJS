@@ -71,16 +71,34 @@ function FilterChat(Payload) {
 }
 
 function HandleDisconnect(unClientIndex) {
-	ForgetPreferenceSession(unClientIndex);
-	HandleBanDisconnect(unClientIndex);
-	HandleCommunicationDisconnect(unClientIndex);
-	HandleVoteDisconnect(unClientIndex);
-	ForgetMapVoter(unClientIndex);
-	StopBeacon(unClientIndex);
-	StopFreeze(unClientIndex, false);
-	StopTimedPlayerEffects(unClientIndex, false);
-	CloseMapMenu(unClientIndex);
-	CloseAdminMenu(unClientIndex);
+	const vecFailures = [];
+
+	for (const Release of [
+		ForgetPreferenceSession,
+		HandleBanDisconnect,
+		HandleCommunicationDisconnect,
+		HandleVoteDisconnect,
+		ForgetMapVoter,
+		StopBeacon,
+		(unPlayerIndex) => StopFreeze(unPlayerIndex, false),
+		(unPlayerIndex) => StopTimedPlayerEffects(unPlayerIndex, false),
+		CloseMapMenu,
+		CloseAdminMenu,
+	]) {
+		try {
+			Release(unClientIndex);
+		} catch (Failure) {
+			vecFailures.push(Failure);
+		}
+	}
+
+	if (vecFailures.length === 1) {
+		throw vecFailures[0];
+	}
+
+	if (vecFailures.length > 1) {
+		throw new AggregateError(vecFailures, "Could not clear all state for the disconnected player.");
+	}
 }
 
 function ClearRoundEffects() {
@@ -150,7 +168,12 @@ function SubscribeToGameEvents(bReportUnavailable) {
 		["teamplay_restart_round", HandleRoundRestart],
 		["arena_win_panel", HandleRoundEnd],
 	] : [[(strGame === "nucleardawn") ? "round_win" : "round_end", HandleRoundEnd]];
-	vecRegistrations.push(["game_start", ResetTimeLeftRounds, true], ["game_newmap", ResetTimeLeftRounds, true], ["player_death", HandlePlayerDeath], ["server_changelevel_failed", HandleChangeLevelFailure, true]);
+	vecRegistrations.push(
+		["game_start", ResetTimeLeftRounds, true],
+		["game_newmap", ResetTimeLeftRounds, true],
+		["player_death", HandlePlayerDeath],
+		["server_changelevel_failed", HandleChangeLevelFailure, true],
+	);
 
 	for (const [strEventName, Callback, bOptional = false] of vecRegistrations) {
 		if (g_mapGameEventCallbacks.has(strEventName)) {
@@ -250,7 +273,22 @@ function DisposeSubscriptions() {
 function Unload() {
 	const vecFailures = [];
 
-	for (const Release of [DisposeChatFilter, DisposeSubscriptions, UnsubscribeFromGameEvents, ClearPendingBanReasons, ResetVotes, CancelMapChange, ResetMapRotation, CloseMapMenus, CloseAdminMenus, ClearRoundEffects, ClearAnnouncementPanels, ResetCommunication, ClosePreferences, CloseSQLAuthorization]) {
+	for (const Release of [
+		DisposeChatFilter,
+		DisposeSubscriptions,
+		UnsubscribeFromGameEvents,
+		ClearPendingBanReasons,
+		ResetVotes,
+		CancelMapChange,
+		ResetMapRotation,
+		CloseMapMenus,
+		CloseAdminMenus,
+		ClearRoundEffects,
+		ClearAnnouncementPanels,
+		ResetCommunication,
+		ClosePreferences,
+		CloseSQLAuthorization,
+	]) {
 		try {
 			Release();
 		} catch (Failure) {
@@ -280,14 +318,13 @@ function Initialize() {
 
 	SubscribeToGameEvents(false);
 
-	for (const vecRegistration of [
+	for (const [Register, Callback] of [
 		[RegisterClientActiveListener, ReapplyCommunicationMutes],
 		[RegisterClientDisconnectListener, HandleDisconnect],
 		[RegisterLevelShutdownListener, HandleLevelShutdown],
 		[RegisterServerActivateListener, HandleServerActivate],
 		[RegisterTickListener, HandleTick],
 	]) {
-		const [Register, Callback] = vecRegistration;
 		const Subscription = Register(Callback);
 		if (!Subscription) {
 			throw new Error("Could not register an administration listener.");

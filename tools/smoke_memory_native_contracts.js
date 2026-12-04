@@ -547,7 +547,19 @@ function CheckContracts(strSource) {
 	g_Assert(strManagerInstall.includes("LocalMemoryManagerObject->CreateDataProperty(LocalContext, LocalName, LocalValue).FromMaybe(false)"));
 	g_Assert(strManagerInstall.includes("if (!v8::Function::New(LocalContext, Callback, LocalRuntimeData).ToLocal(&LocalFunction))"));
 	g_Assert(strManagerInstall.includes("return DefineValue(pszName, LocalFunction);"));
-	g_Assert.equal([...strManagerInstall.matchAll(/if \(!DefineValue\(/g)].length, 5);
+
+	const vecExpectedValueExports = [
+		"ROOT",
+		"DATA_ROOT",
+		"SOURCE_MOD_GAME_DATA_ROOT",
+		"PLATFORM",
+		"ARCHITECTURE",
+		"BRANCH",
+	];
+	const vecValueExports = Array.from(strManagerInstall.matchAll(/if \(!DefineValue\("([^"]+)"/g), vecMatch => vecMatch[1]);
+	g_Assert.deepEqual(vecValueExports, vecExpectedValueExports);
+	g_Assert.equal([...strManagerInstall.matchAll(/if \(!DefineValue\(/g)].length, vecExpectedValueExports.length);
+
 	g_Assert.equal([...strManagerInstall.matchAll(/if \(!DefineFunction\(/g)].length, 15);
 	g_Assert(strManagerInstall.includes('DefineFunction("GetPackagedGameDataRootPath", GetProjectGameDataRootPathCallback)'), "Preserve the established public forwarding export.");
 	g_Assert.doesNotMatch(strManagerInstall, /SetString\(|SetFunction\(/);

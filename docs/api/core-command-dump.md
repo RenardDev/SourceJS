@@ -23,13 +23,13 @@ const { RunDump } = require("core/command/dump");
 | Export | Kind | Signature |
 | --- | --- | --- |
 | [`MODULE_NAME`](#module_name) | Constant | JavaScript module name, `"core/command/dump"`. |
-| [`RunDump`](#rundump) | Function | `RunDump(strName, strFileName = strName)` |
+| [`RunDump`](#rundump) | Function | `RunDump(strName, strFileName = strName)` writes the selected dump, logs its path through `CORE_COMMAND`, and returns the resolved output path. |
 
 ## Examples
 
 ### `RunDump`
 
-Dump names are case-sensitive and map to handlers as follows:
+Dump names are case-sensitive.
 
 | Dump name | `core/dumps` handler |
 | --- | --- |
@@ -41,33 +41,31 @@ Dump names are case-sensitive and map to handlers as follows:
 | `StringTables` | `DumpStringTables` |
 | `WeaponScripts` | `DumpWeaponScripts` |
 
-`RunDump()` calls the selected handler, logs the returned path through `CORE_COMMAND`, and returns that path.
-
 ```js
 const { RunDump } = require("core/command/dump");
 const { ReadTextFile } = require("filesystem");
 
-const g_strOutputPath = RunDump("ConVars", "diagnostics/convars");
-const g_strConVarDumpText = ReadTextFile(g_strOutputPath);
-if ((typeof g_strConVarDumpText !== "string") || !g_strConVarDumpText.includes("Variables:")) {
-	throw new Error(`Unexpected ConVar dump in ${g_strOutputPath}.`);
+const strOutputPath = RunDump("ConVars", "diagnostics/convars");
+const strConVarDumpText = ReadTextFile(strOutputPath);
+if ((typeof strConVarDumpText !== "string") || !strConVarDumpText.includes("Variables:")) {
+	throw new Error(`Unexpected ConVar dump in ${strOutputPath}.`);
 }
 
-console.log(`ConVar dump written to ${g_strOutputPath}.`);
+console.log(`ConVar dump written to ${strOutputPath}.`);
 ```
 
-Use the registered command tree when the dump is requested by an `sjs` console command:
+The registered command tree also accepts `sjs dump` commands.
 
 ```js
 const { CORE_COMMAND } = require("core/command");
 const { MODULE_NAME } = require("core/command/dump");
 
-const g_bCommandHandled = CORE_COMMAND.RunCommand("sjs dump ServerClasses diagnostics/server-classes");
-if (!g_bCommandHandled) {
+const bCommandHandled = CORE_COMMAND.RunCommand("sjs dump ServerClasses diagnostics/server-classes");
+if (!bCommandHandled) {
 	throw new Error(`Unable to run the server-class dump command registered by ${MODULE_NAME}.`);
 }
 
-console.log(`Server-class dump command handled: ${g_bCommandHandled}`);
+console.log(`Server-class dump command handled: ${bCommandHandled}`);
 ```
 
 ### `MODULE_NAME`

@@ -28,8 +28,8 @@ const g_CallCounts = { GetText: 0, HasPhrase: 0, GetPhraseKeys: 0, LoadFile: 0, 
 const g_FileState = {
 	DefaultLanguage: "en",
 	Name: g_strFileName,
-	Path: "game/resource/sourcejs/translations/_core/translations_strings.ini",
-	ServerPath: "game/resource/sourcejs/translations/_core/translations_strings_server.ini",
+	Path: "game/addons/sourcejs/translations/_core/translations_strings.ini",
+	ServerPath: "game/addons/sourcejs/translations/_core/translations_strings_server.ini",
 	Strings: {
 		[g_strInitialCommentKey]: {
 			DefaultLanguage: "en",
@@ -577,7 +577,7 @@ const g_strOriginalPath = g_FileState.Path;
 const g_strOriginalEnglishText = g_FileState.Strings[g_strInitialCommentKey].Languages.en;
 
 try {
-	g_FileState.Path = "game/resource/sourcejs/translations/_core/updated.ini";
+	g_FileState.Path = "game/addons/sourcejs/translations/_core/updated.ini";
 	g_FileState.Strings[g_strInitialCommentKey].Languages.en = "Updated {filename}.";
 
 	const strUpdatedPhraseText = g_PhraseStrings.GetString("english", { filename: "plugin.ini" });

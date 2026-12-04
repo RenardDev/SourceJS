@@ -41,10 +41,10 @@ function CreateNativePaths(Overrides = {}) {
 	const strPackageRoot = NormalizePath(Overrides.PACKAGE_ROOT ?? JoinPath(strBaseRoot, "packages"));
 	const strDataRoot = NormalizePath(Overrides.DATA_ROOT ?? JoinPath(strBaseRoot, "data"));
 	const strDocumentationRoot = NormalizePath(Overrides.DOCS_ROOT ?? JoinPath(strBaseRoot, "docs"));
-	const strConfigurationRoot = NormalizePath(Overrides.CONFIG_ROOT ?? JoinPath(strGameRoot, "cfg/sourcejs"));
+	const strConfigurationRoot = NormalizePath(Overrides.CONFIG_ROOT ?? JoinPath(strBaseRoot, "configs"));
 	const strResourceRoot = JoinPath(strGameRoot, "resource/sourcejs");
 	const strAuthorizationConfigurationRoot = NormalizePath(Overrides.AUTH_CONFIG_ROOT ?? JoinPath(strConfigurationRoot, "auth"));
-	const strTranslationRoot = NormalizePath(Overrides.TRANSLATION_ROOT ?? JoinPath(strResourceRoot, "translations"));
+	const strTranslationRoot = NormalizePath(Overrides.TRANSLATION_ROOT ?? JoinPath(strBaseRoot, "translations"));
 	const strTranslationCoreRoot = NormalizePath(Overrides.TRANSLATION_CORE_ROOT ?? JoinPath(strTranslationRoot, "_core"));
 	const strUpdateRoot = NormalizePath(Overrides.UPDATE_ROOT ?? JoinPath(strBaseRoot, "update"));
 
@@ -68,7 +68,7 @@ function CreateNativePaths(Overrides = {}) {
 		EXTENSION_ROOT: JoinPath(strBaseRoot, "extensions"),
 		GAME_ROOT: strGameRoot,
 		LANGUAGE_FILE: JoinPath(strDataRoot, "languages.ini"),
-		LOG_ROOT: JoinPath(strGameRoot, "logs/sourcejs"),
+		LOG_ROOT: JoinPath(strBaseRoot, "logs"),
 		PACKAGE_ROOT: strPackageRoot,
 		PLUGIN_DATA_ROOT: JoinPath(strDataRoot, "plugins"),
 		PLUGIN_DOCS_ROOT: JoinPath(strDocumentationRoot, "plugins"),

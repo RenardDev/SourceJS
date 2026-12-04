@@ -56,8 +56,8 @@ const { BLOCK, CONTINUE, Command } = require("commands");
 const { CommandFilterRegistration } = require("commands/filter");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ClientCommandModule = GetCommandModuleRuntime("client");
-const g_ClientCommandFilterRuntime = Object.freeze({ RegisterFilter: g_ClientCommandModule.RegisterClientCommandFilter, UnregisterFilter: g_ClientCommandModule.UnregisterClientCommandFilter });
+const ClientCommandModule = GetCommandModuleRuntime("client");
+const ClientCommandFilterRuntime = Object.freeze({ RegisterFilter: ClientCommandModule.RegisterClientCommandFilter, UnregisterFilter: ClientCommandModule.UnregisterClientCommandFilter });
 
 function PreventSuicide(CommandPayload) {
 	const ClientCommand = new Command(CommandPayload);
@@ -66,12 +66,12 @@ function PreventSuicide(CommandPayload) {
 }
 
 function UnloadPlugin() {
-	if (!g_SuicideFilter.Unload()) {
+	if (!SuicideFilter.Unload()) {
 		throw new Error("Suicide command filter is not loaded.");
 	}
 }
 
-const g_SuicideFilter = new CommandFilterRegistration(g_ClientCommandFilterRuntime, PreventSuicide).Load();
+const SuicideFilter = new CommandFilterRegistration(ClientCommandFilterRuntime, PreventSuicide).Load();
 
 exports.Unload = UnloadPlugin;
 ```
@@ -83,22 +83,27 @@ const { CONTINUE } = require("commands");
 const { CommandFilterRegistration } = require("commands/filter");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ClientCommandModule = GetCommandModuleRuntime("client");
-const g_ClientCommandFilterRuntime = Object.freeze({ RegisterFilter: g_ClientCommandModule.RegisterClientCommandFilter, UnregisterFilter: g_ClientCommandModule.UnregisterClientCommandFilter });
+const ClientCommandModule = GetCommandModuleRuntime("client");
+const ClientCommandFilterRuntime = Object.freeze({ RegisterFilter: ClientCommandModule.RegisterClientCommandFilter, UnregisterFilter: ClientCommandModule.UnregisterClientCommandFilter });
 
 function AuditClientCommand() {
 	return CONTINUE;
 }
 
 function UnloadPlugin() {
-	if (!g_ClientAuditFilter.Unload()) {
+	if (!ClientAuditFilter.Unload()) {
 		throw new Error("Client audit filter is not loaded.");
 	}
 }
 
-const g_ClientAuditFilter = new CommandFilterRegistration(g_ClientCommandFilterRuntime, AuditClientCommand).Load();
-const g_FilterState = { CallbackName: g_ClientAuditFilter.Callback.name, Loaded: g_ClientAuditFilter.Loaded, UsesClientRuntime: g_ClientAuditFilter.Runtime === g_ClientCommandFilterRuntime };
-console.log(JSON.stringify(g_FilterState));
+const ClientAuditFilter = new CommandFilterRegistration(ClientCommandFilterRuntime, AuditClientCommand).Load();
+
+const FilterState = {
+	CallbackName: ClientAuditFilter.Callback.name,
+	Loaded: ClientAuditFilter.Loaded,
+	UsesClientRuntime: ClientAuditFilter.Runtime === ClientCommandFilterRuntime,
+};
+console.log(JSON.stringify(FilterState));
 
 exports.Unload = UnloadPlugin;
 ```
@@ -110,8 +115,8 @@ const { Command, CONTINUE } = require("commands");
 const { RegisterCommandFilter } = require("commands/filter");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ClientCommandModule = GetCommandModuleRuntime("client");
-const g_ClientCommandFilterRuntime = Object.freeze({ RegisterFilter: g_ClientCommandModule.RegisterClientCommandFilter, UnregisterFilter: g_ClientCommandModule.UnregisterClientCommandFilter });
+const ClientCommandModule = GetCommandModuleRuntime("client");
+const ClientCommandFilterRuntime = Object.freeze({ RegisterFilter: ClientCommandModule.RegisterClientCommandFilter, UnregisterFilter: ClientCommandModule.UnregisterClientCommandFilter });
 
 function LogClientCommand(CommandPayload) {
 	const ClientCommand = new Command(CommandPayload);
@@ -121,12 +126,12 @@ function LogClientCommand(CommandPayload) {
 }
 
 function UnloadPlugin() {
-	if (!g_LoggingFilter.Unload()) {
+	if (!LoggingFilter.Unload()) {
 		throw new Error("Client command logging filter is not loaded.");
 	}
 }
 
-const g_LoggingFilter = RegisterCommandFilter(g_ClientCommandFilterRuntime, LogClientCommand);
+const LoggingFilter = RegisterCommandFilter(ClientCommandFilterRuntime, LogClientCommand);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -138,8 +143,8 @@ const { BLOCK, CONTINUE, Command } = require("commands");
 const { CommandFilterRegistration } = require("commands/filter");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_SayCommandModule = GetCommandModuleRuntime("say");
-const g_SayCommandFilterRuntime = Object.freeze({ RegisterFilter: g_SayCommandModule.RegisterSayCommandFilter, UnregisterFilter: g_SayCommandModule.UnregisterSayCommandFilter });
+const SayCommandModule = GetCommandModuleRuntime("say");
+const SayCommandFilterRuntime = Object.freeze({ RegisterFilter: SayCommandModule.RegisterSayCommandFilter, UnregisterFilter: SayCommandModule.UnregisterSayCommandFilter });
 
 function BlockEmptyChat(CommandPayload) {
 	const SayCommand = new Command(CommandPayload);
@@ -148,13 +153,13 @@ function BlockEmptyChat(CommandPayload) {
 }
 
 function UnloadPlugin() {
-	if (!g_ChatFilter.Unload()) {
+	if (!ChatFilter.Unload()) {
 		throw new Error("Empty-chat filter is not loaded.");
 	}
 }
 
-const g_ChatFilter = new CommandFilterRegistration(g_SayCommandFilterRuntime, BlockEmptyChat);
-g_ChatFilter.Load();
+const ChatFilter = new CommandFilterRegistration(SayCommandFilterRuntime, BlockEmptyChat);
+ChatFilter.Load();
 
 exports.Unload = UnloadPlugin;
 ```
@@ -166,8 +171,8 @@ const { CONTINUE, Command } = require("commands");
 const { CommandFilterRegistration } = require("commands/filter");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ClientCommandModule = GetCommandModuleRuntime("client");
-const g_ClientCommandFilterRuntime = Object.freeze({ RegisterFilter: g_ClientCommandModule.RegisterClientCommandFilter, UnregisterFilter: g_ClientCommandModule.UnregisterClientCommandFilter });
+const ClientCommandModule = GetCommandModuleRuntime("client");
+const ClientCommandFilterRuntime = Object.freeze({ RegisterFilter: ClientCommandModule.RegisterClientCommandFilter, UnregisterFilter: ClientCommandModule.UnregisterClientCommandFilter });
 
 function AuditClientCommands(CommandPayload) {
 	const ClientCommand = new Command(CommandPayload);
@@ -177,12 +182,12 @@ function AuditClientCommands(CommandPayload) {
 }
 
 function UnloadPlugin() {
-	if (!g_AuditFilter.Unload()) {
+	if (!AuditFilter.Unload()) {
 		throw new Error("Client audit filter is not loaded.");
 	}
 }
 
-const g_AuditFilter = new CommandFilterRegistration(g_ClientCommandFilterRuntime, AuditClientCommands).Load();
+const AuditFilter = new CommandFilterRegistration(ClientCommandFilterRuntime, AuditClientCommands).Load();
 
 exports.Unload = UnloadPlugin;
 ```

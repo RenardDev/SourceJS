@@ -630,6 +630,7 @@ namespace {
 		MissingFunction.m_Context.Reset(&Isolate, Isolate.m_Context);
 		Manager.m_mapCallbacks[1][SourceJS::HOOKTYPE_PRE].push_back(std::move(MissingFunction));
 
+		Require(Manager.CopyCallbacks(1, SourceJS::HOOKTYPE_PRE, nullptr).empty(), "phase snapshot requires an isolate");
 		std::vector<SourceJS::MemoryHookCallbackRecord> const vecSnapshot = Manager.CopyCallbacks(1, SourceJS::HOOKTYPE_PRE, &Isolate);
 		Require(vecSnapshot.size() == 1, "phase snapshot contains only complete callbacks");
 		Manager.m_mapCallbacks[1][SourceJS::HOOKTYPE_PRE].pop_back();

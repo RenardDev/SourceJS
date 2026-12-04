@@ -24,7 +24,7 @@ const g_vecGuardRegressions = [
 	["v8::TryCatch AddressFailure(pIsolate);", ""],
 	["if (AddressFailure.HasCaught())", "if (false)"],
 	["AddressFailure.ReThrow();\n\t\t\t\treturn nullptr;", "return nullptr;"],
-	["ThrowError(pIsolate, strMessage.c_str());\n\t\t\t\tAddressFailure.ReThrow();", "ThrowError(pIsolate, strMessage.c_str());"],
+	["ThrowError(pIsolate, strErrorMessage.c_str());\n\t\t\t\tAddressFailure.ReThrow();", "ThrowError(pIsolate, strErrorMessage.c_str());"],
 ];
 
 const g_vecPropertyRegressions = [
@@ -47,7 +47,7 @@ function AssertEngineAddressReceiverGuards(strSource) {
 	for (const strSignaturePrefix of g_vecReceiverSignaturePrefixes) {
 		const strReceiver = ExtractFunction(strSource, strSignaturePrefix);
 		g_Assert.match(strReceiver, /v8::TryCatch AddressFailure\(pIsolate\);[\s\S]*if \(AddressFailure\.HasCaught\(\)\) \{\s*AddressFailure\.ReThrow\(\);\s*return nullptr;\s*}/);
-		g_Assert.match(strReceiver, /ThrowError\(pIsolate, strMessage\.c_str\(\)\);\s*AddressFailure\.ReThrow\(\);/);
+		g_Assert.match(strReceiver, /ThrowError\(pIsolate, strErrorMessage\.c_str\(\)\);\s*AddressFailure\.ReThrow\(\);/);
 	}
 
 	const strProperty = ExtractFunction(strSource, "void GetIServerClientPropertyCallback(");
@@ -55,7 +55,9 @@ function AssertEngineAddressReceiverGuards(strSource) {
 	g_Assert.match(strProperty, /v8::BigInt::NewFromUnsigned\(pIsolate, static_cast<std::uint64_t>\(unNetworkChannelAddress\)\)/);
 
 	const strInstaller = ExtractFunction(strSource, "bool InstallIServerClientProperty(");
-	g_Assert.match(strInstaller, /if \(LocalPropertyName\.IsEmpty\(\)\) \{\s*return false;\s*}\s*return LocalClientObject->SetNativeDataProperty\(LocalContext, LocalPropertyName,/);
+	const nPropertyNameGuard = strInstaller.search(/if \(LocalPropertyName\.IsEmpty\(\)\) \{\s*return false;\s*}/);
+	const nPropertyRegistration = strInstaller.indexOf("return LocalClientObject->SetNativeDataProperty(LocalContext, LocalPropertyName,");
+	g_Assert.ok((nPropertyNameGuard >= 0) && (nPropertyRegistration > nPropertyNameGuard), "Validate the property name before registering the client accessor.");
 
 	const strFactory = ExtractFunction(strSource, "v8::Local<v8::Object> MakeEngineServerAddressObject(");
 	g_Assert.match(strFactory, /kAddressPropertyName\[\] = "Address";/);

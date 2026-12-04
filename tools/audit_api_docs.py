@@ -11,7 +11,6 @@ import re
 import sys
 import unicodedata
 
-
 ROOT = Path(__file__).resolve().parents[1]
 API_DIRECTORY = ROOT / "docs" / "api"
 PACKAGE_DIRECTORY = ROOT / "packages" / "sourcejs"
@@ -27,20 +26,19 @@ NATIVE_MODULE = re.compile(r"\b(v8::Local<v8::Object>(?:\s+const)?|(?:const\s+)?
 NATIVE_CALL = re.compile(r'\b((?:Set|Install)\w+)(?:<[^\n(]+>)?\(\s*[^,\n]+,\s*[^,\n]+,\s*(\w+)(?:\s*,\s*(?:"([\w]+)"|(\w+)))?')
 NATIVE_INSTALLER = re.compile(r'(?m)^(\t+)bool (Install\w+)\([^\n]*?v8::Local<v8::Object>\s+const\s+(\w+)[^\n]*\{[ \t]*$')
 NATIVE_NAME = re.compile(r'\bconstexpr [^=;\n]+\b(\w+)(?:\[\])?\s*=\s*"([\w]+)"\s*;')
+NATIVE_METHOD_TABLE = re.compile(r'(?m)^\s*constexpr [^;\n]+MethodRegistration\s+(k([A-Z][A-Za-z0-9]*?)(?:Primary|Remaining|Common)?MethodRegistrations)\[\]\s*=\s*\{([\s\S]*?)^\s*\};')
+NATIVE_METHOD_ENTRY = re.compile(r'\{\s*"([A-Za-z][A-Za-z0-9]*)"\s*,\s*\w+Callback')
 NATIVE_SETTERS = {"SetFunction", "SetValue", "SetString", "SetBoolean", "SetInteger", "SetNumber", "SetRecordProperty", "SetEntityFactoryFunction", "InstallSDKFunction", "InstallStudioValue", "InstallStudioFunction", "InstallGameRulesFunction"}
 TABLE_CODE = re.compile(r"`([^`]+)`")
 MODULE_IMPORT = re.compile(r"""\brequire\(["']([^"']+)["']\)""")
 DESTRUCTURED_IMPORT = re.compile(r'\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\([^\n]+?\)\s*;?')
 
-
 def GetSymbol(strLabel):
 	Match = re.fullmatch(rf"(?:new )?({SYMBOL})(?:\(.*\))?", strLabel.strip())
 	return Match.group(1) if Match else None
 
-
 def GetHeadingAnchor(strHeading):
 	return "".join(strCharacter for strCharacter in strHeading.lower().replace(" ", "-") if strCharacter in "-_" or unicodedata.category(strCharacter)[0] in "LMN")
-
 
 @dataclass
 class Section:
@@ -51,7 +49,6 @@ class Section:
 	vecText: list = field(default_factory=list)
 	vecExamples: list = field(default_factory=list)
 
-
 @dataclass
 class Page:
 	PathFile: Path
@@ -59,7 +56,6 @@ class Page:
 	vecSections: list = field(default_factory=list)
 	vecRows: list = field(default_factory=list)
 	mapTableSections: dict = field(default_factory=dict)
-
 
 def ReadPage(PathFile):
 	Document = Page(PathFile, PathFile.read_bytes().decode("utf-8").splitlines(keepends=True))
@@ -118,13 +114,11 @@ def ReadPage(PathFile):
 
 	return Document
 
-
 def GetSectionSymbol(CurrentSection):
 	if CurrentSection.unLevel <= 1:
 		return None
 
 	return GetSymbol(CurrentSection.strTitle.strip("`"))
-
 
 @lru_cache(maxsize=2048)
 def GetExampleBody(strCode):
@@ -141,7 +135,6 @@ def GetExampleBody(strCode):
 
 	return JS_TOKEN.sub(RemoveNonCode, strBody)
 
-
 def ExampleUsesSymbol(strCode, strSymbol):
 	strBody = GetExampleBody(strCode)
 	vecNames = strSymbol.split(".")
@@ -154,7 +147,6 @@ def ExampleUsesSymbol(strCode, strSymbol):
 				break
 
 	return all(re.search(rf"(?<![\w$]){re.escape(strName)}(?![\w$])", strBody) for strName in vecNames)
-
 
 def UpdatePageLinks(Document, bWrite):
 	mapSections = {}
@@ -193,7 +185,6 @@ def UpdatePageLinks(Document, bWrite):
 
 	return unUpdated
 
-
 def FindBrokenTableLinks(Document):
 	setAnchors = {CurrentSection.strAnchor for CurrentSection in Document.vecSections}
 	strPath = Document.PathFile.relative_to(ROOT).as_posix()
@@ -202,7 +193,6 @@ def FindBrokenTableLinks(Document):
 		for unIndex, _, MatchCell in Document.vecRows
 		if MatchCell[2] is not None and MatchCell[3] not in setAnchors
 	]
-
 
 def ReadObjectEntries(strText, unStart):
 	"""Return the outer entries of a literal object; tolerant of nested literals."""
@@ -225,7 +215,6 @@ def ReadObjectEntries(strText, unStart):
 
 	return None
 
-
 def CollectObjectKeys(strText, unStart, setNames, vecUnresolved):
 	vecEntries = ReadObjectEntries(strText, unStart)
 	if vecEntries is None:
@@ -242,7 +231,6 @@ def CollectObjectKeys(strText, unStart, setNames, vecUnresolved):
 			setNames.add(Match[1] or Match[2])
 		else:
 			vecUnresolved.append("computed or spread export")
-
 
 def CollectNativeMembers(strBody, strReceiver, mapInstallers, setActive):
 	mapNames = {}
@@ -277,6 +265,33 @@ def CollectNativeMembers(strBody, strReceiver, mapInstallers, setActive):
 
 	return setNames
 
+def CollectNativeObjectMembers():
+	mapObjectModules = {}
+	for strModule in GetPublicPackageNames():
+		PathFile = PACKAGE_DIRECTORY / f"{strModule}.js"
+		if not PathFile.is_file():
+			PathFile = PACKAGE_DIRECTORY / strModule / "index.js"
+
+		if not PathFile.is_file():
+			continue
+
+		strText = PathFile.read_text(encoding="utf-8")
+		for strClassName in re.findall(r"\bclass\s+([A-Z][A-Za-z0-9]*)\b", strText):
+			mapObjectModules.setdefault(strClassName, set()).add(strModule)
+
+	mapMembers = {}
+	vecUnresolved = []
+	for MatchTable in NATIVE_METHOD_TABLE.finditer(BINDINGS.read_text(encoding="utf-8")):
+		strObjectName = MatchTable[2]
+		setModules = mapObjectModules.get(strObjectName, set())
+		if len(setModules) != 1:
+			vecUnresolved.append(f"native method table {MatchTable[1]}: object module is ambiguous")
+			continue
+
+		strModule = next(iter(setModules))
+		mapMembers.setdefault(strModule, set()).update(NATIVE_METHOD_ENTRY.findall(MatchTable[3]))
+
+	return mapMembers, vecUnresolved
 
 def CollectNativeExports():
 	strSource = BINDINGS.read_text(encoding="utf-8")
@@ -301,7 +316,6 @@ def CollectNativeExports():
 
 	return mapExports, vecUnresolved
 
-
 def CollectPackageExports(strModule, mapNative, setActive, vecUnresolved):
 	if strModule in setActive:
 		return set()
@@ -322,6 +336,16 @@ def CollectPackageExports(strModule, mapNative, setActive, vecUnresolved):
 		vecProblems.append("nonstandard export assignment")
 	elif strText[MatchExport.end():].startswith("{"):
 		CollectObjectKeys(strText, MatchExport.end(), setNames, vecProblems)
+		for strEntry in ReadObjectEntries(strText, MatchExport.end()) or []:
+			MatchSpread = re.fullmatch(r"\s*\.\.\.\s*(%s)\s*" % IDENTIFIER, strEntry)
+			if not MatchSpread:
+				continue
+
+			MatchNative = re.search(rf"\bconst\s+{re.escape(MatchSpread[1])}\s*=\s*Get(?:Raw)?Module\(\"([^\"]+)\"\)", strText)
+			if MatchNative and mapNative.get(MatchNative[1]) is not None:
+				setNames.update(mapNative[MatchNative[1]])
+				if "computed or spread export" in vecProblems:
+					vecProblems.remove("computed or spread export")
 	else:
 		MatchReceiver = re.match(IDENTIFIER, strText[MatchExport.end():])
 		if MatchReceiver:
@@ -356,7 +380,6 @@ def CollectPackageExports(strModule, mapNative, setActive, vecUnresolved):
 	vecUnresolved.extend(f"{strModule}: {strProblem}" for strProblem in sorted(set(vecProblems)))
 	return setNames
 
-
 def GetPublicPackageNames():
 	setModules = set()
 	for PathFile in PACKAGE_DIRECTORY.rglob("*.js"):
@@ -372,7 +395,6 @@ def GetPublicPackageNames():
 			setModules.add(PathRelative.as_posix())
 
 	return setModules
-
 
 def CollectPages():
 	mapPages = {}
@@ -398,7 +420,6 @@ def CollectPages():
 					vecPages.append(Document)
 
 	return mapPages, list(mapByFile.values())
-
 
 def CollectReference(Document):
 	setDocumented = set()
@@ -456,7 +477,6 @@ def CollectReference(Document):
 
 	return setDocumented, vecExamples
 
-
 def ReadInventory(PathInventory):
 	Inventory = json.loads(PathInventory.read_text(encoding="utf-8-sig"))
 	if not isinstance(Inventory, dict) or Inventory.get("Version") != 1 or not isinstance(Inventory.get("Modules"), dict):
@@ -474,7 +494,6 @@ def ReadInventory(PathInventory):
 		raise ValueError("expected Errors to be an object")
 
 	return mapModules, [f"{strModule}: {strError}" for strModule, strError in sorted(vecErrors.items())]
-
 
 def Audit(mapInventory, mapPages, strSelectedModule):
 	mapImportedExamples = {}
@@ -526,7 +545,6 @@ def Audit(mapInventory, mapPages, strSelectedModule):
 		"MissingExamples": vecMissingExamples,
 	}
 
-
 def Main():
 	Parser = argparse.ArgumentParser(description=__doc__)
 	Parser.add_argument("--inventory", type=Path, action="append", default=[], help="runtime snapshot JSON; repeat to union multiple SDKs")
@@ -568,9 +586,14 @@ def Main():
 					mapInventory.setdefault(strModule, set()).update(setNames)
 		else:
 			mapNative, vecUnresolved = CollectNativeExports()
+			mapObjectMembers, vecObjectProblems = CollectNativeObjectMembers()
+			vecUnresolved.extend(vecObjectProblems)
 			mapInventory = {}
-			for strModule in sorted(GetPublicPackageNames() | set(mapPages) | set(mapNative)):
+			for strModule in sorted(GetPublicPackageNames() | set(mapPages) | set(mapNative) | set(mapObjectMembers)):
 				setNames = CollectPackageExports(strModule, mapNative, set(), vecUnresolved)
+				if strModule in mapObjectMembers:
+					setNames.update(mapObjectMembers[strModule])
+
 				if setNames or strModule in mapNative:
 					mapInventory[strModule] = setNames or mapNative[strModule]
 
@@ -593,7 +616,6 @@ def Main():
 	except (OSError, UnicodeError, ValueError) as Error:
 		print(f"API documentation audit: {Error}", file=sys.stderr)
 		return 2
-
 
 if __name__ == "__main__":
 	sys.exit(Main())

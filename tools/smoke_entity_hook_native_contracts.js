@@ -7,8 +7,14 @@ const g_FileSystem = require("node:fs");
 const g_Path = require("node:path");
 
 const g_strUsage = "Usage: node tools/smoke_entity_hook_native_contracts.js [--help]";
-const g_vecCallbacks = ["GetHookListCallback", "CreateEntityHookCallback", "CreateEntityVTableHookCallback", "AddPreEntityHookCallback", "AddPostEntityHookCallback"];
-const g_vecCreationCallbacks = g_vecCallbacks.slice(1);
+const g_vecHookCreatorNames = ["CreateEntityHook", "AddEntityHook"];
+const g_vecCreationCallbacks = [
+	{ Name: "CreateEntityHookCallback", Call: "CreateEntityHook(CallbackInformation, false, kArgumentError, kContextError);" },
+	{ Name: "CreateEntityVTableHookCallback", Call: "CreateEntityHook(CallbackInformation, true, kArgumentError, kContextError);" },
+	{ Name: "AddPreEntityHookCallback", Call: "AddEntityHook(CallbackInformation, HOOKTYPE_PRE, kArgumentError, kContextError);" },
+	{ Name: "AddPostEntityHookCallback", Call: "AddEntityHook(CallbackInformation, HOOKTYPE_POST, kArgumentError, kContextError);" },
+];
+const g_vecCallbackNames = ["GetHookListCallback", ...g_vecCreationCallbacks.map(CallbackBinding => CallbackBinding.Name)];
 const g_vecArguments = process.argv.slice(2);
 if ((g_vecArguments.length === 1) && (g_vecArguments[0] === "--help")) {
 	console.log(g_strUsage);
@@ -20,76 +26,86 @@ if (g_vecArguments.length !== 0) {
 	process.exit(2);
 }
 
-const g_strSource = g_FileSystem.readFileSync(g_Path.join(__dirname, "..", "src", "sourcejs", "modules", "ModuleBindings.cpp"), "utf8").replace(/\r\n/g, "\n");
+const g_strNativeSource = g_FileSystem.readFileSync(g_Path.join(__dirname, "..", "src", "sourcejs", "modules", "ModuleBindings.cpp"), "utf8").replace(/\r\n/g, "\n");
 let g_unNegativeRegressionCount = 0;
 
 function ExtractFunction(strSource, strSignaturePrefix) {
 	const strDefinition = strSource.split("\n").find((strLine) => strLine.startsWith("\t\t" + strSignaturePrefix) && strLine.endsWith("{"));
 	g_Assert.ok(strDefinition, strSignaturePrefix);
 
-	const nStart = strSource.indexOf(strDefinition);
-	const nEnd = strSource.indexOf("\n\t\t}\n", nStart);
-	g_Assert.ok(nEnd > nStart, strSignaturePrefix);
+	const nDefinitionStart = strSource.indexOf(strDefinition);
+	const nDefinitionEnd = strSource.indexOf("\n\t\t}\n", nDefinitionStart);
+	g_Assert.ok(nDefinitionEnd > nDefinitionStart, strSignaturePrefix);
 
-	return strSource.slice(nStart, nEnd);
+	return strSource.slice(nDefinitionStart, nDefinitionEnd);
 }
 
 function AssertHookContracts(strSource) {
-	for (const strCallback of g_vecCallbacks) {
-		const strOwner = ExtractFunction(strSource, "void " + strCallback + "(");
-		g_Assert.match(strOwner, /\) try \{/);
-		g_Assert.ok(strOwner.includes('"' + strCallback + ' failed with a C++ exception."'));
-		g_Assert.match(strOwner, /} catch \(\.\.\.\) \{\s*constexpr char kCallbackExceptionError\[\][^\n]+\s*ThrowError\(CallbackInformation\.GetIsolate\(\), kCallbackExceptionError\);/);
+	for (const strCallbackName of g_vecCallbackNames) {
+		const strDefinition = ExtractFunction(strSource, "void " + strCallbackName + "(");
+		g_Assert.match(strDefinition, /\) try \{/);
+		g_Assert.ok(strDefinition.includes('"' + strCallbackName + ' failed with a C++ exception."'));
+		g_Assert.match(strDefinition, /} catch \(\.\.\.\) \{\s*constexpr char kCallbackExceptionError\[\][^\n]+\s*ThrowError\(CallbackInformation\.GetIsolate\(\), kCallbackExceptionError\);/);
 	}
 
-	for (const strCallback of g_vecCreationCallbacks) {
-		const strOwner = ExtractFunction(strSource, "void " + strCallback + "(");
-		g_Assert.match(strOwner, /v8::TryCatch OptionsFailure\(pIsolate\);/);
-		g_Assert.match(strOwner, /if \(!OptionsFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kArgumentError\);\s*}\s*OptionsFailure\.ReThrow\(\);\s*return;/);
-		g_Assert.match(strOwner, /OptionsFailure\.ReThrow\(\);\s*return;\s*}\s*} catch \(\.\.\.\) \{\s*if \(OptionsFailure\.HasCaught\(\)\) \{\s*OptionsFailure\.ReThrow\(\);\s*}\s*throw;\s*}\s*}\s*const int nHookID = CreateEntityHookID/);
-		g_Assert.match(strOwner, /if \(nHookID <= kInvalidHookID\)/);
+	for (const CallbackBinding of g_vecCreationCallbacks) {
+		const strDefinition = ExtractFunction(strSource, "void " + CallbackBinding.Name + "(");
+		g_Assert.ok(strDefinition.includes(CallbackBinding.Call), CallbackBinding.Name);
 	}
 
-	const strProperty = ExtractFunction(strSource, "bool ReadDefinedObjectProperty(");
-	g_Assert.match(strProperty, /if \(LocalName\.IsEmpty\(\)\) \{\s*return false;/);
-	g_Assert.match(strProperty, /bDefinedOut = !LocalValue->IsUndefined\(\) && !LocalValue->IsNull\(\);\s*return true;/);
+	for (const strCreatorName of g_vecHookCreatorNames) {
+		const strDefinition = ExtractFunction(strSource, "void " + strCreatorName + "(");
+		g_Assert.match(strDefinition, /v8::TryCatch OptionsFailure\(pIsolate\);/);
+		g_Assert.match(strDefinition, /if \(!OptionsFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, pszArgumentError\);\s*}\s*OptionsFailure\.ReThrow\(\);\s*return;/);
+		g_Assert.match(strDefinition, /OptionsFailure\.ReThrow\(\);\s*return;\s*}\s*} catch \(\.\.\.\) \{\s*if \(OptionsFailure\.HasCaught\(\)\) \{\s*OptionsFailure\.ReThrow\(\);\s*}\s*throw;\s*}\s*}\s*const int nHookID = CreateEntityHookID/);
+		g_Assert.match(strDefinition, /if \(nHookID <= kInvalidHookID\)/);
+	}
 
-	const strNormalization = ExtractFunction(strSource, "bool NormalizeEntityHookEntityOption(");
-	g_Assert.match(strNormalization, /if \(!ReadEntityIndex\(pIsolate, LocalContext, LocalEntityValue, nEntityIndex\)\) \{\s*return false;/);
+	const strPropertyReader = ExtractFunction(strSource, "bool ReadDefinedObjectProperty(");
+	g_Assert.match(strPropertyReader, /if \(LocalPropertyName\.IsEmpty\(\)\) \{\s*return false;/);
+	g_Assert.match(strPropertyReader, /bPropertyDefinedOut = !LocalPropertyValue->IsUndefined\(\) && !LocalPropertyValue->IsNull\(\);\s*return true;/);
 
-	const strSelection = ExtractFunction(strSource, "bool ReadEntityHookVTableOption(");
-	g_Assert.match(strSelection, /if \(OptionFailure\.HasCaught\(\)\) \{\s*OptionFailure\.ReThrow\(\);\s*return false;/);
-	g_Assert.ok(strSelection.includes('kFunctionHookKind[] = "FUNCTION"'));
-	g_Assert.ok(strSelection.includes('kVTableHookKind[] = "VTABLE"'));
+	const strEntityOptionNormalizer = ExtractFunction(strSource, "bool NormalizeEntityHookEntityOption(");
+	g_Assert.match(strEntityOptionNormalizer, /if \(!ReadEntityIndex\(pIsolate, LocalContext, LocalEntityValue, nEntityIndex\)\) \{\s*return false;/);
 
-	const strCreation = ExtractFunction(strSource, "int CreateEntityHookID(");
-	g_Assert.match(strCreation, /if \(!bForceVTable && !ReadEntityHookVTableOption\(pIsolate, LocalContext, LocalOptions, bUseVTable\)\) \{\s*return kInvalidHookID;/);
+	const strVTableOptionReader = ExtractFunction(strSource, "bool ReadEntityHookVTableOption(");
+	g_Assert.match(strVTableOptionReader, /if \(OptionFailure\.HasCaught\(\)\) \{\s*OptionFailure\.ReThrow\(\);\s*return false;/);
+	g_Assert.ok(strVTableOptionReader.includes('kFunctionHookKind[] = "FUNCTION"'));
+	g_Assert.ok(strVTableOptionReader.includes('kVTableHookKind[] = "VTABLE"'));
 
-	const strCallbackOptions = ExtractFunction(strSource, "bool ReadEntityHookCallbackOptions(");
-	g_Assert.ok(strCallbackOptions.includes("ReadEntityHookCreationOptions(CallbackInformation, nCallbackArgumentIndex, LocalOptions)"));
+	const strHookIDFactory = ExtractFunction(strSource, "int CreateEntityHookID(");
+	g_Assert.match(strHookIDFactory, /if \(!bForceVTable && !ReadEntityHookVTableOption\(pIsolate, LocalContext, LocalOptions, bUseVTable\)\) \{\s*return kInvalidHookID;/);
+
+	const strOptionsReader = ExtractFunction(strSource, "bool ReadEntityHookCallbackOptions(");
+	g_Assert.ok(strOptionsReader.includes("ReadEntityHookCreationOptions(CallbackInformation, nCallbackArgumentIndex, LocalOptions)"));
 }
 
-function AssertRegression(strSignaturePrefix, strOriginal, strReplacement) {
-	const strOwner = ExtractFunction(g_strSource, strSignaturePrefix);
-	g_Assert.ok(strOwner.includes(strOriginal), strOriginal);
+function AssertRegression(strSignaturePrefix, strOriginalFragment, strReplacementFragment) {
+	const strOriginalDefinition = ExtractFunction(g_strNativeSource, strSignaturePrefix);
+	g_Assert.ok(strOriginalDefinition.includes(strOriginalFragment), strOriginalFragment);
 
-	const strMutatedSource = g_strSource.replace(strOwner, () => strOwner.replace(strOriginal, () => strReplacement));
-	g_Assert.notEqual(strMutatedSource, g_strSource, strOriginal);
-	g_Assert.throws(() => AssertHookContracts(strMutatedSource), g_Assert.AssertionError, strOriginal);
-	g_unNegativeRegressionCount += 1;
+	const strMutatedDefinition = strOriginalDefinition.replace(strOriginalFragment, () => strReplacementFragment);
+	const strMutatedSource = g_strNativeSource.replace(strOriginalDefinition, () => strMutatedDefinition);
+	g_Assert.notEqual(strMutatedSource, g_strNativeSource, strOriginalFragment);
+	g_Assert.throws(() => AssertHookContracts(strMutatedSource), g_Assert.AssertionError, strOriginalFragment);
+	++g_unNegativeRegressionCount;
 }
 
-AssertHookContracts(g_strSource);
+AssertHookContracts(g_strNativeSource);
 
-for (const strCallback of g_vecCallbacks) {
-	AssertRegression("void " + strCallback + "(", "ThrowError(CallbackInformation.GetIsolate(), kCallbackExceptionError);", "");
+for (const strCallbackName of g_vecCallbackNames) {
+	AssertRegression("void " + strCallbackName + "(", "ThrowError(CallbackInformation.GetIsolate(), kCallbackExceptionError);", "");
 }
 
-for (const strCallback of g_vecCreationCallbacks) {
-	AssertRegression("void " + strCallback + "(", "OptionsFailure.ReThrow();", "");
+for (const CallbackBinding of g_vecCreationCallbacks) {
+	AssertRegression("void " + CallbackBinding.Name + "(", CallbackBinding.Call, "");
 }
 
-AssertRegression("bool ReadDefinedObjectProperty(", "if (LocalName.IsEmpty())", "if (false)");
+for (const strCreatorName of g_vecHookCreatorNames) {
+	AssertRegression("void " + strCreatorName + "(", "OptionsFailure.ReThrow();", "");
+}
+
+AssertRegression("bool ReadDefinedObjectProperty(", "if (LocalPropertyName.IsEmpty())", "if (false)");
 AssertRegression("bool NormalizeEntityHookEntityOption(", "if (!ReadEntityIndex(pIsolate, LocalContext, LocalEntityValue, nEntityIndex))", "if (false)");
 AssertRegression("bool ReadEntityHookVTableOption(", "OptionFailure.ReThrow();", "");
 AssertRegression("int CreateEntityHookID(", "if (!bForceVTable && !ReadEntityHookVTableOption(pIsolate, LocalContext, LocalOptions, bUseVTable))", "if (false)");

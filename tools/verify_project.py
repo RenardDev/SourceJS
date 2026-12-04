@@ -157,11 +157,13 @@ EXPECTED_PACKAGE_MODULES = {
 	"extensions",
 	"filesystem",
 	"filters",
+	"fleet",
 	"globals",
 	"interfaces",
 	"keyvalues",
 	"listeners",
 	"loggers",
+	"maps",
 	"mathlib",
 	"memory",
 	"menus",
@@ -174,14 +176,18 @@ EXPECTED_PACKAGE_MODULES = {
 	"public",
 	"settings",
 	"steam",
+	"storage",
 	"stringtables",
 	"studio",
 	"translations",
+	"ui",
 	"weapons",
+	"websocket",
 }
 
 SOURCEJS_NATIVE_ONLY_MODULES = {
 	"cpr",
+	"profiler",
 	"redis",
 	"soci",
 	"socket",
@@ -234,7 +240,6 @@ EXPECTED_PACKAGE_SUBMODULES = {
 	"entities/dictionary",
 	"entities/entity",
 	"entities/engines",
-	"entities/engines/csgo/csgo",
 	"entities/factories",
 	"entities/helpers",
 	"entities/datamaps",
@@ -271,11 +276,6 @@ EXPECTED_PACKAGE_SUBMODULES = {
 	"players/dictionary",
 	"players/dropweapon",
 	"players/engines",
-	"players/engines/bms",
-	"players/engines/csgo",
-	"players/engines/l4d2",
-	"players/engines/orangebox",
-	"players/engines/orangebox/cstrike",
 	"players/entity",
 	"players/helpers",
 	"players/language",
@@ -286,6 +286,7 @@ EXPECTED_PACKAGE_SUBMODULES = {
 	"plugins/info",
 	"plugins/instance",
 	"plugins/manager",
+	"plugins/services",
 	"settings/menu",
 	"settings/player",
 	"settings/storage",
@@ -299,11 +300,11 @@ EXPECTED_PACKAGE_SUBMODULES = {
 	"weapons/dictionary",
 	"weapons/entity",
 	"weapons/engines",
-	"weapons/engines/csgo",
 	"weapons/instance",
 	"weapons/manager",
 	"weapons/restrictions",
 	"weapons/scripts",
+	"world/zones",
 }
 
 EXPECTED_RUNTIME_MODULES = EXPECTED_PACKAGE_MODULES | EXPECTED_PACKAGE_SUBMODULES | SOURCEJS_NATIVE_ONLY_MODULES
@@ -591,6 +592,7 @@ def CheckPackageManifest():
 
 	mapExpectedFields = {
 		"Version": "@PROJECT_VERSION@",
+		"Author": "RenardDev",
 		"SDKBranch": "@SOURCEJS_SDK_BRANCH@",
 		"Platform": "@SOURCEJS_PLATFORM@",
 		"Architecture": "@SOURCEJS_ARCH@",
@@ -664,9 +666,9 @@ def CheckCPPModules():
 		return Fail(f"V8 native-only modules are not installed natively: {sorted(setMissingNativeOnlyModules)}")
 
 	for strRequired in [
-		'SetRecordProperty(pIsolate, LocalContext, LocalObject, "GameName", MakeString(pIsolate, PathGameRoot.filename().string()))',
-		'SetRecordProperty(pIsolate, LocalContext, LocalObject, "SourceEngine", MakeString(pIsolate, "source"))',
-		'SetRecordProperty(pIsolate, LocalContext, LocalObject, "SourceEngineBranch", MakeString(pIsolate, SOURCEJS_SDK_BRANCH))',
+		'SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, "GameName", MakeString(pIsolate, PathGameRoot.filename().string()))',
+		'SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, "SourceEngine", MakeString(pIsolate, "source"))',
+		'SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, "SourceEngineBranch", MakeString(pIsolate, SOURCEJS_SDK_BRANCH))',
 		"CoreModulesCallback",
 		"CorePublicPackagesCallback",
 		'SetFunction(pIsolate, LocalContext, LocalCoreModule, "GetModules", GetCoreModulesCallback, LocalRuntimeData)',
@@ -1051,8 +1053,13 @@ def CheckExternalLibraryNativeContract():
 	strBindingsHeader = strBindings.split("\nnamespace {", 1)[0]
 	vecPredictionMacroNames = ["PC_EVERYTHING", "PC_NON_NETWORKED_ONLY", "PC_NETWORKED_ONLY"]
 	vecPredictionMacroBlocks = re.findall(r'#pragma push_macro\("PC_EVERYTHING"\)[\s\S]*?#pragma pop_macro\("PC_EVERYTHING"\)', strBindingsHeader)
-	if len(vecPredictionMacroBlocks) != 2:
-		return Fail("native SDK prediction includes must preserve caller macros in both configuration blocks")
+	vecPredictionIncludes = [
+		'#include "cbase.h"',
+		'#include "sourcejs_sdk_collisionproperty.h"',
+		'#include "game/server/cbase.h"',
+	]
+	if len(vecPredictionMacroBlocks) != len(vecPredictionIncludes):
+		return Fail("native SDK prediction includes must preserve caller macros on every include path")
 
 	vecPredictionSetupLines = [f'#pragma push_macro("{strName}")' for strName in vecPredictionMacroNames]
 	vecPredictionSetupLines += [f"#undef {strName}" for strName in vecPredictionMacroNames]
@@ -1060,7 +1067,10 @@ def CheckExternalLibraryNativeContract():
 	vecPredictionCleanupLines = [f"#undef {strName}" for strName in vecPredictionMacroNames]
 	vecPredictionCleanupLines += [f'#pragma pop_macro("{strName}")' for strName in reversed(vecPredictionMacroNames)]
 
-	for strPredictionBlock in vecPredictionMacroBlocks:
+	for strPredictionBlock, strPredictionInclude in zip(vecPredictionMacroBlocks, vecPredictionIncludes):
+		if strPredictionInclude not in strPredictionBlock.splitlines():
+			return Fail(f"native SDK prediction include is outside its macro scope: {strPredictionInclude}")
+
 		vecPredictionDirectives = [strLine.strip() for strLine in strPredictionBlock.splitlines() if strLine.strip().startswith(("#pragma", "#undef", "#define"))]
 		if vecPredictionDirectives != vecPredictionSetupLines + vecPredictionCleanupLines:
 			return Fail("native SDK prediction includes must save, remap, and restore each caller macro in order")
@@ -1126,7 +1136,10 @@ def CheckExternalLibraryNativeContract():
 		"bool ParseSOCIParametersFromValue",
 		"bool ParseExternalStringVectorFromValue",
 		"bool ParseExternalStringMapFromValue",
-		"!std::isfinite(dblExternalInt32Value) || (std::floor(dblExternalInt32Value) != dblExternalInt32Value) || (dblExternalInt32Value < static_cast<double>(std::numeric_limits<int>::min())) || (dblExternalInt32Value > static_cast<double>(std::numeric_limits<int>::max()))",
+		"constexpr double kMinimumExternalInt32Value = static_cast<double>(std::numeric_limits<int>::min());",
+		"constexpr double kMaximumExternalInt32Value = static_cast<double>(std::numeric_limits<int>::max());",
+		"!std::isfinite(dblExternalInt32Value) || (std::floor(dblExternalInt32Value) != dblExternalInt32Value) ||\n"
+		"\t\t\t\t\t(dblExternalInt32Value < kMinimumExternalInt32Value) || (dblExternalInt32Value > kMaximumExternalInt32Value)",
 		"SOCIStatement.exchange(soci::use(Value, Parameter.m_Indicator, Parameter.m_strName))",
 		"SOCIStatement.exchange(soci::use(Value, Parameter.m_Indicator))",
 		"SOCISessionRecordOwner->m_pSession->get_backend_name()",
@@ -1166,7 +1179,7 @@ def CheckExternalLibraryNativeContract():
 
 	strV8Runtime = ReadText(ROOT / "src" / "sourcejs" / "V8Runtime.cpp")
 	for strRequired in [
-		"std::thread(&V8Runtime::RunAsyncRequest, this, pRequestRecord)",
+		"pRequestRecord->m_Thread.Start(&V8Runtime::RunAsyncRequestThread, pRequestRecord)",
 		"std::thread RequestThread([Task, &RequestResult]()",
 		"RequestThread.join()",
 		"bool V8Runtime::RunBlockingRequest(",
@@ -1174,7 +1187,8 @@ def CheckExternalLibraryNativeContract():
 		"void V8Runtime::RunAsyncRequest(",
 		"m_pLastAsyncCompletion->m_pNextCompletion = pRequestRecord",
 		"constexpr int kCallbackArgumentCount = 2;",
-		"LocalCallbackFunction->Call(LocalContext, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments)",
+		"CallProfiledFunction(*this, LocalContext, LocalCallbackFunction, LocalContext->Global(), kCallbackArgumentCount, arrCallbackArguments,",
+		"LocalFunction->Call(pIsolate, LocalContext, LocalReceiver, nArgumentCount, pArguments)",
 	]:
 		if strRequired not in strV8Runtime:
 			return Fail(f"asynchronous external request execution contract missing: {strRequired}")
@@ -1222,7 +1236,7 @@ def CheckExternalLibraryNativeContract():
 			if f'SetFunction(pIsolate, LocalContext, {strLocalModule}, "{strFunction}"' not in strBindings:
 				return Fail(f"native external module function missing: {strModule}.{strFunction}")
 
-	nPackageIndex = strBindings.find("pRuntime->RequirePackageModule(strModuleName, LocalModule)")
+	nPackageIndex = strBindings.find("pRuntime->RequirePackageModule(strModuleName, LocalPackageModule)")
 	nNativeIndex = strBindings.find("LocalSourceJS->Get(LocalContext, LocalModuleName)")
 	if (nPackageIndex < 0) or (nNativeIndex < 0) or (nPackageIndex > nNativeIndex):
 		return Fail("require() must fall through from package modules to native sourcejs modules.")
@@ -1264,7 +1278,8 @@ def CheckMemoryHookPayloadContract():
 		"Expected an address as a JavaScript BigInt.",
 		"if (ArgumentType == DATA_TYPE_FLOAT) {\n\t\t\t\t\t\t\tdouble dblArgumentValue = 0.0;\n\t\t\t\t\t\t\tif (!ReadNumberFromValue(pIsolate, LocalContext, LocalTypedArgument, nullptr, dblArgumentValue))",
 		"if (ArgumentType == DATA_TYPE_DOUBLE) {\n\t\t\t\t\t\t\tdouble dblArgumentValue = 0.0;\n\t\t\t\t\t\t\tif (!ReadNumberFromValue(pIsolate, LocalContext, LocalTypedArgument, nullptr, dblArgumentValue))",
-		"if (!ReadMemoryHookValue(pIsolate, [LocalContext, LocalValue, &dblValue] {",
+		"auto ReadNumber = [LocalContext, LocalValue, &dblValue]() {",
+		"if (!ReadMemoryHookValue(pIsolate, ReadNumber, pszErrorMessage)) {",
 		"memory/hooks.CallFunction(Options) expects finite typed float arguments to fit a native float.",
 		"memory/hooks.CallFunction(Options) expects Options.Convention to be cdecl, stdcall, thiscall, or fastcall.",
 		"memory/hooks.CallFunction(Options) expects Options.Arguments to be an array.",
@@ -1514,7 +1529,8 @@ def CheckMemoryManagerSourceModGameData():
 		'const { KeyValues } = require("keyvalues");',
 		'strFilePath.toLowerCase().endsWith(".txt")',
 		"function StripSourceModComments(strFileText)",
-		"strFileText.charCodeAt(0) === 0xFEFF",
+		"const unByteOrderMarkCodeUnit = 0xFEFF;",
+		"strFileText.charCodeAt(0) === unByteOrderMarkCodeUnit",
 		'(strCharacter === "/") && (strNextCharacter === "*")',
 		'if (strCharacter === ";")',
 		"const strSource = StripSourceModComments(strFileText);",
@@ -1809,6 +1825,10 @@ def CheckKeyValuesNativeAPI():
 	strBindings = ReadText(ROOT / "src" / "sourcejs" / "modules" / "ModuleBindings.cpp")
 	strSDKAdapter = ReadText(ROOT / "src" / "sourcejs" / "SourceSDKKeyValues.cpp")
 	strNativeContent = strBindings + strSDKAdapter
+	strApplication = ReadText(ROOT / "src" / "sourcejs" / "Application.cpp")
+	if "chCurrentCharacter == ';'" not in strSDKAdapter or "strContents = StripSourceModGameDataComments(strContents);" not in strApplication:
+		return Fail("SelfCheck must use the shared SourceMod GameData comment handling.")
+
 	vecRequiredFunctions = [
 		"Types",
 		"Create",
@@ -2390,20 +2410,19 @@ def CheckEngineFacadesDoNotFabricateUnavailableAPI():
 		"struct SourceModIServerGameData",
 		"GetSourceModIServerGameDataPath()",
 		"StripSourceModGameDataComments",
-		"chCurrentCharacter == ';'",
 		"LoadSourceSDKKeyValuesFromBuffer",
 		"GetSourceModPatternByteCount",
 		"DoesSourceModPatternMatch",
 		'GetString("library", "")',
 		'GetString("linux64", "")',
 		'LoadSDKToolsGameData(PathSDKTools / kMasterFileName, "Game Master")',
-		'pszGameDataFileName = "engine.ep2valve.txt"',
+		'{ "portal2", "engine.ep2valve.txt" }',
 		'"engine.ep2.txt"',
 		"std::memcpy(&pResolvedServer",
 		"IsSourceModPatternRangeReadable(reinterpret_cast<unsigned char const*>(pResolvedServer), sizeof(void*))",
 		'pEngineServer->GetNumClients()',
 		'pEngineServer->GetClient(nClientIndex)',
-		'pEngineServer->GetNetStats(flIncoming, flOutgoing)',
+		'pEngineServer->GetNetStats(flIncomingRate, flOutgoingRate)',
 		'pEngineServer->DisconnectClient(pClient, strReason.c_str())',
 		"void DisconnectClient(TClient* const pClient, std::string const& strMessage)",
 		'pClient->Disconnect("%s", strMessage.c_str())',
@@ -2551,7 +2570,7 @@ def CheckEngineFacadesDoNotFabricateUnavailableAPI():
 		"pEngineServer->SentenceGroupPickSequential(nSentenceGroupIndex, szSentenceName, static_cast<int>(kSentenceNameBufferSize), nSentenceIndex, nSequenceReset)",
 		"pEngineServer->LightStyle(nLightStyle, LightPatternAllocation.m_pszLightPattern)",
 		"pEngineServer->CreateFakeClient(strFakeClientName.c_str())",
-		"pEngineServer->StartQueryCvarValue(pClientEdict, strCVarName.c_str())",
+		"pPluginHelpers->StartQueryCvarValue(pClientEdict, strCVarName.c_str())",
 		"pEngineServer->IsClientFullyAuthenticated(pClientEdict)",
 		"pEngineServer->GetMapEntitiesString()",
 	]:
@@ -2671,7 +2690,7 @@ def CheckEngineFacadesDoNotFabricateUnavailableAPI():
 		'SetResultProperty(kPhysicsBonePropertyName, v8::Integer::New(pIsolate, TraceInformation.physicsbone))',
 		'const bool bHasTraceTarget = !IsValueNullish(LocalTargetValue) && LocalTargetValue->IsObject() && !LocalTargetValue->IsArray();',
 		'return SetValue(pIsolate, LocalContext, LocalTraceResultObject, pszPropertyName, LocalValue);',
-		'return SetRecordProperty(pIsolate, LocalContext, LocalTraceResultObject, pszPropertyName, LocalValue);',
+		'return SetRecordProperty(pIsolate, LocalContext, LocalTraceResultObject, pszPropertyName, LocalValue, v8::NewStringType::kInternalized);',
 		'LocalEntityIndexArray->CreateDataProperty(LocalContext, static_cast<std::uint32_t>(unEntityIndexPosition), LocalEntityIndexValue).FromMaybe(false)',
 		'if (!LocalTargetValue->IsObject() || LocalTargetValue->IsArray())',
 		'if (!TraceFilterAdapter.IsValid())',
@@ -2903,6 +2922,10 @@ def CheckWorkflows():
 		"addons/sourcejs/bin",
 		"addons/sourcejs/bin/sourcejs.dll",
 		"addons/sourcejs/bin/sourcejs.so",
+		"addons/sourcejs/bin/tracy/tracy-capture",
+		"addons/sourcejs/bin/tracy/tracy-profiler-x86_64.AppImage",
+		"addons/sourcejs/bin/tracy/tracy-capture.exe",
+		"addons/sourcejs/bin/tracy/tracy-profiler.exe",
 		"addons/sourcejs/gamedata",
 		"addons/sourcejs/docs/sourcejs/architecture.md",
 		"addons/sourcejs/docs/sourcejs/external-libraries.md",
@@ -2910,7 +2933,7 @@ def CheckWorkflows():
 		"addons/sourcejs/extensions/.keep",
 		"addons/sourcejs/packages/sourcejs",
 		"addons/sourcejs/packages/sourcejs/index.js",
-		"addons/sourcejs/packages/sourcejs/weapons/engines/csgo.js",
+		"addons/sourcejs/packages/sourcejs/weapons/engines.js",
 		"addons/sourcejs/data/languages.ini",
 		"addons/sourcejs/data/sourcejs/memory/l4d2/GlobalAddresses.ini",
 		"addons/sourcejs/data/sourcejs/teams/left4dead2.ini",
@@ -2921,8 +2944,9 @@ def CheckWorkflows():
 		"addons/sourcejs/plugins/disabled/api-external-libraries/plugin.json",
 		"addons/sourcejs/plugins/disabled/plugin-bus/index.js",
 		"addons/sourcejs/plugins/disabled/plugin-bus/plugin.json",
-		"cfg/sourcejs",
-		"logs/sourcejs",
+		"addons/sourcejs/configs",
+		"addons/sourcejs/logs",
+		"addons/sourcejs/translations",
 	]:
 		if strRequiredPath not in strReusableWorkflow:
 			return Fail(f"reusable workflow package check is missing {strRequiredPath}")
@@ -3076,6 +3100,7 @@ def CheckPluginLifecycleIsolationContract():
 	strModuleBindings = ReadText(ROOT / "src" / "sourcejs" / "modules" / "ModuleBindings.cpp")
 	strPluginManager = ReadText(ROOT / "src" / "sourcejs" / "PluginManager.cpp")
 	strExtensionManager = ReadText(ROOT / "src" / "sourcejs" / "ExtensionManager.cpp")
+	strManagerManifest = ReadText(ROOT / "src" / "sourcejs" / "ManagerManifest.cpp")
 	strArchitectureDocumentation = ReadText(ROOT / "docs" / "architecture.md")
 	strPluginsDocumentation = ReadText(ROOT / "docs" / "api" / "plugins.md")
 
@@ -3089,7 +3114,7 @@ def CheckPluginLifecycleIsolationContract():
 		"v8::Global<v8::Context> m_Context",
 		"v8::Global<v8::Object> m_SourceJSObject",
 		"std::map<std::string, v8::Global<v8::Value>> m_mapPackageModuleCache",
-		"std::map<std::string, v8::Global<v8::Value>> m_mapLocalModuleCache",
+		"std::map<std::filesystem::path, v8::Global<v8::Value>> m_mapLocalModuleCache",
 		"v8::Global<v8::Value> m_Exports",
 		"std::map<std::string, PluginRuntimeRecord> m_mapPluginRuntimes",
 	]:
@@ -3117,28 +3142,48 @@ def CheckPluginLifecycleIsolationContract():
 			return Fail(f"plugin lifecycle runtime contract missing: {strRequiredContract}")
 
 	for strRequiredContract in [
-		"pRuntime->ExecutePluginFile(NewPluginRecord.m_PathEntry, NewPluginRecord.m_strName)",
+		"pRuntime->ExecutePluginFile(NewPluginRecord.m_PathEntry, NewPluginRecord.m_strName, NewPluginRecord.m_PathDirectory)",
 		"auto* const pRuntime = m_pRuntime;",
 		"pRuntime->UnloadPlugin(NewPluginRecord.m_strName)",
 		'LogError("Plugin load rollback failed Name=\\"%s\\"", NewPluginRecord.m_strName.c_str());',
 		"pRuntime->UnloadPlugin(strName)",
 		"pPlugin->m_bUnloading = true;",
 		"pRemainingPlugin->m_bUnloading = false;",
-		'ReadManifestString(PathManifest, "Entry", "index.js")',
-		'ReadManifestBoolean(PathManifest, "Autoload", true)',
-		"!PluginCandidate.m_bAutoLoad",
+		"ReadManagerManifest(PathManifest, ManagerManifestType::Plugin, Manifest, strManifestError)",
+		"bAutoloadOnly && (!NewPluginRecord.m_bAutoLoad || !NewPluginRecord.m_bEnabled)",
 	]:
 		if strRequiredContract not in strPluginManager:
 			return Fail(f"PluginManager must use plugin-aware runtime lifecycle: {strRequiredContract}")
 
 	for strRequiredContract in [
-		'ReadManifestString(PathManifest, "Binary", "")',
-		'ReadManifestBoolean(PathManifest, "Autoload", true)',
-		'HasLegacyControl("binary") || HasLegacyControl("autoload")',
-		"!ExtensionCandidate.m_bAutoLoad",
+		"bool InstallConsoleObject(",
+		'{ "assert", ConsoleAssertCallback },',
+		'{ "debug", ConsoleDebugCallback },',
+		'{ "error", ConsoleErrorCallback },',
+		'{ "info", ConsoleInfoCallback },',
+		'{ "table", ConsoleTableCallback },',
+		'{ "trace", ConsoleTraceCallback },',
+		'{ "warn", ConsoleWarningCallback },',
+		"InstallConsoleObject(m_pIsolate, LocalContext, LocalGlobalObject)",
+	]:
+		if strRequiredContract not in strRuntime:
+			return Fail(f"V8 runtime console contract missing: {strRequiredContract}")
+
+	for strRequiredContract in [
+		"ReadManagerManifest(PathManifest, ManagerManifestType::Extension, Manifest, strManifestError)",
+		"bAutoloadOnly && !ExtensionCandidate.m_bAutoLoad",
 	]:
 		if strRequiredContract not in strExtensionManager:
 			return Fail(f"ExtensionManager autoload contract missing: {strRequiredContract}")
+
+	for strRequiredContract in [
+		"Document.Parse<rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag>",
+		'const pszPathKey = bExtension ? "Binary" : "Entry"',
+		'(strvKey == "binary") || (strvKey == "autoload")',
+		'if (strvKey == "Autoload")',
+	]:
+		if strRequiredContract not in strManagerManifest:
+			return Fail(f"shared manifest reader contract missing: {strRequiredContract}")
 
 	PathPlugins = ROOT / "examples" / "plugins"
 	PathAdministrationManifest = PathPlugins / "server-administration" / "plugin.json"
@@ -3146,8 +3191,8 @@ def CheckPluginLifecycleIsolationContract():
 		return Fail("the bundled server administration plugin must autoload")
 
 	for PathManifest in (PathPlugins / "disabled").glob("*/plugin.json"):
-		if '"Autoload": false' not in ReadText(PathManifest):
-			return Fail(f"packaged example must not autoload: {PathManifest.relative_to(ROOT).as_posix()}")
+		if '"Autoload"' in ReadText(PathManifest):
+			return Fail(f"disabled packaged example must omit Autoload: {PathManifest.relative_to(ROOT).as_posix()}")
 
 	PathExtensionManifest = ROOT / "examples" / "extensions" / "echo" / "extension.json"
 	if '"Autoload": false' not in ReadText(PathExtensionManifest):
@@ -3250,8 +3295,8 @@ def CheckClientConsoleCommandContract():
 		'"Previous: sjs "',
 		'"Next: sjs "',
 		"pEngine->ClientPrintf(pClientEdict, strClientOutput.c_str())",
-		"vecPlugins[unIndex].m_strName",
-		"vecExtensions[unIndex].m_strName",
+		"Plugin.m_strName",
+		"Extension.m_strName",
 	]:
 		if strRequired not in strDispatcher:
 			return Fail(f"client sjs dispatcher contract missing: {strRequired}")
@@ -3259,8 +3304,8 @@ def CheckClientConsoleCommandContract():
 	for strRequired in [
 		"GetCommandDispatcher().DispatchClient(nEntityIndex, vecArguments)",
 		"GetCommandDispatcher().Dispatch(vecArguments)",
-		"void CSourceJSPlugin::SetCommandClient(const int nClientIndex)",
-		"m_nCommandClientSlot = nClientIndex",
+		"void CSourceJSPlugin::SetCommandClient(const int nClientSlot)",
+		"m_nCommandClientSlot = nClientSlot",
 		"int CSourceJSPlugin::GetCommandClient() const noexcept",
 		"m_nCommandClientSlot + 1",
 	]:
@@ -3322,8 +3367,8 @@ def CheckClientConsoleCommandContract():
 		"RequirePluginLocalModule",
 		'strModuleName.rfind("./", kPrefixOffset) == kPrefixOffset',
 		'strModuleName.rfind("../", kPrefixOffset) == kPrefixOffset',
-		"IsPathWithin(PathPluginRoot, PathParentScript)",
-		'm_mapLocalModuleCache[strCacheKey]',
+		'LoadPath::ResolveFileWithExtension(PathPluginRoot, strParentScriptName, kJavaScriptExtension)',
+		'pCurrentPlugin->m_mapLocalModuleCache[std::move(PathResolvedModule)]',
 	]:
 		if strRequired not in strRuntime:
 			return Fail(f"client JavaScript command routing contract missing: {strRequired}")
@@ -3503,6 +3548,9 @@ def CheckTeamSupportedBranches():
 		])
 
 	for PathRuntimeRoot in vecRuntimeRoots:
+		if not (PathRuntimeRoot / "addons").is_dir():
+			continue
+
 		PathTeamsData = PathRuntimeRoot / "addons" / "sourcejs" / "data" / "sourcejs" / "teams"
 		if not PathTeamsData.is_dir():
 			return Fail(f"teams data directory missing in {PathRuntimeRoot.relative_to(ROOT)}")
@@ -3589,9 +3637,9 @@ def CheckMessagesNativeErrors():
 		"RequireEngineServer(pIsolate, kSendUserMessageAPIName)",
 		'RequireUserMessageType(pIsolate, kSendUserMessageAPIName, strUserMessageName.c_str())',
 		'constexpr char kSendSayTextMessageAPIName[] = "messages.SendSayTextMessage()";',
-		'RequireUserMessageType(pIsolate, kSendSayTextMessageAPIName, kSayTextUserMessageName)',
+		'RequireUserMessageType(pIsolate, kSendSayTextMessageAPIName, kSayTextUserMessageName, &Lookup)',
 		'constexpr char kSendSayText2MessageAPIName[] = "messages.SendSayText2Message()";',
-		'RequireUserMessageType(pIsolate, kSendSayText2MessageAPIName, kSayText2UserMessageName)',
+		'RequireUserMessageType(pIsolate, kSendSayText2MessageAPIName, kSayText2UserMessageName, &Lookup)',
 		"messages.SendUserMessage() is not implemented by the selected Source SDK.",
 		"#endif // bitbuffer-only chat helpers",
 		"strMessageName must not contain NUL.",
@@ -3779,7 +3827,7 @@ def CheckStringTablesNativeErrors():
 def CheckPlayersVoiceNativeErrors():
 	strModuleBindings = ReadText(ROOT / "src" / "sourcejs" / "modules" / "ModuleBindings.cpp")
 	nVoiceBegin = strModuleBindings.find("IVoiceServer* GetVoiceServerInterface")
-	nVoiceEnd = strModuleBindings.find("bool InstallVoiceFunctions", nVoiceBegin)
+	nVoiceEnd = strModuleBindings.find("bool InstallVoiceMetadata", nVoiceBegin)
 	if (nVoiceBegin < 0) or (nVoiceEnd < 0):
 		return Fail("native players/voice callback block could not be located")
 
@@ -3807,7 +3855,7 @@ def CheckPlayersVoiceNativeErrors():
 	for strFunctionStart, strFunctionEnd in [
 		("void GetVoiceClientListeningCallback", "void SetVoiceClientListeningCallback"),
 		("void SetVoiceClientListeningCallback", "void SetVoiceClientProximityCallback"),
-		("void SetVoiceClientProximityCallback", "bool InstallVoiceFunctions"),
+		("void SetVoiceClientProximityCallback", "bool InstallVoiceMetadata"),
 	]:
 		if (strFunctionStart not in strModuleBindings) or (strFunctionEnd not in strModuleBindings):
 			return Fail(f"native players/voice callback block boundary missing: {strFunctionStart}")
@@ -4153,7 +4201,7 @@ def CheckEntityDatamapsNativeErrors():
 		"entities/datamaps variant expects a valid field type.",
 		"CreateEntityDataMapInterval(flStart, flRange) expects flStart to be numeric.",
 		"CreateEntityDataMapInterval(flStart, flRange) expects flRange to be numeric.",
-		"bHasVariantValue = EntityDatamapsSetVariantValue(pIsolate, LocalContext, InputData.value, InputFieldType, CallbackInformation[kValueArgumentIndex])",
+		"bHasVariantValue = EntityDatamapsSetVariantValue(pIsolate, LocalContext, InputData.value, InputFieldType, LocalInputValue)",
 	]:
 		if strRequiredContract not in strEntityDatamapBindings:
 			return Fail(f"strict native entities/datamaps binding missing: {strRequiredContract}")
@@ -4175,7 +4223,7 @@ def CheckEntityDatamapsNativeErrors():
 	for strFunctionName, strFunctionStart, strFunctionEnd in [
 		("EntityDatamapsGetNumberFromValue", "bool EntityDatamapsGetNumberFromValue", "bool EntityDatamapsGetUnsignedNumberFromValue"),
 		("EntityDatamapsGetPropertyAddressFromValues", "bool EntityDatamapsGetPropertyAddressFromValues", "void EntityDatamapsGetSignedProperty"),
-		("EntityDatamapsSetCharProperty", "void EntityDatamapsSetCharProperty", "void EntityDatamapsGetFloatProperty"),
+		("EntityDatamapsSetCharacterProperty", "void EntityDatamapsSetCharacterProperty", "void EntityDatamapsGetFloatProperty"),
 		("EntityDatamapsSetFloatProperty", "void EntityDatamapsSetFloatProperty", "void EntityDatamapsGetDoubleProperty"),
 		("EntityDatamapsSetDoubleProperty", "void EntityDatamapsSetDoubleProperty", "void EntityDatamapsGetStringIDProperty"),
 		("EntityDatamapsSetGenericProperty", "void EntityDatamapsSetGenericProperty", "v8::Local<v8::Object> EntityDatamapsMakeVariantObject"),
@@ -4213,8 +4261,10 @@ def CheckEffectsNativeErrors():
 		'"effects.GetTempEntity(strTemporaryEntityName)"',
 		'"effects.GetProperty(strTemporaryEntityName, strPropertyName)"',
 		'"effects.CreateTempEntity(strTemporaryEntityName, PropertyValues?, Recipients?, flDelay?, bReliable?)"',
-		"RequireServerGameDLL(pIsolate, kOperationName)",
-		"RequireEngineServer(pIsolate, kOperationName)",
+		"RequireServerGameDLL(pIsolate, kOperationSignature)",
+		"RequireEngineServer(pIsolate, kOperationSignature)",
+		'CollectRecipientEntityIndicesFromValue(pIsolate, LocalContext, LocalRecipientsValue, vecRecipients, kIncludeBots, kOperationSignature)',
+		'CollectPlayerEntityIndices(pIsolate, vecRecipients, kAnyTeamIndex, PlayerFakeClientFilter::ANY, PlayerAliveFilter::ANY, kOperationSignature)',
 		"effects.GetTempEntity(strTemporaryEntityName) requires a temporary entity name string.",
 		"effects.GetTempEntity(strTemporaryEntityName) requires a non-empty temporary entity name.",
 		"effects.GetProperty(strTemporaryEntityName, strPropertyName) requires temporary entity and property name strings.",
@@ -4223,7 +4273,8 @@ def CheckEffectsNativeErrors():
 		"effects.CreateTempEntity(strTemporaryEntityName, PropertyValues?, Recipients?, flDelay?, bReliable?) requires a non-empty temporary entity name.",
 		"effects.CreateTempEntity(strTemporaryEntityName, PropertyValues?, Recipients?, flDelay?, bReliable?) delay must be finite.",
 		"effects.CreateTempEntity(strTemporaryEntityName, PropertyValues?, Recipients?, flDelay?, bReliable?) reliability flag must be a boolean.",
-		"GetFloatArgument(pIsolate, LocalContext, CallbackInformation[kDelayArgumentIndex], kDelayErrorMessage, flDelay)",
+		"v8::Local<v8::Value> const LocalDelayValue = CallbackInformation[kDelayArgumentIndex];",
+		"GetFloatArgument(pIsolate, LocalContext, LocalDelayValue, kDelayErrorMessage, flDelay)",
 		"effects array integer property expects a finite numeric value.",
 		"effects array float property expects a finite numeric value.",
 		"effects integer property expects a finite numeric value.",
@@ -4633,8 +4684,8 @@ def CheckEventsNativeErrors():
 		"bool CopyEventObjectProperties",
 		"bool AddEventPayloadDefaults",
 		"bool MakeCustomEventPayload",
-		"RequireEventObjectFromValue(pIsolate, LocalVariables, kVariablesArgumentError, LocalVariablesObject)",
-		"RequireEventObjectFromValue(pIsolate, LocalOverrides, kOverridesArgumentError, LocalOverridesObject)",
+		"ReadOptionalEventObject(pIsolate, CallbackInformation[kVariablesArgumentIndex], kVariablesArgumentError, LocalVariablesObject)",
+		"ReadOptionalEventObject(pIsolate, CallbackInformation[kOverridesArgumentIndex], kOverridesArgumentError, LocalOverridesObject)",
 		"events.CreateEventPayload(Variables?, Overrides?) expects Variables to be an object.",
 		"events.CreateEventPayload(Variables?, Overrides?) expects Overrides to be an object.",
 		"Custom event FireEvent(Overrides?, bDoNotBroadcast?) expects bDoNotBroadcast to be boolean.",
@@ -4736,8 +4787,9 @@ def CheckEventsNativeErrors():
 		"MakeGameEventView(LocalContext, pEvent, unEventToken)",
 		"m_mapActiveGameEvents.emplace(unEventToken, pEvent)",
 		"m_mapActiveGameEvents.erase(unEventToken);",
-		'reinterpret_cast<std::uintptr_t>(pEvent)',
-		"v8::BigInt::NewFromUnsigned(m_pIsolate, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pEvent)))",
+		"static_assert(std::numeric_limits<std::uintptr_t>::digits <= std::numeric_limits<std::uint64_t>::digits);",
+		"const std::uint64_t unEventAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(pEvent));",
+		"v8::BigInt::NewFromUnsigned(m_pIsolate, unEventAddress)",
 		'SetMethod("IsEventEmpty", IsGameEventEmptyCallback)',
 		'SetMethod("GetEventBoolean", GetGameEventBooleanCallback)',
 		'SetMethod("GetEventInteger", GetGameEventIntegerCallback)',
@@ -4759,10 +4811,11 @@ def CheckEventsNativeErrors():
 			return Fail(f"V8 runtime live game-event implementation missing: {strRequiredContract}")
 
 	for strRequiredContract in [
-		"m_mapGameEventCallbacks.begin()",
-		"RemoveStoredFunctionsForContext(m_pIsolate, itGameEventCallbacks->second, LocalContext);",
-		"bGameEventListenersChanged = true;",
-		"RebuildGameEventListeners()",
+		"RemoveStoredFunctionsForContext(m_pIsolate, itCallbackEntry->second, LocalContext);",
+		"itCallbackEntry = CallbackEntries.erase(itCallbackEntry);",
+		"bRemovedEntry = true;",
+		"const bool bGameEventListenersChanged = RemoveContextCallbacks(m_mapGameEventCallbacks);",
+		"bGameEventListenersChanged && !RebuildGameEventListeners()",
 	]:
 		if strRequiredContract not in strRuntimeContextCleanup:
 			return Fail(f"V8 runtime game-event context cleanup missing: {strRequiredContract}")
@@ -4848,15 +4901,17 @@ def CheckRecipientsNativeErrors():
 		'players/dictionary.Get(nEntityIndex) expects nEntityIndex to be a player index.',
 		'players/dictionary.Has(nEntityIndex) expects nEntityIndex to be a player index.',
 		'RequirePlayersGlobals(pIsolate, "players.GetMaximumClients()")',
-		'CollectPlayerEntityIndices(pIsolate, vecRecipientEntityIndices, kAnyTeamIndex, PlayerFakeClientFilter::HUMAN, PlayerAliveFilter::ANY, "filters/recipients.GetHumanRecipients()")',
-		'CollectPlayerEntityIndices(pIsolate, vecRecipientEntityIndices, kAnyTeamIndex, PlayerFakeClientFilter::ANY, PlayerAliveFilter::ANY, "filters/recipients.GetAllRecipients()")',
-		'CollectPlayerEntityIndices(pIsolate, vecRecipientEntityIndices, kAnyTeamIndex, PlayerFakeClientFilter::BOT, PlayerAliveFilter::ANY, "filters/recipients.GetBotRecipients()")',
-		'CollectPlayerEntityIndices(pIsolate, vecRecipientEntityIndices, kAnyTeamIndex, PlayerFakeClientFilter::HUMAN, PlayerAliveFilter::ALIVE, "filters/recipients.GetAliveRecipients()")',
-		'CollectPlayerEntityIndices(pIsolate, vecRecipientEntityIndices, kAnyTeamIndex, PlayerFakeClientFilter::HUMAN, PlayerAliveFilter::DEAD, "filters/recipients.GetDeadRecipients()")',
+		'CollectPlayerEntityIndices(pIsolate, vecRecipientEntityIndices, kAnyTeamIndex, FakeClientFilter, AliveFilter, pszOperationName)',
+		'SetRecipientFilterFromPlayers(CallbackInformation, PlayerFakeClientFilter::HUMAN, PlayerAliveFilter::ANY, "filters/recipients.GetHumanRecipients()")',
+		'SetRecipientFilterFromPlayers(CallbackInformation, PlayerFakeClientFilter::ANY, PlayerAliveFilter::ANY, "filters/recipients.GetAllRecipients()")',
+		'SetRecipientFilterFromPlayers(CallbackInformation, PlayerFakeClientFilter::BOT, PlayerAliveFilter::ANY, "filters/recipients.GetBotRecipients()")',
+		'SetRecipientFilterFromPlayers(CallbackInformation, PlayerFakeClientFilter::HUMAN, PlayerAliveFilter::ALIVE, "filters/recipients.GetAliveRecipients()")',
+		'SetRecipientFilterFromPlayers(CallbackInformation, PlayerFakeClientFilter::HUMAN, PlayerAliveFilter::DEAD, "filters/recipients.GetDeadRecipients()")',
 		'const PlayerFakeClientFilter FakeClientFilter = bIncludeBots ? PlayerFakeClientFilter::ANY : PlayerFakeClientFilter::HUMAN;',
 		'CollectPlayerEntityIndices(pIsolate, vecRecipientEntityIndices, nTeamIndex, FakeClientFilter, PlayerAliveFilter::ANY, kOperationName)',
-		'CollectRecipientEntityIndicesFromValue(pIsolate, LocalContext, CallbackInformation[kRecipientValueArgumentIndex], vecRecipientEntityIndices, bIncludeBots, kOperationName)',
-		'CollectRecipientEntityIndicesFromValue(pIsolate, LocalContext, CallbackInformation[kRecipientValuesArgumentIndex], vecRecipientEntityIndices, bIncludeBots, kOperationName)',
+		'CollectRecipientEntityIndicesFromValue(pIsolate, LocalContext, CallbackInformation[kRecipientValueArgumentIndex], vecRecipientEntityIndices, bIncludeBots, pszOperationName)',
+		'SetRecipientFilterFromValue(CallbackInformation, "filters/recipients.CreateRecipientFilterFromPlayer(RecipientValue, bIncludeBots?)"',
+		'SetRecipientFilterFromValue(CallbackInformation, "filters/recipients.CreateRecipientFilterFromValues(RecipientValues, bIncludeBots?)"',
 		'CollectRecipientEntityIndicesFromValue(pIsolate, LocalContext, CallbackInformation[kRecipientFilterArgumentIndex], vecRecipientEntityIndices, kIncludeBots, kOperationName)',
 		'filters/recipients.GetRecipientsByTeam(TeamValue, bIncludeBots?) expects a team.',
 		'filters/recipients.CreateRecipientFilterFromPlayer(RecipientValue, bIncludeBots?) expects a player value.',
@@ -4866,8 +4921,6 @@ def CheckRecipientsNativeErrors():
 		'SetFunction(pIsolate, LocalContext, LocalFiltersRecipientsModule, "CreateRecipientFilterFromPlayer", CreateRecipientFilterFromPlayerCallback, LocalRuntimeData)',
 		'SetFunction(pIsolate, LocalContext, LocalFiltersRecipientsModule, "CreateRecipientFilterFromValues", CreateRecipientFilterFromValuesCallback, LocalRuntimeData)',
 		'SetFunction(pIsolate, LocalContext, LocalFiltersRecipientsModule, "ResolveRecipientPlayers", ResolveRecipientPlayersCallback, LocalRuntimeData)',
-		'CollectRecipientEntityIndicesFromValue(pIsolate, LocalContext, CallbackInformation[kRecipientsArgumentIndex], vecRecipients, kIncludeBots, kOperationName)',
-		'CollectPlayerEntityIndices(pIsolate, vecRecipients, kAnyTeamIndex, PlayerFakeClientFilter::ANY, PlayerAliveFilter::ANY, kOperationName)',
 		"bool CollectSoundRecipients",
 		'CollectSoundRecipients(pIsolate, LocalContext, LocalRecipientsValue, vecRecipientEntityIndexes, kAPIName)',
 		'CollectRecipientEntityIndicesFromValue(pIsolate, LocalContext, LocalRecipientsArgumentValue, vecRecipientEntityIndices, true, kSendUserMessageAPIName)',
@@ -4913,20 +4966,23 @@ def CheckPlayerHelpersNativeErrors():
 	strPlayerHelperBindings = strModuleBindings[nHelpersBegin:nHelpersEnd]
 	for strRequiredContract in [
 		"bool ExecuteClientCommandForPlayerIndex(v8::Isolate* const pIsolate",
-		'std::string const strMessage = std::string(pszOperation) + " expects a non-empty command."',
+		'std::string const strErrorMessage = std::string(pszOperation) + " expects a non-empty command."',
 		"CBaseEntity* GiveNamedItemEntity(v8::Isolate* const pIsolate",
 		'RequirePlayerInformationFromIndex(pIsolate, nPlayerIndex, &pPlayerEdict, pszOperation)',
 		'RequirePlayerInformationFromIndex(pIsolate, nPlayerIndex, nullptr, pszOperation)',
-		'std::string const strMessage = std::string(pszOperation) + " requires a connected player."',
-		'std::string const strMessage = std::string(pszOperation) + " expects a non-empty item name."',
-		'std::string const strMessage = std::string(pszOperation) + " expects an integer subtype."',
-		'std::string const strMessage = std::string(pszOperation) + " requires a live player entity."',
+		'std::string const strErrorMessage = std::string(pszOperation) + " requires a connected player."',
+		'std::string const strErrorMessage = std::string(pszOperation) + " expects a non-empty item name."',
+		'std::string const strErrorMessage = std::string(pszOperation) + " expects an integer subtype."',
+		'std::string const strErrorMessage = std::string(pszOperation) + " requires a live player entity."',
 		"auto* const pPlayer = static_cast<CBasePlayer*>(pPlayerBaseEntity);",
 		"return pPlayer->GiveNamedItem(strItem.c_str(), nSubtype, bRemoveIfNotCarried);",
 		"return pPlayer->GiveNamedItem(strItem.c_str(), nSubtype);",
 		"bool GetInt32Argument(v8::Isolate* const pIsolate",
 		'ExecuteClientCommandForPlayerIndex(pIsolate, nPlayerIndex, strCommand, bServerSide, kAPIName)',
-		"GetPlayerGameDataSlot(Action.m_pszName, unSlot)",
+		"ReadPlayerGameDataSlot(Action.m_pszName, unSlotOut)",
+		"ResolveCachedGameDataSlot(Lookup, ReadSlot, unSlot)",
+		"ResolveVerifiedGameDataTarget(Lookup, Action, unVTableAddress, unSlot)",
+		"ExecuteClientCommandForPlayerIndex(pIsolate, nPlayerIndex, pszCommandPrefix + QuoteCommandArgument(strMessage), kServerSideCommand, pszOperationName)",
 		'ExecuteClientCommandForPlayerIndex(pIsolate, nPlayerIndex, "say " + QuoteCommandArgument(strMessage), kServerSideCommand, kAPIName)',
 		'ExecuteClientCommandForPlayerIndex(pIsolate, nPlayerIndex, "say_team " + QuoteCommandArgument(strMessage), kServerSideCommand, kAPIName)',
 		'"Player.ExecuteClientCommand()"',
@@ -4944,7 +5000,7 @@ def CheckPlayerHelpersNativeErrors():
 		'(dblBanDuration < 0) || (dblBanDuration > kMaximumBanDuration)',
 		'nBanDuration = static_cast<int>(dblBanDuration);',
 		'Player.Ban(nBanDuration?, bKickPlayer?, bWriteBanList?) expects a non-negative signed 32-bit duration.',
-		"GetTeamNumberFromValue(GetRuntimeFromCallbackInformation(CallbackInformation), pIsolate, LocalContext, CallbackInformation[kTeamArgumentIndex], nTeamIndex, strError)",
+		"GetTeamNumberFromValue(GetRuntimeFromCallbackInformation(CallbackInformation), pIsolate, LocalContext, CallbackInformation[kTeamArgumentIndex], nTeamIndex, strTeamResolutionError)",
 		'Player.ChangeTeam(TeamReference) expects a non-negative team index.',
 		'players/teams.ChangePlayerTeam(nEntityIndex, Team) expects Team to resolve to a non-negative team index.',
 		'"commands.Send()"',
@@ -4965,7 +5021,7 @@ def CheckPlayerHelpersNativeErrors():
 		'"players/helpers.GetName(Player)"',
 		'"players/helpers.GetNetworkAddress(Player)"',
 		'RequireEngineServer(pIsolate, kOperationName)',
-		'RequireConnectedHumanPlayerInformation(pIsolate, pPlayerInformation, kOperationName)',
+		'RequireConnectedHumanPlayerInformation(pIsolate, pPlayerInformation, pszOperationName)',
 		'"players/helpers.GetNetworkID(Player)"',
 		'"players/helpers.IsConnected(Player)"',
 		'"players/helpers.GetClientCVarValue(Player, strCVarName)"',
@@ -5011,16 +5067,16 @@ def CheckPlayerHelpersNativeErrors():
 		("PlayerChangeTeamMethodCallback", "Player.ChangeTeam()", "RequirePlayerInformationFromIndex(pIsolate, nEntityIndex, nullptr, kAPIName)"),
 		("ChangePlayerTeamCallback", "players/teams.ChangePlayerTeam(nEntityIndex, Team)", "RequirePlayerInformationFromIndex(pIsolate, nEntityIndex, nullptr, kOperationName)"),
 		("SendClientCommandCallback", "commands.Send()", "ExecuteClientCommandForPlayerIndex(pIsolate, nPlayerIndex, strCommand, bServerSide, kAPIName)"),
-		("SayCallback", "commands.Say()", 'ExecuteClientCommandForPlayerIndex(pIsolate, nPlayerIndex, "say " + QuoteCommandArgument(strMessage), kServerSideCommand, kAPIName)'),
-		("SayToTeamCallback", "commands.SayTeam()", 'ExecuteClientCommandForPlayerIndex(pIsolate, nPlayerIndex, "say_team " + QuoteCommandArgument(strMessage), kServerSideCommand, kAPIName)'),
+		("SayCallback", "commands.Say()", "DispatchPlayerChatCommand(CallbackInformation, kCommandPrefix, kOperationName, kInvalidArgumentsErrorMessage)"),
+		("SayToTeamCallback", "commands.SayTeam()", "DispatchPlayerChatCommand(CallbackInformation, kCommandPrefix, kOperationName, kInvalidArgumentsErrorMessage)"),
 		("SpawnPlayerCallback", "players.SpawnPlayer(Player, bForce?)", "RequirePlayerInformationFromIndex(pIsolate, nEntityIndex, &pEdict, kOperationName)"),
 		("GetPlayerUserIDFromIndexCallback", "players/helpers.GetUserID(Player)", "RequirePlayerInformationFromIndex(pIsolate, nEntityIndex, nullptr, kOperationName)"),
 		("GetPlayerNameFromIndexCallback", "players/helpers.GetName(Player)", "RequirePlayerInformationFromIndex(pIsolate, nEntityIndex, nullptr, kOperationName)"),
-		("GetPlayerNetworkAddressFromIndexCallback", "players/helpers.GetNetworkAddress(Player)", "RequirePlayerInformationFromIndex(pIsolate, nEntityIndex, nullptr, kOperationName)"),
+		("GetPlayerNetworkAddressFromIndexCallback", "players/helpers.GetNetworkAddress(Player)", "RequireConnectedHumanPlayerEngineServer(pIsolate, nEntityIndex, kOperationName)"),
 		("GetPlayerNetworkIDFromIndexCallback", "players/helpers.GetNetworkID(Player)", "RequirePlayerInformationFromIndex(pIsolate, nEntityIndex, nullptr, kOperationName)"),
 		("IsPlayerConnectedByIndexCallback", "players/helpers.IsConnected(Player)", "RequirePlayerInformationFromIndex(pIsolate, nEntityIndex, nullptr, kOperationName)"),
-		("GetPlayerClientCVarValueCallback", "players/helpers.GetClientCVarValue(Player, strCVarName)", "RequirePlayerInformationFromIndex(pIsolate, nEntityIndex, nullptr, kOperationName)"),
-		("GetPlayerClientLanguageCallback", "players/helpers.GetClientLanguage(Player)", "RequirePlayerInformationFromIndex(pIsolate, nEntityIndex, nullptr, kOperationName)"),
+		("GetPlayerClientCVarValueCallback", "players/helpers.GetClientCVarValue(Player, strCVarName)", "RequireConnectedHumanPlayerEngineServer(pIsolate, nEntityIndex, kOperationName)"),
+		("GetPlayerClientLanguageCallback", "players/helpers.GetClientLanguage(Player)", "RequireConnectedHumanPlayerEngineServer(pIsolate, nEntityIndex, kOperationName)"),
 		("GetPlayerNameCallback", "players.GetName()", "RequirePlayerInformationArgument(CallbackInformation, kArgumentError, kAPIName)"),
 		("GetPlayerTeamCallback", "players.GetTeam()", "RequirePlayerInformationArgument(CallbackInformation, kArgumentError, kAPIName)"),
 		("GetPlayerUserIDCallback", "players.GetUserID()", "RequirePlayerInformationArgument(CallbackInformation, kArgumentError, kAPIName)"),
@@ -5209,7 +5265,7 @@ def CheckEntityLiveScanNativeErrors():
 		"v8::Local<v8::Array> MakeEntityClassNameArray(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, CGlobalVars* const pGlobalVariables)",
 		'"entities/classes.GetEntityClassNames()"',
 		'"entities/classes.GetEntitiesByClassName(strClassName)"',
-		'CollectEntityIndices(pIsolate, vecEntityIndices, kClassNameFilter, kOperationName)',
+		'CollectEntityIndices(pIsolate, vecEntityIndices, kOperationName)',
 		'"entities/dictionary.GetAllEntities()"',
 		'"entities/dictionary.GetEntityDictionaryKeys()"',
 		'"entities/dictionary.GetEntityDictionaryValues()"',
@@ -5229,10 +5285,10 @@ def CheckEntityLiveScanNativeErrors():
 		("FindEntityByClassNameCallback", "RequireEntityGlobals(pIsolate, kOperationName)"),
 		("GetEntityClassNamesCallback", "RequireEntityGlobals(pIsolate, kOperationName)"),
 		("GetEntityClassInstancesByNameCallback", "RequireEntityGlobals(pIsolate, kOperationName)"),
-		("GetAllDictionaryEntitiesCallback", "CollectEntityIndices(pIsolate, vecEntityIndices, kClassNameFilter, kOperationName)"),
-		("GetEntityDictionaryKeysCallback", "CollectEntityIndices(pIsolate, vecEntityIndices, kClassNameFilter, kOperationName)"),
-		("GetEntityDictionaryValuesCallback", "CollectEntityIndices(pIsolate, vecEntityIndices, kClassNameFilter, kOperationName)"),
-		("GetEntityDictionaryEntriesCallback", "CollectEntityIndices(pIsolate, vecEntityIndices, kClassNameFilter, kOperationName)"),
+		("GetAllDictionaryEntitiesCallback", "CollectEntityIndices(pIsolate, vecEntityIndices, kOperationName)"),
+		("GetEntityDictionaryKeysCallback", "CollectEntityIndices(pIsolate, vecEntityIndices, kOperationName)"),
+		("GetEntityDictionaryValuesCallback", "CollectEntityIndices(pIsolate, vecEntityIndices, kOperationName)"),
+		("GetEntityDictionaryEntriesCallback", "CollectEntityIndices(pIsolate, vecEntityIndices, kOperationName)"),
 	]:
 		nCallbackBegin = strEntityScanBindings.find("void " + strCallbackName + "(")
 		nCallbackEnd = strEntityScanBindings.find("\n\t\t}", nCallbackBegin)
@@ -5645,13 +5701,14 @@ def CheckMemoryMathLibrarySmoke():
 	# The exhaustive documentation/failure matrices exceed 30 seconds on supported hosts.
 	unTimeoutSeconds = 90
 
-	try:
-		ProcessResult = subprocess.run(["node", str(ROOT / "tools" / "smoke_memory_mathlib.js")], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
-	except (OSError, subprocess.TimeoutExpired) as RunError:
-		return Fail(f"memory/mathlib smoke failed to run: {RunError}")
+	for strScript in ("smoke_memory_helpers_import_order.js", "smoke_memory_mathlib.js"):
+		try:
+			ProcessResult = subprocess.run(["node", str(ROOT / "tools" / strScript)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
+		except (OSError, subprocess.TimeoutExpired) as RunError:
+			return Fail(f"{strScript} failed to run: {RunError}")
 
-	if ProcessResult.returncode != 0:
-		return Fail(f"memory/mathlib smoke failed:\n{ProcessResult.stdout}")
+		if ProcessResult.returncode != 0:
+			return Fail(f"{strScript} failed:\n{ProcessResult.stdout}")
 
 	return 0
 
@@ -5795,13 +5852,14 @@ def CheckPluginManagerSmoke():
 def CheckPluginsSmoke():
 	unTimeoutSeconds = 30
 
-	try:
-		ProcessResult = subprocess.run(["node", str(ROOT / "tools" / "smoke_plugins.js")], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
-	except (OSError, subprocess.TimeoutExpired) as RunError:
-		return Fail(f"plugins smoke failed to run: {RunError}")
+	for strSmokeScript in ("smoke_plugins.js", "smoke_plugins_services.js"):
+		try:
+			ProcessResult = subprocess.run(["node", str(ROOT / "tools" / strSmokeScript)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
+		except (OSError, subprocess.TimeoutExpired) as RunError:
+			return Fail(f"{strSmokeScript} failed to run: {RunError}")
 
-	if ProcessResult.returncode != 0:
-		return Fail(f"plugins smoke failed:\n{ProcessResult.stdout}")
+		if ProcessResult.returncode != 0:
+			return Fail(f"{strSmokeScript} failed:\n{ProcessResult.stdout}")
 
 	return 0
 
@@ -5818,6 +5876,10 @@ def CheckCorePackageSmokeTests():
 		"smoke_core_command_plugin.js",
 		"smoke_core_table.js",
 		"smoke_core_update.js",
+		"smoke_maps_zones.js",
+		"smoke_ui.js",
+		"smoke_hover_gnome.js",
+		"smoke_combat_score.js",
 	):
 		try:
 			ProcessResult = subprocess.run(["node", str(ROOT / "tools" / strSmokeScript)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
@@ -5976,7 +6038,7 @@ def CheckEntityConstantsSmoke():
 def CheckEntityDataSmoke():
 	unTimeoutSeconds = 30
 
-	for strScript in ("smoke_entities_data.js", "smoke_send_property_hooks.js"):
+	for strScript in ("smoke_entities_base.js", "smoke_entities_data.js", "smoke_send_property_hooks.js"):
 		try:
 			ProcessResult = subprocess.run(["node", str(ROOT / "tools" / strScript)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
 		except (OSError, subprocess.TimeoutExpired) as RunError:
@@ -6006,10 +6068,10 @@ def CheckEntityCSGOEngineSmoke():
 	try:
 		ProcessResult = subprocess.run(["node", str(ROOT / "tools" / "smoke_entities_csgo_engine.js")], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
 	except (OSError, subprocess.TimeoutExpired) as RunError:
-		return Fail(f"entities/engines/csgo smoke failed to run: {RunError}")
+		return Fail(f"CS:GO entities/engines smoke failed to run: {RunError}")
 
 	if ProcessResult.returncode != 0:
-		return Fail(f"entities/engines/csgo smoke failed:\n{ProcessResult.stdout}")
+		return Fail(f"CS:GO entities/engines smoke failed:\n{ProcessResult.stdout}")
 
 	return 0
 
@@ -6056,10 +6118,10 @@ def CheckPlayerCounterStrikeEngineSmoke():
 	try:
 		ProcessResult = subprocess.run(["node", str(ROOT / "tools" / "smoke_players_engines_cstrike.js")], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
 	except (OSError, subprocess.TimeoutExpired) as RunError:
-		return Fail(f"players/engines/orangebox/cstrike smoke failed to run: {RunError}")
+		return Fail(f"CSS players/engines smoke failed to run: {RunError}")
 
 	if ProcessResult.returncode != 0:
-		return Fail(f"players/engines/orangebox/cstrike smoke failed:\n{ProcessResult.stdout}")
+		return Fail(f"CSS players/engines smoke failed:\n{ProcessResult.stdout}")
 
 	return 0
 
@@ -6430,7 +6492,6 @@ def CheckPlayerFiltersSmoke():
 
 	for strRequiredContract in [
 		'const g_NativePlayerFilters = GetModule("filters/players");',
-		'const g_NativePlayers = GetModule("players");',
 		"class PlayerIterator extends IteratorObject",
 		"Object.assign(g_NativePlayerFilters, {",
 		"module.exports = g_NativePlayerFilters;",
@@ -6475,7 +6536,7 @@ def CheckWeaponFiltersSmoke():
 	for strRequiredContract in [
 		'const g_NativeWeaponFilters = GetModule("filters/weapons");',
 		'const g_NativeWeapons = GetModule("weapons");',
-		"const vecNativeWeaponClassNames = g_NativeWeapons.Classes();",
+		"const vecNativeWeaponClassNames = g_NativeWeapons.GetClasses();",
 		"class WeaponIterator extends IteratorObject",
 		"class WeaponClassIterator extends IteratorObject",
 		"Object.assign(g_NativeWeaponFilters, {",
@@ -6485,6 +6546,7 @@ def CheckWeaponFiltersSmoke():
 			return Fail(f"{PathWeaponFilters.relative_to(ROOT)} is missing direct native weapon-filter behavior: {strRequiredContract}")
 
 	for strForbiddenContract in [
+		"g_NativeWeapons.Classes(",
 		"typeof nativeWeapons.classes",
 		"nativeWeapons.classes === \"function\"",
 		"nativeWeapons.classes() : []",
@@ -6522,7 +6584,7 @@ def CheckWeaponSmokeTests():
 		("weapons/data", "smoke_weapons_data.js"),
 		("weapons/dictionary", "smoke_weapons_dictionary.js"),
 		("weapons/engines", "smoke_weapons_engines.js"),
-		("weapons/engines/csgo", "smoke_weapons_engines_csgo.js"),
+		("CS:GO weapons/engines", "smoke_weapons_engines_csgo.js"),
 		("weapons/entity", "smoke_weapons_entity.js"),
 		("weapons/instance", "smoke_weapons_instance.js"),
 		("weapons/manager", "smoke_weapons_manager.js"),
@@ -6690,16 +6752,17 @@ def CheckConsoleVariablesNativeStrictGetters():
 		if strForbiddenContract in strConsoleVariableBindingBlock:
 			return Fail(f"cvars typed getter must not return fallback value: {strForbiddenContract}")
 
+	strConVarFlagsArgumentReader = "ReadConCommandFlagsArguments(pIsolate, CallbackInformation, kArgumentError, kMissingFlagsError, kIntegerFlagsError, nFlags)"
 	for strConsoleVariableCallbackName, strRequiredLookup in [
-		("SetConVarCallback", "CVarsRequireConVarFromArguments(CallbackInformation, kArgumentError)"),
-		("RevertConVarToDefaultCallback", "CVarsRequireConVarFromArguments(CallbackInformation, kArgumentError)"),
-		("SetConVarFlagsCallback", "CVarsRequireConCommandBaseFromArguments(CallbackInformation, kArgumentError)"),
-		("AddConVarFlagsCallback", "CVarsRequireConCommandBaseFromArguments(CallbackInformation, kArgumentError)"),
-		("RemoveConVarFlagsCallback", "CVarsRequireConCommandBaseFromArguments(CallbackInformation, kArgumentError)"),
+		("SetConVarCallback", "RequireConVarFromArguments(CallbackInformation, kArgumentError)"),
+		("RevertConVarToDefaultCallback", "RequireConVarFromArguments(CallbackInformation, kArgumentError)"),
+		("SetConVarFlagsCallback", strConVarFlagsArgumentReader),
+		("AddConVarFlagsCallback", strConVarFlagsArgumentReader),
+		("RemoveConVarFlagsCallback", strConVarFlagsArgumentReader),
 		("SetConVarPublicCallback", "RequireCVarInterface(pIsolate)"),
-		("GetConVarIntegerCallback", "CVarsRequireConVarFromArguments(CallbackInformation, kArgumentError)"),
-		("GetConVarFloatCallback", "CVarsRequireConVarFromArguments(CallbackInformation, kArgumentError)"),
-		("GetConVarBooleanCallback", "CVarsRequireConVarFromArguments(CallbackInformation, kArgumentError)"),
+		("GetConVarIntegerCallback", "RequireConVarFromArguments(CallbackInformation, kArgumentError)"),
+		("GetConVarFloatCallback", "RequireConVarFromArguments(CallbackInformation, kArgumentError)"),
+		("GetConVarBooleanCallback", "RequireConVarFromArguments(CallbackInformation, kArgumentError)"),
 	]:
 		MatchConsoleVariableCallback = re.search(rf"void {strConsoleVariableCallbackName}\([\s\S]*?\n\t\t\}}", strConsoleVariableBindingBlock)
 		if not MatchConsoleVariableCallback:
@@ -6726,8 +6789,8 @@ def CheckConsoleVariablesNativeStrictGetters():
 
 	for strRequiredContract in [
 		"ICvar* RequireCVarInterface",
-		"ConVar* CVarsRequireConVarFromArguments",
-		"ConCommandBase* CVarsRequireConCommandBaseFromArguments",
+		"ConVar* RequireConVarFromArguments",
+		"ConCommandBase* RequireConCommandBaseFromArguments",
 		"void RequireConVarCallback",
 		'"cvar interface is not available."',
 		'ThrowError(pIsolate, kInterfaceError);',
@@ -6746,20 +6809,20 @@ def CheckConsoleVariablesNativeStrictGetters():
 		'"cvars.GetConVarFloat(strConVarName) expects a ConVar name."',
 		'"cvars.GetConVarBoolean(strConVarName) expects a ConVar name."',
 		'std::string const strMessage = "ConVar not found: " + strConVarName',
-		'std::string const strMessage = "ConCommandBase not found: " + strCommandBaseName',
+		'std::string const strLookupError = "ConCommandBase not found: " + strCommandBaseName',
 		"CallbackInformation.GetReturnValue().Set(pConVar->GetInt())",
 		"CallbackInformation.GetReturnValue().Set(pConVar->GetFloat())",
 		"CallbackInformation.GetReturnValue().Set(pConVar->GetBool())",
-		'CVarsRequireConVarFromArguments(CallbackInformation, kArgumentError)',
+		'RequireConVarFromArguments(CallbackInformation, kArgumentError)',
 		'"cvars.SetConVar(strConVarName, Value) expects a ConVar name and value."',
 		'"cvars.RevertConVarToDefault(strConVarName) expects a ConVar name."',
-		'CVarsRequireConCommandBaseFromArguments(CallbackInformation, kArgumentError)',
+		'RequireConCommandBaseFromArguments(CallbackInformation, pszArgumentError)',
 		'"cvars.SetConVarFlags(strCommandBaseName, nFlags) expects a ConVar or command name."',
 		'"cvars.AddConVarFlags(strCommandBaseName, nFlags) expects a ConVar or command name."',
 		'"cvars.RemoveConVarFlags(strCommandBaseName, nFlags) expects a ConVar or command name."',
-		'GetInt32Argument(pIsolate, LocalContext, CallbackInformation[kValueArgumentIndex], kIntegerValueError, nValue)',
-		'GetFloatArgument(pIsolate, LocalContext, CallbackInformation[kValueArgumentIndex], kNumericValueError, flValue)',
-		'GetInt32Argument(pIsolate, LocalContext, CallbackInformation[kFlagsArgumentIndex], kIntegerFlagsError, nFlags)',
+		'GetInt32Argument(pIsolate, LocalContext, LocalConVarValue, kIntegerValueError, nIntegerValue)',
+		'GetFloatArgument(pIsolate, LocalContext, LocalConVarValue, kNumericValueError, flNumericValue)',
+		'GetInt32Argument(pIsolate, LocalContext, LocalFlagsValue, pszIntegerFlagsError, nFlagsOut)',
 		'GetInt32Argument(pIsolate, LocalContext, CallbackInformation[kFlagsArgumentIndex], kFlagsArgumentError, nFlags)',
 		'GetFloatArgument(pIsolate, LocalContext, CallbackInformation[kMinimumValueArgumentIndex], kMinimumValueArgumentError, flMinimumValue)',
 		'GetFloatArgument(pIsolate, LocalContext, CallbackInformation[kMaximumValueArgumentIndex], kMaximumValueArgumentError, flMaximumValue)',
@@ -6769,10 +6832,11 @@ def CheckConsoleVariablesNativeStrictGetters():
 			return Fail(f"strict cvars native getter missing: {strRequiredContract}")
 
 	for strConsoleVariableCallbackStart, strNextConsoleVariableCallback, strConsoleVariableCallbackLabel, vecRequiredConversions in [
-		("void SetConVarCallback", "void RevertConVarToDefaultCallback", "cvars.SetConVar", ["GetInt32Argument(pIsolate, LocalContext, CallbackInformation[kValueArgumentIndex], kIntegerValueError, nValue)", "GetFloatArgument(pIsolate, LocalContext, CallbackInformation[kValueArgumentIndex], kNumericValueError, flValue)"]),
-		("void SetConVarFlagsCallback", "void AddConVarFlagsCallback", "cvars.SetConVarFlags", ["GetInt32Argument(pIsolate, LocalContext, CallbackInformation[kFlagsArgumentIndex], kIntegerFlagsError, nFlags)"]),
-		("void AddConVarFlagsCallback", "void RemoveConVarFlagsCallback", "cvars.AddConVarFlags", ["GetInt32Argument(pIsolate, LocalContext, CallbackInformation[kFlagsArgumentIndex], kIntegerFlagsError, nFlags)"]),
-		("void RemoveConVarFlagsCallback", "struct CreatedConVarStorage", "cvars.RemoveConVarFlags", ["GetInt32Argument(pIsolate, LocalContext, CallbackInformation[kFlagsArgumentIndex], kIntegerFlagsError, nFlags)"]),
+		("void SetConVarCallback", "void RevertConVarToDefaultCallback", "cvars.SetConVar", ["GetInt32Argument(pIsolate, LocalContext, LocalConVarValue, kIntegerValueError, nIntegerValue)", "GetFloatArgument(pIsolate, LocalContext, LocalConVarValue, kNumericValueError, flNumericValue)"]),
+		("ConCommandBase* ReadConCommandFlagsArguments", "void SetConVarFlagsCallback", "cvars flag arguments", ["GetInt32Argument(pIsolate, LocalContext, LocalFlagsValue, pszIntegerFlagsError, nFlagsOut)"]),
+		("void SetConVarFlagsCallback", "void AddConVarFlagsCallback", "cvars.SetConVarFlags", [strConVarFlagsArgumentReader]),
+		("void AddConVarFlagsCallback", "void RemoveConVarFlagsCallback", "cvars.AddConVarFlags", [strConVarFlagsArgumentReader]),
+		("void RemoveConVarFlagsCallback", "struct CreatedConVarStorage", "cvars.RemoveConVarFlags", [strConVarFlagsArgumentReader]),
 		("void CreateConVarCallback", "void SetConVarPublicCallback", "cvars.CreateConVar", ["GetInt32Argument(pIsolate, LocalContext, CallbackInformation[kFlagsArgumentIndex], kFlagsArgumentError, nFlags)", "GetFloatArgument(pIsolate, LocalContext, CallbackInformation[kMinimumValueArgumentIndex], kMinimumValueArgumentError, flMinimumValue)", "GetFloatArgument(pIsolate, LocalContext, CallbackInformation[kMaximumValueArgumentIndex], kMaximumValueArgumentError, flMaximumValue)"]),
 	]:
 		if (strConsoleVariableCallbackStart not in strConsoleVariableBindingBlock) or (strNextConsoleVariableCallback not in strConsoleVariableBindingBlock):
@@ -7309,14 +7373,14 @@ def CheckTickListenersSmoke():
 
 def CheckListenersStrictSmoke():
 	unTimeoutSeconds = 30
+	for strScriptName in ["smoke_listeners_strict.js", "smoke_player_command_listeners.js", "smoke_entity_lifecycle_listeners.js"]:
+		try:
+			ProcessResult = subprocess.run(["node", str(ROOT / "tools" / strScriptName)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
+		except (OSError, subprocess.TimeoutExpired) as RunError:
+			return Fail(f"{strScriptName} failed to run: {RunError}")
 
-	try:
-		ProcessResult = subprocess.run(["node", str(ROOT / "tools" / "smoke_listeners_strict.js")], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
-	except (OSError, subprocess.TimeoutExpired) as RunError:
-		return Fail(f"listeners strict smoke failed to run: {RunError}")
-
-	if ProcessResult.returncode != 0:
-		return Fail(f"listeners strict smoke failed:\n{ProcessResult.stdout}")
+		if ProcessResult.returncode != 0:
+			return Fail(f"{strScriptName} failed:\n{ProcessResult.stdout}")
 
 	return 0
 
@@ -7380,7 +7444,7 @@ def CheckListenersStrictRuntime():
 		'if (!SetFunction(pIsolate, LocalContext, LocalListenersModule, "Emit", EmitRuntimeEventCallback, LocalRuntimeData)) {',
 		'if (!SetFunction(pIsolate, LocalContext, LocalListenersModule, "GetListenerCount", GetRuntimeEventListenerCountCallback, LocalRuntimeData)) {',
 		"const std::size_t unListenerCount = pRuntime->GetEventCallbackCount(strEventName);",
-		"CallbackInformation.GetReturnValue().Set(v8::Number::New(pIsolate, static_cast<double>(pRuntime->GetEventCallbackCount(strEventName))));",
+		"CallbackInformation.GetReturnValue().Set(v8::Number::New(pIsolate, static_cast<double>(pRuntime->GetEventCallbackCount(strvEventName))));",
 	]:
 		if strRequiredBinding not in strModuleBindings:
 			return Fail(f"native listeners binding is missing: {strRequiredBinding}")
@@ -7402,11 +7466,13 @@ def CheckListenersStrictRuntime():
 		"QueryCVarValueFinished",
 		"ServerActivate",
 		"ServerOutput",
-		"Tick",
 	]
 	for strEventName in vecApplicationEvents:
 		if f'"{strEventName}"' not in strApplication:
 			return Fail(f"Application.cpp does not emit listener event: {strEventName}")
+
+	if "m_HookManager.EmitTick();" not in strApplication:
+		return Fail("Application.cpp does not emit listener event: Tick")
 
 	strPluginManager = ReadText(ROOT / "src" / "sourcejs" / "PluginManager.cpp")
 	for strEventName in ["PluginLoading", "PluginLoaded", "PluginUnloading", "PluginUnloaded"]:
@@ -7414,7 +7480,7 @@ def CheckListenersStrictRuntime():
 			return Fail(f"PluginManager.cpp does not emit lifecycle event: {strEventName}")
 
 	for strMethodStart, strMethodEnd, strEventBefore, strOperation, strEventAfter in [
-		("bool PluginManager::Load(", "bool PluginManager::Unload(", 'EmitEvent("PluginLoading"', "ExecutePluginFile(", 'EmitEvent("PluginLoaded"'),
+		("bool PluginManager::LoadWithPolicy(", "bool PluginManager::Unload(", 'EmitEvent("PluginLoading"', "ExecutePluginFile(", 'EmitEvent("PluginLoaded"'),
 		("bool PluginManager::Unload(", "bool PluginManager::Reload(", 'EmitEvent("PluginUnloading"', "UnloadPlugin(", 'EmitEvent("PluginUnloaded"'),
 	]:
 		nMethodBegin = strPluginManager.find(strMethodStart)
@@ -7746,7 +7812,7 @@ def CheckCoreInternalHelpersDirectNativeCalls():
 				'SetFunction(pIsolate, LocalContext, LocalEntitiesModule, "GetModel", GetEntityModelCallback, LocalRuntimeData)',
 				'SetFunction(pIsolate, LocalContext, LocalEntityModule, "GetModel", GetEntityModelCallback, LocalRuntimeData)',
 				"CallEntityInputCallback",
-				'std::string const strInputDelayMessage = std::string(pszOperation) + " expects a finite delay."',
+				'std::string const strInputDelayErrorMessage = std::string(pszOperation) + " expects a finite delay."',
 				'SetFunction(pIsolate, LocalContext, LocalEntitiesModule, "CallInput", CallEntityInputCallback, LocalRuntimeData)',
 				'SetFunction(pIsolate, LocalContext, LocalEntityModule, "CallInput", CallEntityInputCallback, LocalRuntimeData)',
 			]:
@@ -7767,7 +7833,7 @@ def CheckCoreInternalHelpersDirectNativeCalls():
 				return Fail("native entities.CallInput helper block could not be located")
 
 			strCallInputBlock = strBindings[nCallInputBegin:nCallInputEnd]
-			if "GetFloatArgument(pIsolate, LocalContext, CallbackInformation[nDelayArgumentIndex], strInputDelayMessage.c_str(), flInputDelay)" not in strCallInputBlock:
+			if "GetFloatArgument(pIsolate, LocalContext, CallbackInformation[nInputDelayArgumentIndex], strInputDelayErrorMessage.c_str(), flInputDelay)" not in strCallInputBlock:
 				return Fail("native entities.CallInput delay must use strict native float validation")
 
 			for strForbidden in [
@@ -8453,8 +8519,8 @@ def CheckCoreInternalHelpersDirectNativeCalls():
 				"SetPlayerProjectileAmmoCallback",
 				"GetPlayerIntegerPropertyCallback",
 				"SetPlayerIntegerPropertyCallback",
-				'"SetProjectileAmmo(Player, strPropertyPath, nValue) expects an integer value."',
-				'"SetIntegerProperty(Player, vecPropertyNames, nValue) expects an integer value."',
+				'"SetProjectileAmmo(Player, strPropertyPath, nAmmoValue) expects an integer value."',
+				'"SetIntegerProperty(Player, strPropertyName | vecPropertyNames, nIntegerValue) expects a signed 32-bit integer."',
 				"GetPlayerVectorPropertyCallback",
 				"SetPlayerVectorPropertyCallback",
 				"GetPlayerEntityPropertyCallback",
@@ -8505,7 +8571,8 @@ def CheckCoreInternalHelpersDirectNativeCalls():
 				'SetFunction(pIsolate, LocalContext, LocalPlayerEntityModule, "IsInVehicle", IsPlayerInVehicleCallback',
 				'SetFunction(pIsolate, LocalContext, LocalPlayerEntityModule, "IsObserver", IsPlayerObserverCallback',
 				'SetFunction(pIsolate, LocalContext, LocalPlayerEntityModule, "SetName", SetPlayerNameCallback',
-				'SetRecordFunction(pIsolate, LocalContext, LocalPlayerObject, "SetName", PlayerSetNameMethodCallback',
+				"constexpr PlayerRecordMethodBinding kPlayerRecordMethodBindings[] = {",
+				'{ "SetName", PlayerSetNameMethodCallback },',
 			]:
 				if strRequired not in strBindings:
 					return Fail(f"ModuleBindings.cpp is missing native players binding: {strRequired}")
@@ -8535,71 +8602,47 @@ def CheckCoreInternalHelpersDirectNativeCalls():
 				'bool RequireVectorFromValue(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Value> const LocalVectorValue, char const* const pszErrorMessage, Vector& VectorOut)',
 				'const bool bVectorConverted = RequireVectorFromValue(pIsolate, LocalContext, LocalVectorValue, kVectorValueErrorMessage, PropertyVector);',
 				'DropWeapon(Player, Weapon, Target?, Velocity?) requires target and velocity vectors with numeric components.',
-				'"SetVectorProperty(Player, vecPropertyNames, Vector) expects numeric vector components."',
+				'"SetVectorProperty(Player, strPropertyName | vecPropertyNames, VectorLike) expects numeric vector components."',
 			]:
 				if strRequired not in strBindings:
 					return Fail(f"ModuleBindings.cpp is missing strict native players vector binding: {strRequired}")
 
-		if strPath == "players/engines/orangebox/cstrike.js":
-			for strForbidden in ["Proxy", "moduleName", "available", "decoratePlayer", "Player", "Number("]:
-				if strForbidden in strContent:
-					return Fail(f"{strPath} must expose only the exact native CSS object: {strForbidden}")
-
-			if 'module.exports = GetModule("players/engines/orangebox/cstrike");' not in strContent:
-				return Fail(f"{strPath} must expose the exact native CSS object")
-
+		if strPath == "players/engines.js":
 			for strRequired in [
-				'v8::Local<v8::Object> const LocalCounterStrikePlayerEngineModule = MakeModule(pIsolate);',
-				'SetFunction(pIsolate, LocalContext, LocalCounterStrikePlayerEngineModule, "GetPlayer", GetCounterStrikePlayerCallback',
-				'SetFunction(pIsolate, LocalContext, LocalCounterStrikePlayerEngineModule, "HasC4", DoesCounterStrikePlayerHaveC4Callback',
-				'SetFunction(pIsolate, LocalContext, LocalCounterStrikePlayerEngineModule, "Spawn", SpawnCounterStrikePlayerCallback',
-				'InstallModule(pIsolate, LocalContext, LocalSourceJS, "players/engines/orangebox/cstrike", LocalCounterStrikePlayerEngineModule)',
-				'RequirePlayerInformationFromIndex(pIsolate, nPlayerEntityIndex, nullptr, kOperationName)',
+				'SetFunction(pIsolate, LocalContext, LocalPlayerEnginesModule, "GetPlayer", GetCounterStrikePlayerCallback',
+				'SetFunction(pIsolate, LocalContext, LocalPlayerEnginesModule, "HasC4", DoesCounterStrikePlayerHaveC4Callback',
+				'SetFunction(pIsolate, LocalContext, LocalPlayerEnginesModule, "Spawn", SpawnCounterStrikePlayerCallback',
 				'constexpr char kForceArgumentErrorMessage[] = "Player.Spawn(bForce?) expects a boolean force option.";',
 				'ThrowError(pIsolate, kForceArgumentErrorMessage);',
-				'constexpr char kUsageErrorMessage[] = "GetPlayer(Player) expects a player.";',
 			]:
 				if strRequired not in strBindings:
 					return Fail(f"ModuleBindings.cpp is missing strict native CSS binding: {strRequired}")
 
+			strCounterStrikeGetterSignature = "void GetCounterStrikePlayerCallback("
+			nCounterStrikeGetterBegin = strBindings.find(strCounterStrikeGetterSignature)
+			nCounterStrikeGetterEnd = strBindings.find("\n\t\t}\n", nCounterStrikeGetterBegin)
+			if (nCounterStrikeGetterBegin < 0) or (nCounterStrikeGetterEnd < 0):
+				return Fail("ModuleBindings.cpp is missing the native CSS GetPlayer callback.")
+
+			strCounterStrikeGetter = strBindings[nCounterStrikeGetterBegin:nCounterStrikeGetterEnd]
+			for strRequired in [
+				'constexpr char kUsageErrorMessage[] = "GetPlayer(Player) expects a player.";',
+				'constexpr char kOperationSignature[] = "GetPlayer(Player)";',
+				'RequirePlayerInformationFromIndex(pIsolate, nPlayerEntityIndex, nullptr, kOperationSignature)',
+			]:
+				if strRequired not in strCounterStrikeGetter:
+					return Fail(f"ModuleBindings.cpp is missing native CSS GetPlayer validation: {strRequired}")
+
 			for strForbidden in [
 				"PlayersCStrikeAvailable",
 				"PlayersCStrikeEnsureAvailable",
-				'SetBoolean(pIsolate, LocalContext, LocalCounterStrikePlayerEngineModule, "available"',
-				'SetFunction(pIsolate, LocalContext, LocalCounterStrikePlayerEngineModule, "Player"',
+				'SetBoolean(pIsolate, LocalContext, LocalPlayerEnginesModule, "available"',
+				'SetFunction(pIsolate, LocalContext, LocalPlayerEnginesModule, "Player"',
 			]:
 				if strForbidden in strBindings:
 					return Fail(f"CSS engine binding retains an availability fallback or obsolete Player alias: {strForbidden}")
 
-		if strPath in [
-			"players/engines/bms.js",
-			"players/engines/csgo.js",
-			"players/engines/l4d2.js",
-			"players/engines/orangebox.js",
-		]:
-			strModuleName = strPath.removesuffix(".js")
-			strModuleObjectName = {
-				"players/engines/bms": "LocalBMSPlayerEngineModule",
-				"players/engines/csgo": "LocalCSGOPlayerEngineModule",
-				"players/engines/l4d2": "LocalL4D2PlayerEngineModule",
-				"players/engines/orangebox": "LocalOrangeBoxPlayerEngineModule",
-			}[strModuleName]
-
-			for strForbidden in ["Proxy", "moduleName", "available", "Player", "Number(", "_memory"]:
-				if strForbidden in strContent:
-					return Fail(f"{strPath} must expose only its exact native SDK object: {strForbidden}")
-
-			if f'module.exports = GetModule("{strModuleName}");' not in strContent:
-				return Fail(f"{strPath} must expose exact native module {strModuleName}")
-
-			for strRequired in [
-				f'v8::Local<v8::Object> const {strModuleObjectName} = MakeModule(pIsolate);',
-				f'InstallModule(pIsolate, LocalContext, LocalSourceJS, "{strModuleName}"',
-			]:
-				if strRequired not in strBindings:
-					return Fail(f"ModuleBindings.cpp is missing direct selected-SDK module {strModuleName}: {strRequired}")
-
-			if (strPath == "players/engines/csgo.js") and ("return pPlayer->GiveNamedItem(strItem.c_str(), nSubtype, bRemoveIfNotCarried);" not in strBindings):
+			if "return pPlayer->GiveNamedItem(strItem.c_str(), nSubtype, bRemoveIfNotCarried);" not in strBindings:
 				return Fail("CSGO GiveNamedItem must call the exact three-argument SDK declaration")
 
 		if strPath in ["core.js", "core/version.js"]:
@@ -8687,17 +8730,26 @@ def CheckCoreInternalHelpersDirectNativeCalls():
 				if strRequired not in strContent:
 					return Fail(f"{strPath} is missing live native entities/classes ownership: {strRequired}")
 
+			strReflectionInstallerSignature = "bool InstallEntityClassReflectionFunctions("
+			nReflectionInstallerBegin = strBindings.find(strReflectionInstallerSignature)
+			nReflectionInstallerEnd = strBindings.find("\n\t\t}\n", nReflectionInstallerBegin)
+			if (nReflectionInstallerBegin < 0) or (nReflectionInstallerEnd < 0):
+				return Fail("ModuleBindings.cpp is missing the native entities/classes reflection installer.")
+
+			strReflectionInstaller = strBindings[nReflectionInstallerBegin:nReflectionInstallerEnd]
 			for strRequired in [
-				"InstallEntityClassReflectionFunctions",
-				'SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, "GetServerClasses", GetServerClassesCallback',
-				'SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, "FindServerClass", FindServerClassByNameCallback',
-				'SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, "GetSendTable", GetSendTableCallback',
-				'SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, "GetServerClassProperty", GetServerClassPropertyCallback',
-				'SetRecordFunction(pIsolate, LocalContext, LocalEntityClassesModule, "GetServerClassProperties", GetServerClassPropertiesCallback',
-				"InstallEntityClassReflectionFunctions(pIsolate, LocalContext, LocalEntityClassesModule, LocalRuntimeData)",
+				'{ "GetServerClasses", GetServerClassesCallback }',
+				'{ "FindServerClass", FindServerClassByNameCallback }',
+				'{ "GetSendTable", GetSendTableCallback }',
+				'{ "GetServerClassProperty", GetServerClassPropertyCallback }',
+				'{ "GetServerClassProperties", GetServerClassPropertiesCallback }',
 			]:
-				if strRequired not in strBindings:
+				if strRequired not in strReflectionInstaller:
 					return Fail(f"ModuleBindings.cpp is missing native entities/classes reflection binding: {strRequired}")
+
+			strReflectionInstallerCall = "InstallEntityClassReflectionFunctions(pIsolate, LocalContext, LocalEntityClassesModule, LocalRuntimeData)"
+			if strReflectionInstallerCall not in strBindings:
+				return Fail("ModuleBindings.cpp does not install native entities/classes reflection bindings.")
 
 		if strPath == "core/command/docs.js":
 			for strForbidden in [
@@ -8928,7 +8980,7 @@ def CheckCoreInternalHelpersDirectNativeCalls():
 				if strRequired not in strBindings:
 					return Fail(f"ModuleBindings.cpp is missing native entities/collisions binding: {strRequired}")
 
-		if strPath == "weapons/engines/csgo.js":
+		if strPath == "weapons/engines.js":
 			for strForbidden in [
 				"CSGOWeapon",
 				"byIndex",
@@ -8939,10 +8991,10 @@ def CheckCoreInternalHelpersDirectNativeCalls():
 				if strForbidden in strContent:
 					return Fail(f"{strPath} must not fake missing CSGO weapon SDK properties: {strForbidden}")
 
-			if 'module.exports = GetModule("weapons/engines/csgo");' not in strContent:
+			if 'module.exports = GetModule("weapons/engines");' not in strContent:
 				return Fail(f"{strPath} must export the native CSGO weapon module directly")
 
-		if strPath == "entities/engines/csgo/csgo.js":
+		if strPath == "entities/engines.js":
 			for strForbidden in [
 				"catch",
 				"return 0;",
@@ -8955,16 +9007,16 @@ def CheckCoreInternalHelpersDirectNativeCalls():
 				if strForbidden in strContent:
 					return Fail(f"{strPath} must use native item-definition-index access without fake defaults: {strForbidden}")
 
-			if 'module.exports = GetModule("entities/engines/csgo/csgo");' not in strContent:
+			if 'module.exports = GetModule("entities/engines");' not in strContent:
 				return Fail(f"{strPath} must export the native CSGO entity module directly")
 
 			for strRequired in [
-				'SetFunction(pIsolate, LocalContext, LocalCSGOEntityEngineModule, "GetEntityItemDefinitionIndex", GetCSGOEntityItemDefinitionIndexCallback',
-				'SetFunction(pIsolate, LocalContext, LocalCSGOEntityEngineModule, "SetEntityItemDefinitionIndex", SetCSGOEntityItemDefinitionIndexCallback',
-				'InstallModule(pIsolate, LocalContext, LocalSourceJS, "entities/engines/csgo/csgo", LocalCSGOEntityEngineModule)',
+				'SetFunction(pIsolate, LocalContext, LocalEntityEnginesModule, "GetEntityItemDefinitionIndex", GetCSGOEntityItemDefinitionIndexCallback',
+				'SetFunction(pIsolate, LocalContext, LocalEntityEnginesModule, "SetEntityItemDefinitionIndex", SetCSGOEntityItemDefinitionIndexCallback',
+				'InstallModule(pIsolate, LocalContext, LocalSourceJS, "entities/engines", LocalEntityEnginesModule)',
 			]:
 				if strRequired not in strBindings:
-					return Fail(f"ModuleBindings.cpp is missing native entities/engines/csgo binding: {strRequired}")
+					return Fail(f"ModuleBindings.cpp is missing native CS:GO entities/engines binding: {strRequired}")
 
 		if strPath == "effects/index.js":
 			for strForbidden in [
@@ -9028,7 +9080,9 @@ def CheckCoreInternalHelpersDirectNativeCalls():
 		"const NativeBuild = g_UpdateRuntime.GetCurrentBuild();",
 		"!NativeBuild || (typeof NativeBuild !== \"object\") || Array.isArray(NativeBuild)",
 		'Architecture: RequireNonEmptyString(NativeBuild.Architecture, "Current build architecture")',
-		'GitCommit: RequireNonEmptyString(NativeBuild.GitCommit, "Current build Git commit")',
+		"const strGitCommit = NativeBuild.GitCommit;",
+		'typeof strGitCommit !== "string"',
+		"GitCommit: strGitCommit",
 		'Platform: RequireNonEmptyString(NativeBuild.Platform, "Current build platform")',
 		'SDKBranch: RequireNonEmptyString(NativeBuild.SDKBranch, "Current build SDK branch")',
 		'Version: RequireNonEmptyString(NativeBuild.Version, "Current build version")',
@@ -9113,7 +9167,7 @@ def CheckPlayerDirectNativeMethods():
 
 	strBindings = ReadText(ROOT / "src" / "sourcejs" / "modules" / "ModuleBindings.cpp")
 	nPlayerObjectStart = strBindings.find("v8::Local<v8::Object> MakePlayerObject(")
-	nPlayerObjectEnd = strBindings.find("IPlayerInfo* RequirePlayerInformationArgument(", nPlayerObjectStart + 1)
+	nPlayerObjectEnd = strBindings.find("v8::Local<v8::Object> MakeBulkEntityObject(", nPlayerObjectStart + 1)
 	if (nPlayerObjectStart < 0) or (nPlayerObjectEnd <= nPlayerObjectStart):
 		return Fail("ModuleBindings.cpp is missing the native MakePlayerObject source range")
 
@@ -9125,7 +9179,7 @@ def CheckPlayerDirectNativeMethods():
 		"PlayerSetLiveProperty",
 		"bool InstallPlayerLiveProperty(",
 		"LocalObject->SetNativeDataProperty(LocalContext, LocalPropertyName, PlayerGetLivePropertyCallback, PlayerSetLiveProperty, v8::Int32::New(pIsolate, nEncodedProperty))",
-		"v8::Local<v8::Object> const LocalPlayerObject = MakeEntityObject(pIsolate, LocalContext, nEntityIndex);",
+		"v8::Local<v8::Object> const LocalPlayerObject = BuildEntityObject(pIsolate, LocalContext, nEntityIndex, RecordMode, LocalSeed, parrEntityMethodNames, bDeferBlueprintMethods);",
 		"constexpr PlayerLivePropertyBinding kPlayerLivePropertyBindings[] = {",
 		'{ "Name", PlayerLiveProperty::Name },',
 		'{ "Team", PlayerLiveProperty::Team },',
@@ -9162,14 +9216,15 @@ def CheckPlayerDirectNativeMethods():
 def CheckPlayerConsumersUseLiveState():
 	strPlayerFilters = ReadText(ROOT / "packages" / "sourcejs" / "filters" / "players.js")
 	for strRequired in [
-		"g_NativePlayers.IsConnected(PlayerRecord)",
-		"g_NativePlayers.IsFakeClient(PlayerRecord)",
-		"g_NativePlayers.GetTeam(PlayerRecord)",
-		"g_NativePlayers.GetUserID(PlayerCandidate)",
-		"g_NativePlayers.IsDead(PlayerRecord)",
+		"g_NativePlayerFilters.GetAllPlayers()",
+		"Player.Connected",
+		"Player.FakeClient",
+		"Player.Team",
+		"PlayerCandidate.UserID",
+		"Player.Dead",
 	]:
 		if strRequired not in strPlayerFilters:
-			return Fail(f"filters/players.js is missing live player-state call: {strRequired}")
+			return Fail(f"filters/players.js is missing live player access: {strRequired}")
 
 	for strForbidden in [
 		"player.connected",
@@ -9180,7 +9235,7 @@ def CheckPlayerConsumersUseLiveState():
 		"candidate.userid",
 	]:
 		if strForbidden in strPlayerFilters:
-			return Fail(f"filters/players.js still reads stale player snapshot state: {strForbidden}")
+			return Fail(f"filters/players.js reads a noncanonical Player property: {strForbidden}")
 
 	strMessagesIndex = ReadText(ROOT / "packages" / "sourcejs" / "messages" / "index.js")
 	if "g_PlayersRuntime.IsFakeClient(unPlayerIndex)" not in strMessagesIndex:
@@ -9557,10 +9612,11 @@ def CheckMathLibraryNativeMatrixOperations():
 		"MatrixAngles(MatrixValue, Angles)",
 		"MatrixValue.Invalidate()",
 		"IdentityMatrix.Identity()",
-		"VMatrix ConvertedMatrix = SourceMatrix",
+		"VMatrix const ConvertedMatrix = SourceMatrix",
 		"SourceMatrix.Set3x4(ConvertedMatrix)",
 		"MatrixValue.GetTranslation(Position)",
-		"MatrixAngles(MatrixValue.As3x4(), Angles)",
+		"MatrixValue.Set3x4(RotationMatrix)",
+		"MatrixAngles(RotationMatrix, Angles)",
 		'SetFunction(pIsolate, LocalContext, LocalMathLibraryModule, "CreateMatrix3x4FromAxes", CreateMatrix3x4FromAxesCallback',
 		'SetFunction(pIsolate, LocalContext, LocalMathLibraryModule, "GetMatrix3x4Position", GetMatrix3x4PositionCallback',
 		'SetFunction(pIsolate, LocalContext, LocalMathLibraryModule, "GetMatrix3x4Angles", GetMatrix3x4AnglesCallback',

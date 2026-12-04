@@ -127,7 +127,7 @@ try {
 	g_Assert((nSignatureStart >= 0) && (nSignatureEnd > nSignatureStart), "Actual contiguous signature/lookup definitions");
 
 	const strMakeString = ReplaceOnce(GetDefinition("MakeString"), "v8::String::NewFromUtf8(pIsolate, pszSafeValue, v8::NewStringType::kNormal)", "CreateFixtureString(pIsolate, pszSafeValue, v8::NewStringType::kNormal)");
-	const strReaders = strMakeString + "\n\n" + ["ThrowError", "GetValue", "SetValue", "SetInteger", "SetString", "SetFunction", "ReadAddressFromValue", "ReadIntegerWordFromValue"].map(strName => GetDefinition(strName)).join("\n\n") + "\n\n" + GetDefinition("RunMemoryHookCallback", false, true) + "\n\n" + GetDefinition("ReadMemoryHookValue", false, true) + "\n\n" + ["ReadNumberFromValue", "ReadInt32FromValue", "ReadStringFromValue"].map(strName => GetDefinition(strName)).join("\n\n");
+	const strReaders = strMakeString + "\n\n" + ["ThrowError", "GetValue", "SetValue", "CanSetV8Property", "SetInteger", "SetString", "SetFunction", "ReadAddressFromValue", "ReadIntegerWordFromValue", "MakeMachineWord"].map(strName => GetDefinition(strName)).join("\n\n") + "\n\n" + GetDefinition("RunMemoryHookCallback", false, true) + "\n\n" + GetDefinition("ReadMemoryHookValue", false, true) + "\n\n" + ["ReadNumberFromValue", "ReadInt32FromValue", "ReadStringFromValue"].map(strName => GetDefinition(strName)).join("\n\n");
 	const vecContextRecords = g_strSource.match(/^\t\tstruct MemoryHookCallContext \{[\s\S]*?^\t\t\};/gm);
 	const vecContextConstructors = g_strSource.match(/^\t\tMemoryHookCallContext::MemoryHookCallContext\(\) noexcept \{[\s\S]*?^\t\t\}/gm);
 	g_Assert.equal(vecContextRecords?.length, 1, "Actual hook call context record");
@@ -144,7 +144,7 @@ try {
 		["@DATA_TYPE@", vecTypeMatches[0]],
 		["@HOOK_TYPE@", vecHookTypeMatches[0]],
 		["@POST_CONTEXT@", vecPostContextMatches[0]],
-		["@POST_FRAME@", vecPostFrameMatches[0]],
+		["@POST_FRAME@", vecPostFrameMatches[0] + "\n\n" + GetDefinition("MemoryHookPostFrame", true, false, "MemoryHookPostFrame")],
 		["@CALLBACK_RECORD@", vecCallbackRecordMatches[0]],
 		["@SIGNATURE_TYPE@", vecSignatureMatches[0]],
 		["@SIGNATURE_CONSTRUCTOR@", GetDefinition("MemoryHookSignature", true, false, "MemoryHookSignature")],
@@ -170,16 +170,22 @@ try {
 	const strPostStopGuard = "\t\t\tif (pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {\n\t\t\t\tbreak;\n\t\t\t}";
 	g_Assert.equal(strPostDispatcher.split(strPostStopGuard).length, 3, "Both post-return loop exits retain final native result storage");
 
+	// Pair a removed dispatcher check with its downstream guard so the negative case reaches the assertion.
+	const strContextFactory = GetDefinition("CreateMemoryHookContextData");
+	const strFixtureWithoutContextPendingGuard = ReplaceOnce(strFixture, strContextFactory, ReplaceOnce(strContextFactory, " || pIsolate->HasPendingException()", ""));
+	const strValueReader = GetDefinition("ReadMemoryHookValue", false, true);
+	const strFixtureWithoutReadPendingGuard = ReplaceOnce(strFixture, strValueReader, ReplaceOnce(strValueReader, " || pIsolate->HasPendingException()) {\n\t\t\treturn false;", ") {\n\t\t\treturn false;"));
+
 	const vecCases = [
 		{ Name: "Current", Source: strFixture, ExpectedStatus: 0 },
 		{ Name: "DispatchArgumentTypeReused", Source: ReplaceOnce(strFixture, "const DATA_TYPE ArgumentType = HookRecord.m_Signature.m_vecArgumentTypes[static_cast<std::size_t>(nArgumentIndex)];\n\n\t\treturn MakeDataTypeValue(ArgumentType, m_unArgument, pIsolate);", "const DATA_TYPE ArgumentType = HookRecord.m_Signature.m_vecArgumentTypes.front();\n\n\t\treturn MakeDataTypeValue(ArgumentType, m_unArgument, pIsolate);"), ExpectedStatus: 1, Failure: "Successful dispatcher handles the call" },
-		{ Name: "PostReturnPendingExceptionIgnored", Source: ReplaceOnce(strFixture, strPostDispatcher, strPostDispatcher.replaceAll("pIsolate->HasPendingException()", "false")), ExpectedStatus: 1 },
+		{ Name: "PostReturnPendingExceptionIgnored", Source: ReplaceOnce(strFixtureWithoutContextPendingGuard, strPostDispatcher, strPostDispatcher.replaceAll("pIsolate->HasPendingException()", "false")), ExpectedStatus: 1 },
 		{ Name: "PostReturnOverrideDiscarded", Source: ReplaceOnce(strFixture, strPostDispatcher, strPostDispatcher.replaceAll(strPostStopGuard, strPostStopGuard.replace("break;", "return;"))), ExpectedStatus: 1 },
-		{ Name: "PostReturnPayloadContinuation", Source: ReplaceOnce(strFixture, strPostDispatcher, ReplaceOnce(strPostDispatcher, "for (auto const& CallbackRecord : vecPostCallbacks) {\n" + strPostStopGuard + "\n", "for (auto const& CallbackRecord : vecPostCallbacks) {")), ExpectedStatus: 1 },
-		{ Name: "DispatchPendingExceptionIgnored", Source: ReplaceOnce(strFixture, "return pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException();", "return pIsolate->IsExecutionTerminating();"), ExpectedStatus: 1 },
+		{ Name: "PostReturnPayloadContinuation", Source: ReplaceOnce(strFixtureWithoutContextPendingGuard, strPostDispatcher, ReplaceOnce(strPostDispatcher, "for (auto const& CallbackRecord : vecPostCallbacks) {\n" + strPostStopGuard + "\n", "for (auto const& CallbackRecord : vecPostCallbacks) {")), ExpectedStatus: 1 },
+		{ Name: "DispatchPendingExceptionIgnored", Source: ReplaceOnce(strFixtureWithoutContextPendingGuard, "return pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException();", "return pIsolate->IsExecutionTerminating();"), ExpectedStatus: 1 },
 		{ Name: "DispatchCompletedDecisionLost", Source: ReplaceOnce(strFixture, "CallContextScope.Invalidate();\n\t\t\t\tbSkipOriginal = bSkipOriginal || CallContext.m_bSkipOriginal;", "CallContextScope.Invalidate();\n\t\t\t\tbSkipOriginal = false;"), ExpectedStatus: 1 },
 		{ Name: "DispatchReplayIterationContinues", Source: ReplaceOnce(strFixture, "\t\t\t\t\tif (IsJavaScriptStopped()) {\n\t\t\t\t\t\treturn bSkipOriginal;\n\t\t\t\t\t}", "// Generated-only regression: replay the next argument despite a pending exception."), ExpectedStatus: 1 },
-		{ Name: "DispatchLastReplayFailureContinues", Source: ReplaceOnce(strFixture, "\t\t\t\tif (IsJavaScriptStopped()) {\n\t\t\t\t\treturn bSkipOriginal;\n\t\t\t\t}\n\n\t\t\t\tif (bCallbackCompleted", "\t\t\t\tif (bCallbackCompleted"), ExpectedStatus: 1 },
+		{ Name: "DispatchLastReplayFailureContinues", Source: ReplaceOnce(strFixtureWithoutReadPendingGuard, "\t\t\t\tif (IsJavaScriptStopped()) {\n\t\t\t\t\treturn bSkipOriginal;\n\t\t\t\t}\n\n\t\t\t\tif (bCallbackCompleted", "\t\t\t\tif (bCallbackCompleted"), ExpectedStatus: 1 },
 		{ Name: "ExpiredContextRetained", Source: ReplaceOnce(strFixture, "m_LocalContextData->SetAlignedPointerInInternalField(kMemoryHookContextAddressFieldIndex, nullptr, v8::kEmbedderDataTypeTagDefault);", "// Generated-only regression: leave the expired frame address attached."), ExpectedStatus: 1 },
 		{ Name: "InvalidNumericInputAccepted", Source: ReplaceOnce(strFixture, GetDefinition("ReadNumberFromValue"), ReplaceOnce(GetDefinition("ReadNumberFromValue"), "if (!pIsolate || LocalContext.IsEmpty() || LocalValue.IsEmpty()) {\n\t\t\treturn false;", "if (!pIsolate || LocalContext.IsEmpty() || LocalValue.IsEmpty()) {\n\t\t\treturn true;")), ExpectedStatus: 1 },
 		{ Name: "FailedStringCreationResult", Source: ReplaceOnce(strFixture, "if (!MaybeLocalString.ToLocal(&LocalString)) {\n\t\t\treturn {};", "if (!MaybeLocalString.ToLocal(&LocalString)) {\n\t\t\treturn v8::String::Empty(pIsolate);"), ExpectedStatus: 1 },
@@ -194,7 +200,14 @@ try {
 		{ Name: "NumericExceptionReplacement", Source: ReplaceOnce(strFixture, "v8::Maybe<double> const MaybeValue = LocalValue->NumberValue(LocalContext);\n\t\t\tif (MaybeValue.IsNothing()) {\n\t\t\t\treturn false;", "v8::Maybe<double> const MaybeValue = LocalValue->NumberValue(LocalContext);\n\t\t\tif (MaybeValue.IsNothing()) {\n\t\t\t\tv8::Isolate::GetCurrent()->ThrowException(v8::Exception::Error(v8::String::Empty(v8::Isolate::GetCurrent())));\n\t\t\t\treturn false;"), ExpectedStatus: 1 },
 		{ Name: "BooleanHighBits", Source: ReplaceOnce(strFixture, "static_cast<std::uint8_t>(unDataValue) != 0", "unDataValue != 0"), ExpectedStatus: 1 },
 		{ Name: "LiveInventory", Source: ReplaceOnce(strFixture, "std::vector<std::shared_ptr<MemoryHookRecord>> const vecHookRecords = m_vecHookRecords;", "std::vector<std::shared_ptr<MemoryHookRecord>> const& vecHookRecords = m_vecHookRecords;"), ExpectedStatus: 1 },
-		{ Name: "UTF8ExceptionSwallowing", Source: ReplaceOnce(strFixture, "v8::Local<v8::String> LocalString {};\n\t\t\tif (!LocalValue->ToString(pIsolate->GetCurrentContext()).ToLocal(&LocalString)) {\n\t\t\t\treturn false;\n\t\t\t}\n\n\t\t\tv8::String::Utf8Value const UTF8Value(pIsolate, LocalString);", "v8::String::Utf8Value const UTF8Value(pIsolate, LocalValue);"), ExpectedStatus: 1 },
+		{
+			Name: "UTF8ExceptionSwallowing",
+			Source: ReplaceOnce(
+				ReplaceOnce(strFixture, "auto ReadString = [pIsolate, LocalContext, LocalValue, &strValue]() {", "auto ReadString = [pIsolate, LocalValue, &strValue]() {"),
+				"v8::Local<v8::String> LocalString {};\n\t\t\tif (!LocalValue->ToString(LocalContext).ToLocal(&LocalString)) {\n\t\t\t\treturn false;\n\t\t\t}\n\n\t\t\tv8::String::Utf8Value const UTF8Value(pIsolate, LocalString);",
+				"v8::String::Utf8Value const UTF8Value(pIsolate, LocalValue);"),
+			ExpectedStatus: 1,
+		},
 		{ Name: "FractionalIndex", Source: ReplaceOnce(strFixture, "(std::floor(dblValue) != dblValue) || (dblValue < kMinimumInteger)", "(std::floor(dblValue) > dblValue) || (dblValue < kMinimumInteger)"), ExpectedStatus: 1 },
 		{ Name: "SignatureArrayExtent", Source: ReplaceOnce(strFixture, GetDefinition("ReadArgumentTypes", true), ReplaceOnce(GetDefinition("ReadArgumentTypes", true), "unArgumentIndex < unArgumentCount;", "unArgumentIndex < LocalArgumentTypes->Length();")), ExpectedStatus: 1 },
 		{ Name: "VoidArgument", Source: ReplaceOnce(strFixture, "if (ArgumentType == DATA_TYPE_VOID)", "if (ArgumentType == DATA_TYPE_STRING)"), ExpectedStatus: 1 },

@@ -10,7 +10,7 @@ const g_VM = require("node:vm");
 const g_strRepositoryRoot = g_Path.resolve(__dirname, "..");
 const g_strPackageRoot = g_Path.join(g_strRepositoryRoot, "packages", "sourcejs");
 const g_strDocumentationPath = g_Path.join(g_strRepositoryRoot, "docs", "api", "README.md");
-const g_setNativeOnlyModules = new Set(["cpr", "redis", "soci", "socket"]);
+const g_setNativeOnlyModules = new Set(["cpr", "profiler", "redis", "soci", "socket"]);
 const g_setOmittedPackageModules = new Set(["players/language/cache"]);
 const g_vecModuleCalls = [];
 
@@ -107,7 +107,7 @@ const g_RuntimeModules = {
 	},
 	core: {
 		GetVersion() {
-			return "0.3.0";
+			return "0.4.0";
 		},
 	},
 	"memory/hooks/entities": {

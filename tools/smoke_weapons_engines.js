@@ -9,6 +9,8 @@ const g_Module = require("node:module");
 const g_Path = require("node:path");
 const g_VM = require("node:vm");
 
+const { ReadEngineDocumentation } = require("./fixtures/engine_documentation");
+
 const g_strRepositoryRootPath = g_Path.resolve(__dirname, "..");
 const g_strDocumentationPath = g_Path.join(g_strRepositoryRootPath, "docs", "api", "weapons-engines.md");
 const g_strPackageRootPath = g_Path.join(g_strRepositoryRootPath, "packages", "sourcejs");
@@ -511,7 +513,7 @@ for (const strForbiddenExport of ["Weapon", "byIndex", "available", "csgo", "mod
 	g_Assert.equal(Object.hasOwn(g_WeaponsEnginesAPI, strForbiddenExport), false, `forbidden export is absent: ${strForbiddenExport}`);
 }
 
-const g_strDocumentationSource = g_FileSystem.readFileSync(g_strDocumentationPath, "utf8");
+const g_strDocumentationSource = ReadEngineDocumentation(g_strDocumentationPath);
 g_Assert.match(g_strDocumentationSource, /shared entity-property callbacks do not enforce a weapon class/, "documentation states the shared entity-property boundary");
 g_Assert.match(g_strDocumentationSource, /`longlong`, `ulonglong` \| `bigint` \| In-range `bigint` only\./, "64-bit integer writes require bigint");
 g_Assert.match(g_strDocumentationSource, /`bigint` only for 64-bit storage/, "native long write type follows the actual storage width");
@@ -665,7 +667,7 @@ for (const strPropertyType of g_vecCanonicalPropertyTypes) {
 	g_Assert.match(g_strDocumentationSource, new RegExp(`\\b${strPropertyType}\\b`), `documentation covers property type ${strPropertyType}`);
 }
 
-for (const strRelativeLink of ["weapons.md", "weapons-entity.md", "weapons-engines-csgo.md", "entities-props.md", "players-entity.md"]) {
+for (const strRelativeLink of ["weapons.md", "weapons-entity.md", "entities-props.md", "players-entity.md"]) {
 	g_Assert.equal(g_FileSystem.existsSync(g_Path.join(g_Path.dirname(g_strDocumentationPath), strRelativeLink)), true, `documentation link exists: ${strRelativeLink}`);
 }
 
@@ -681,8 +683,9 @@ g_Assert.ok(g_nWeaponEnginesBindingEndIndex > g_nWeaponEnginesBindingStartIndex,
 
 const g_strWeaponEnginesBindingSource = g_strModuleBindingsSource.slice(g_nWeaponEnginesBindingStartIndex, g_nWeaponEnginesBindingEndIndex);
 g_Assert.match(g_strWeaponEnginesBindingSource, /InstallWeaponPropertyAndAmmoFunctions/, "weapons/engines installs the complete property API");
-g_Assert.doesNotMatch(g_strWeaponEnginesBindingSource, /GetWeaponItemDefinitionIndex|ITEM_DEFINITION_PROPERTY/, "CS:GO-only members stay separate");
-g_Assert.match(g_strModuleBindingsSource, /#if defined\(ENGINE_CSGO\)[\s\S]*?"weapons\/engines\/csgo"/, "CS:GO module is branch-conditioned");
+const g_CSGOBranchPattern = /#if defined\(ENGINE_CSGO\)[\s\S]*?#endif \/\/ defined\(ENGINE_CSGO\)/;
+g_Assert.match(g_strWeaponEnginesBindingSource, g_CSGOBranchPattern, "CS:GO exports in the common module remain branch-conditioned");
+g_Assert.doesNotMatch(g_strWeaponEnginesBindingSource.replace(g_CSGOBranchPattern, ""), /GetWeaponItemDefinitionIndex|ITEM_DEFINITION_PROPERTY/, "CS:GO-only exports cannot leak to other SDKs");
 
 const g_unMissingRuntimeTimeoutMilliseconds = 5000;
 const g_MissingRuntimeResult = g_ChildProcess.spawnSync(process.execPath, ["-e", `require(${JSON.stringify(g_strEnginesPath)});`], { encoding: "utf8", timeout: g_unMissingRuntimeTimeoutMilliseconds, env: { ...process.env, NODE_PATH: g_strPackageRootPath } });

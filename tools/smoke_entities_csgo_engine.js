@@ -7,9 +7,11 @@ const g_FileSystem = require("node:fs");
 const g_Module = require("node:module");
 const g_Path = require("node:path");
 
+const { ReadEngineDocumentation } = require("./fixtures/engine_documentation");
+
 const g_strRepositoryRoot = g_Path.resolve(__dirname, "..");
-const g_strPackagePath = g_Path.join(g_strRepositoryRoot, "packages", "sourcejs", "entities", "engines", "csgo", "csgo.js");
-const g_strDocumentationPath = g_Path.join(g_strRepositoryRoot, "docs", "api", "entities-engines-csgo-csgo.md");
+const g_strPackagePath = g_Path.join(g_strRepositoryRoot, "packages", "sourcejs", "entities", "engines.js");
+const g_strDocumentationPath = g_Path.join(g_strRepositoryRoot, "docs", "api", "entities-engines.md");
 const g_strNativeBindingsPath = g_Path.join(g_strRepositoryRoot, "src", "sourcejs", "modules", "ModuleBindings.cpp");
 const g_strRuntimePath = g_Path.join(g_strRepositoryRoot, "packages", "sourcejs", "internal", "runtime.js");
 const g_EntityStateKey = Symbol("EntityState");
@@ -307,7 +309,7 @@ VerifyEntityFixture();
 
 function LoadPackage(NativeModule) {
 	globalThis.sourcejs = {
-		"entities/engines/csgo/csgo": NativeModule,
+		"entities/engines": NativeModule,
 	};
 	delete require.cache[g_strPackagePath];
 
@@ -348,7 +350,7 @@ function TrackModule(NativeModule, setExercisedExports) {
 function ExecuteDocumentationBlock(strSource, ModuleObject) {
 	const vecRecords = [];
 	const BlockRequire = (strSpecifier) => {
-		if (strSpecifier === "entities/engines/csgo/csgo") {
+		if (strSpecifier === "entities/engines") {
 			return ModuleObject;
 		}
 
@@ -537,8 +539,8 @@ function VerifyEntityIdentityDocumentation(vecBlocks) {
 
 function VerifyNativeItemDefinitionContexts(strBindings) {
 	const vecOperations = [
-		{ ExportName: "GetEntityItemDefinitionIndex", CallbackName: "GetCSGOEntityItemDefinitionIndexCallback", HelperName: "EntityPropertiesGetNamedIntegerProperty", ErrorMessage: "entities/engines/csgo/csgo.GetEntityItemDefinitionIndex(Entity) expects an entity." },
-		{ ExportName: "SetEntityItemDefinitionIndex", CallbackName: "SetCSGOEntityItemDefinitionIndexCallback", HelperName: "EntityPropertiesSetNamedIntegerProperty", ErrorMessage: "entities/engines/csgo/csgo.SetEntityItemDefinitionIndex(Entity, nValue) expects an entity and value." },
+		{ ExportName: "GetEntityItemDefinitionIndex", CallbackName: "GetCSGOEntityItemDefinitionIndexCallback", HelperName: "EntityPropertiesGetNamedIntegerProperty", ErrorMessage: "entities/engines.GetEntityItemDefinitionIndex(Entity) expects an entity." },
+		{ ExportName: "SetEntityItemDefinitionIndex", CallbackName: "SetCSGOEntityItemDefinitionIndexCallback", HelperName: "EntityPropertiesSetNamedIntegerProperty", ErrorMessage: "entities/engines.SetEntityItemDefinitionIndex(Entity, nValue) expects an entity and value." },
 	];
 
 	for (const Operation of vecOperations) {
@@ -552,14 +554,14 @@ function VerifyNativeItemDefinitionContexts(strBindings) {
 		g_Assert.ok(strCallback.includes(`kPropertyName = "${g_strItemDefinitionProperty}";`));
 		g_Assert.ok(strCallback.includes(`kErrorMessage = "${Operation.ErrorMessage}";`), `Incorrect entity diagnostic: ${Operation.CallbackName}`);
 		g_Assert.ok(strCallback.includes(`${Operation.HelperName}(CallbackInformation, kPropertyName, kErrorMessage);`));
-		g_Assert.ok(strBindings.includes(`LocalCSGOEntityEngineModule, "${Operation.ExportName}", ${Operation.CallbackName}, LocalRuntimeData)`), `Incorrect entity registration: ${Operation.ExportName}`);
+		g_Assert.ok(strBindings.includes(`LocalEntityEnginesModule, "${Operation.ExportName}", ${Operation.CallbackName}, LocalRuntimeData)`), `Incorrect entity registration: ${Operation.ExportName}`);
 	}
 
 	g_Assert.ok(/#if defined\(SOURCEJS_HAS_SENDPROPS\)\n\t\tvoid GetCSGOEntityItemDefinitionIndexCallback\([\s\S]*?\n\t\tvoid SetCSGOEntityItemDefinitionIndexCallback\([\s\S]*?\n#endif \/\/ defined\(SOURCEJS_HAS_SENDPROPS\)/.test(strBindings), "Guard both CSGO item-definition callbacks with sendprop capability and namespace indentation.");
-	g_Assert.ok(strBindings.includes('LocalWeaponsEnginesCSGOModule, "GetWeaponItemDefinitionIndex", GetCSGOItemDefinitionIndexCallback, LocalRuntimeData)'));
-	g_Assert.ok(strBindings.includes('LocalWeaponsEnginesCSGOModule, "SetWeaponItemDefinitionIndex", SetCSGOItemDefinitionIndexCallback, LocalRuntimeData)'));
-	g_Assert.ok(strBindings.includes('kErrorMessage = "weapons/engines/csgo.GetWeaponItemDefinitionIndex(Entity) expects an entity.";'));
-	g_Assert.ok(strBindings.includes('kErrorMessage = "weapons/engines/csgo.SetWeaponItemDefinitionIndex(Entity, nValue) expects an entity and value.";'));
+	g_Assert.ok(strBindings.includes('LocalWeaponsEnginesModule, "GetWeaponItemDefinitionIndex", GetCSGOItemDefinitionIndexCallback, LocalRuntimeData)'));
+	g_Assert.ok(strBindings.includes('LocalWeaponsEnginesModule, "SetWeaponItemDefinitionIndex", SetCSGOItemDefinitionIndexCallback, LocalRuntimeData)'));
+	g_Assert.ok(strBindings.includes('kErrorMessage = "weapons/engines.GetWeaponItemDefinitionIndex(Entity) expects an entity.";'));
+	g_Assert.ok(strBindings.includes('kErrorMessage = "weapons/engines.SetWeaponItemDefinitionIndex(Entity, nValue) expects an entity and value.";'));
 }
 
 const g_MaximumFixture = MakeNativeModule();
@@ -610,7 +612,7 @@ const g_ReducedCSGOEntities = LoadPackage(g_ReducedFixture.NativeModule);
 g_Assert.equal(typeof g_ReducedCSGOEntities.CreateEntityByClassName, "undefined");
 g_Assert.deepEqual(Object.keys(g_ReducedCSGOEntities).sort(), g_vecMaximumExportNames.filter((strName) => strName !== "CreateEntityByClassName").sort());
 
-const g_strDocumentation = g_FileSystem.readFileSync(g_strDocumentationPath, "utf8");
+const g_strDocumentation = ReadEngineDocumentation(g_strDocumentationPath, "CS:GO");
 const g_vecDocumentationBlocks = ExtractJavaScriptBlocks(g_strDocumentation);
 const g_setExercisedExports = new Set();
 const g_DocumentedModule = TrackModule(g_MaximumFixture.NativeModule, g_setExercisedExports);
@@ -624,7 +626,7 @@ for (const strRelatedPath of [
 	"entities-entity.md",
 	"entities-props.md",
 	"entities-factories.md",
-	"weapons-engines-csgo.md",
+	"weapons-engines.md",
 	"weapons-data.md",
 ]) {
 	g_Assert.ok(g_FileSystem.existsSync(g_Path.join(g_strRepositoryRoot, "docs", "api", strRelatedPath)), `Missing related documentation: ${strRelatedPath}`);
@@ -649,14 +651,14 @@ g_Assert.deepEqual([...g_setExercisedExports].sort(), [
 ].sort());
 
 const g_strNativeBindings = g_FileSystem.readFileSync(g_strNativeBindingsPath, "utf8");
-const g_nCSGOInstallerStart = g_strNativeBindings.indexOf("v8::Local<v8::Object> const LocalCSGOEntityEngineModule");
+const g_nCSGOInstallerStart = g_strNativeBindings.indexOf("v8::Local<v8::Object> const LocalEntityEnginesModule");
 const g_nCSGOInstallerEnd = g_strNativeBindings.indexOf("v8::Local<v8::Object> const LocalEntityHelpersModule", g_nCSGOInstallerStart);
 
 g_Assert.ok((g_nCSGOInstallerStart >= 0) && (g_nCSGOInstallerEnd > g_nCSGOInstallerStart), "CSGO entity installer must have ordered bounds");
 
 const g_strCSGOInstaller = g_strNativeBindings.slice(g_nCSGOInstallerStart, g_nCSGOInstallerEnd);
 
-g_Assert.match(g_strCSGOInstaller, /SetString\(pIsolate, LocalContext, LocalCSGOEntityEngineModule, "ITEM_DEFINITION_PROPERTY"/);
+g_Assert.match(g_strCSGOInstaller, /SetString\(pIsolate, LocalContext, LocalEntityEnginesModule, "ITEM_DEFINITION_PROPERTY"/);
 g_Assert.doesNotMatch(g_strCSGOInstaller, /"itemDefinitionProperty"/);
 g_Assert.match(g_strCSGOInstaller, /#if defined\(SOURCEJS_HAS_SERVER_TOOLS\)[\s\S]*"CreateEntityByClassName"/);
 g_Assert.match(g_strCSGOInstaller, /"GetEntityItemDefinitionIndex"/);
@@ -667,13 +669,13 @@ const g_strNormalizedNativeBindings = g_strNativeBindings.replace(/\r\n/g, "\n")
 VerifyNativeItemDefinitionContexts(g_strNormalizedNativeBindings);
 
 const g_vecNativeContextMutations = [
-	['entities/engines/csgo/csgo.GetEntityItemDefinitionIndex(Entity)', 'weapons/engines/csgo.GetWeaponItemDefinitionIndex(Entity)'],
-	['entities/engines/csgo/csgo.SetEntityItemDefinitionIndex(Entity, nValue)', 'weapons/engines/csgo.SetWeaponItemDefinitionIndex(Entity, nValue)'],
-	['LocalCSGOEntityEngineModule, "GetEntityItemDefinitionIndex", GetCSGOEntityItemDefinitionIndexCallback', 'LocalCSGOEntityEngineModule, "GetEntityItemDefinitionIndex", GetCSGOItemDefinitionIndexCallback'],
-	['LocalCSGOEntityEngineModule, "SetEntityItemDefinitionIndex", SetCSGOEntityItemDefinitionIndexCallback', 'LocalCSGOEntityEngineModule, "SetEntityItemDefinitionIndex", SetCSGOItemDefinitionIndexCallback'],
+	['entities/engines.GetEntityItemDefinitionIndex(Entity)', 'weapons/engines.GetWeaponItemDefinitionIndex(Entity)'],
+	['entities/engines.SetEntityItemDefinitionIndex(Entity, nValue)', 'weapons/engines.SetWeaponItemDefinitionIndex(Entity, nValue)'],
+	['LocalEntityEnginesModule, "GetEntityItemDefinitionIndex", GetCSGOEntityItemDefinitionIndexCallback', 'LocalEntityEnginesModule, "GetEntityItemDefinitionIndex", GetCSGOItemDefinitionIndexCallback'],
+	['LocalEntityEnginesModule, "SetEntityItemDefinitionIndex", SetCSGOEntityItemDefinitionIndexCallback', 'LocalEntityEnginesModule, "SetEntityItemDefinitionIndex", SetCSGOItemDefinitionIndexCallback'],
 	['#if defined(SOURCEJS_HAS_SENDPROPS)\n\t\tvoid GetCSGOEntityItemDefinitionIndexCallback', '#if defined(ENGINE_CSGO)\n\t\tvoid GetCSGOEntityItemDefinitionIndexCallback'],
-	['LocalWeaponsEnginesCSGOModule, "GetWeaponItemDefinitionIndex", GetCSGOItemDefinitionIndexCallback', 'LocalWeaponsEnginesCSGOModule, "GetWeaponItemDefinitionIndex", GetCSGOEntityItemDefinitionIndexCallback'],
-	['LocalWeaponsEnginesCSGOModule, "SetWeaponItemDefinitionIndex", SetCSGOItemDefinitionIndexCallback', 'LocalWeaponsEnginesCSGOModule, "SetWeaponItemDefinitionIndex", SetCSGOEntityItemDefinitionIndexCallback'],
+	['LocalWeaponsEnginesModule, "GetWeaponItemDefinitionIndex", GetCSGOItemDefinitionIndexCallback', 'LocalWeaponsEnginesModule, "GetWeaponItemDefinitionIndex", GetCSGOEntityItemDefinitionIndexCallback'],
+	['LocalWeaponsEnginesModule, "SetWeaponItemDefinitionIndex", SetCSGOItemDefinitionIndexCallback', 'LocalWeaponsEnginesModule, "SetWeaponItemDefinitionIndex", SetCSGOEntityItemDefinitionIndexCallback'],
 ];
 
 for (const vecMutation of g_vecNativeContextMutations) {
@@ -687,6 +689,6 @@ delete globalThis.sourcejs;
 
 g_Assert.throws(() => require(g_strPackagePath), /SourceJS native runtime is not installed/);
 
-console.log("[smoke] entities/engines/csgo/csgo API and documentation contracts passed");
+console.log("[smoke] entities/engines API and documentation contracts passed");
 
 g_Module._load = g_OriginalModuleLoad;

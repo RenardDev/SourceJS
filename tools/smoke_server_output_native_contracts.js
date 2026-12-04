@@ -37,7 +37,7 @@ const g_vecMutations = [
 	{ Name: "IgnoredFinalHookRequest", Block: "Callback", Old: "SetLoggingStatePushed(m_bEnabled);", New: "SetLoggingStatePushed(true);" },
 	{ Name: "MissingStateDetachment", Block: "Callback", Old: "SetLoggingStatePushed(false);", New: "SetLoggingStatePushed(m_bEnabled);" },
 	{ Name: "MissingReentrancyGuard", Block: "Callback", Old: "if (m_bDispatching) {", New: "if (false) {" },
-	{ Name: "MissingDispatchCompletion", Block: "Callback", Old: "m_bDispatching = false;\n\t\t\ttry {", New: "\t\ttry {" },
+	{ Name: "MissingDispatchCompletion", Block: "Callback", Old: /m_bDispatching = false;\n\n?\t{3}try \{/, New: "try {" },
 	{ Name: "MissingClearState", Block: "Functions", Old: "PushLoggingState(false, true);", New: "PushLoggingState(false, false);", ClearStateOnly: true },
 ];
 const g_vecVariants = ["Narrow", "Wide", "NarrowClearState", "WideClearState"];
@@ -54,13 +54,13 @@ const g_unFixtureCleanupRetries = 3;
 const g_unFixtureCleanupRetryDelayMilliseconds = 100;
 const g_strEmergencyDiagnostic = "[SourceJS] [ERROR] ServerOutput callback failed.\n";
 
-function ExtractBlock(strStart, strEnd) {
+function ExtractBlock(strStart, strEnd, bIncludeEnd = false) {
 	g_Assert.equal(g_strSource.split(strStart).length, 2, strStart);
 	const nStart = g_strSource.indexOf(strStart);
 	const nEnd = g_strSource.indexOf(strEnd, nStart);
 	g_Assert(nEnd > nStart, strEnd);
 
-	return g_strSource.slice(nStart, nEnd).trimEnd();
+	return g_strSource.slice(nStart, bIncludeEnd ? (nEnd + strEnd.length) : nEnd).trimEnd();
 }
 
 function RunCommand(strCommand, vecArguments, unExpectedStatus = 0) {
@@ -96,7 +96,7 @@ function AssertSuccessfulExecution(strProgram) {
 }
 
 const g_strFunctions = ExtractBlock("\t\tusing fnLoggingSystemRegisterLoggingListener", "\n\t\t// Preserve lookup argument order;");
-const g_strCallback = ExtractBlock("\t\tstd::string ConvertServerOutputMessage(", "\n#endif\n\n\t\tstd::filesystem::path ResolveGameRootPath(");
+const g_strCallback = ExtractBlock("\t\tstd::string ConvertServerOutputMessage(", "\n\t\tconstinit ServerOutputLoggingListener g_ServerOutputLoggingListener;", true);
 const g_strSetter = ExtractBlock("\tvoid Application::SetServerOutputHookEnabled(", "\n\tbool Application::EmitServerOutput(").replace("Application::SetServerOutputHookEnabled", "ApplicationDouble::SetServerOutputHookEnabled");
 g_Assert.equal(g_strFixture.split("// SOURCEJS_SERVER_OUTPUT_FUNCTIONS").length, 2);
 g_Assert.equal(g_strFixture.split("// SOURCEJS_SERVER_OUTPUT_CALLBACK").length, 2);

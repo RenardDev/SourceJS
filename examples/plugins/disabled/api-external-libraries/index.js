@@ -23,18 +23,19 @@ const { Close: g_CloseSocket, Connect: g_ConnectSocket, Receive, Send } = requir
 const { RegisterCommand, UnregisterCommand } = require("source");
 
 const g_strCommandName = "sjs_api_external";
-const g_unHTTPTimeoutMilliseconds = 5000;
-const g_unHTTPConnectionTimeoutMilliseconds = 2000;
+const g_unHTTPTimeoutMilliseconds = 5_000;
+const g_unHTTPConnectionTimeoutMilliseconds = 2_000;
 const g_unMaximumRedirects = 5;
 const g_unHeaderPreviewEntryLimit = 6;
-const g_nRedisExpirationSeconds = 60;
+const g_unRedisExpirationSeconds = 60;
+
 const g_setPendingResources = new Set();
 let g_unRedisExampleSequence = 0n;
 let g_bCleaning = false;
 let g_bUnloading = false;
 
 function TrackResource(strName, Release) {
-	const Resource = { Name: strName, Release: Release, Releasing: false };
+	const Resource = { Name: strName, Release, Releasing: false };
 	g_setPendingResources.add(Resource);
 
 	return Resource;
@@ -46,6 +47,7 @@ function ReleaseResource(Resource) {
 	}
 
 	Resource.Releasing = true;
+
 	try {
 		if (Resource.Release() !== true) {
 			throw new Error(`Could not release ${Resource.Name}.`);
@@ -61,6 +63,7 @@ function UseResource(strName, Release, Use) {
 	const Resource = TrackResource(strName, Release);
 	let bOperationFailed = false;
 	let OperationError = undefined;
+
 	try {
 		return Use();
 	} catch (CaughtError) {
@@ -83,6 +86,7 @@ function UseResource(strName, Release, Use) {
 async function UseAsyncResource(strName, Use, Release) {
 	let bOperationFailed = false;
 	let OperationError = undefined;
+
 	try {
 		return await Use();
 	} catch (CaughtError) {
@@ -160,6 +164,7 @@ function RunBlockingRequest(StartRequest) {
 	let bCompleted = false;
 	let RequestError = null;
 	let Result = undefined;
+
 	StartRequest({ Blocking: true }, (ErrorValue, ResultValue) => {
 		bCompleted = true;
 		RequestError = ErrorValue;
@@ -187,6 +192,7 @@ function TrackConnection(strName, StartClose) {
 		// False means the handle is already absent/closing; native workers retain any in-flight ownership.
 		return true;
 	});
+
 	Resource.StartClose = StartClose;
 
 	return Resource;
@@ -237,7 +243,7 @@ function WriteDownload(strOutputPath, arrBytes) {
 		throw new Error("The external-library example is unloading.");
 	}
 
-	// The Source filesystem has no exclusive-create contract here; this demo requires no concurrent writers.
+	// The demo assumes it is the only writer to the download path.
 	if (DoesFileExist(strOutputPath)) {
 		throw new Error("Refusing to overwrite an existing download file.");
 	}
@@ -245,6 +251,7 @@ function WriteDownload(strOutputPath, arrBytes) {
 	let OutputFile = null;
 	let bWriteComplete = false;
 	let unBytesWritten = 0;
+
 	UseResource("download output", () => {
 		if (OutputFile && !OutputFile.Closed && !OutputFile.CloseSourceFile()) {
 			return false;
@@ -285,7 +292,8 @@ async function RunCPR(vecCommandArguments) {
 		MaximumRedirects: g_unMaximumRedirects,
 		UserAgent: "SourceJS/api-external-libraries",
 		VerifySSL: true,
-	}, (Options, Callback) => Get(Options, Callback));
+	}, Get);
+
 	LogRequestResult("cpr.Get", {
 		ByteLength: HTTPResponse.Bytes.byteLength,
 		ElapsedMilliseconds: HTTPResponse.ElapsedMilliseconds,
@@ -300,8 +308,13 @@ async function RunCPR(vecCommandArguments) {
 		ConnectionTimeout: g_unHTTPConnectionTimeoutMilliseconds,
 		Headers: { "X-SourceJS-Example": "1" },
 		Cookies: { sourcejs: "example" },
-	}, (Options, Callback) => Head(Options, Callback));
-	LogRequestResult("cpr.Head", { HeaderNames: Object.keys(HeadResponse.Headers).slice(0, g_unHeaderPreviewEntryLimit), OK: HeadResponse.OK, StatusCode: HeadResponse.StatusCode });
+	}, Head);
+
+	LogRequestResult("cpr.Head", {
+		HeaderNames: Object.keys(HeadResponse.Headers).slice(0, g_unHeaderPreviewEntryLimit),
+		OK: HeadResponse.OK,
+		StatusCode: HeadResponse.StatusCode,
+	});
 
 	const PostResponse = await AwaitRequest({
 		URL: strURL,
@@ -310,7 +323,8 @@ async function RunCPR(vecCommandArguments) {
 		Body: new Uint8Array([0x00, 0x01, 0x02, 0x7F, 0xFF]),
 		Headers: { "Content-Type": "application/octet-stream" },
 		VerifySSL: true,
-	}, (Options, Callback) => Post(Options, Callback));
+	}, Post);
+
 	LogRequestResult("cpr.Post binary", {
 		ByteLength: PostResponse.Bytes.byteLength,
 		DownloadedBytes: PostResponse.DownloadedBytes,
@@ -320,7 +334,12 @@ async function RunCPR(vecCommandArguments) {
 		UploadedBytes: PostResponse.UploadedBytes,
 	});
 
-	const FileResponse = await AwaitRequest({ URL: strURL, Timeout: g_unHTTPTimeoutMilliseconds, ConnectionTimeout: g_unHTTPConnectionTimeoutMilliseconds, VerifySSL: true }, (Options, Callback) => Get(Options, Callback));
+	const FileResponse = await AwaitRequest({
+		URL: strURL,
+		Timeout: g_unHTTPTimeoutMilliseconds,
+		ConnectionTimeout: g_unHTTPConnectionTimeoutMilliseconds,
+		VerifySSL: true,
+	}, Get);
 	if (g_bUnloading) {
 		return;
 	}
@@ -331,7 +350,12 @@ async function RunCPR(vecCommandArguments) {
 	}
 
 	const unBytesWritten = WriteDownload(strOutputPath, FileResponse.Bytes);
-	LogRequestResult("cpr.Get binary file", { BytesWritten: unBytesWritten, Destination: strOutputPath, DownloadedBytes: FileResponse.DownloadedBytes, StatusCode: FileResponse.StatusCode });
+	LogRequestResult("cpr.Get binary file", {
+		BytesWritten: unBytesWritten,
+		Destination: strOutputPath,
+		DownloadedBytes: FileResponse.DownloadedBytes,
+		StatusCode: FileResponse.StatusCode,
+	});
 }
 
 async function UseSOCITransaction(hSOCIConnection, bCommit, Use) {
@@ -344,6 +368,7 @@ async function UseSOCITransaction(hSOCIConnection, bCommit, Use) {
 	return UseAsyncResource("SOCI transaction", async () => {
 		LogRequestResult(bCommit ? "soci.Begin commit transaction" : "soci.Begin rollback transaction", true);
 		const Result = await Use();
+
 		const Complete = bCommit ? Commit : Rollback;
 		if (await AwaitRequest({}, (Options, Callback) => Complete(hSOCIConnection, Options, Callback)) !== true) {
 			throw new Error("The SOCI transaction did not finish.");
@@ -382,11 +407,14 @@ async function RunSOCI(vecCommandArguments) {
 	return UseAsyncResource("SOCI workflow", async () => {
 		LogRequestResult("soci.IsConnected", await AwaitRequest({}, (Options, Callback) => IsConnected(hSOCIConnection, Options, Callback)));
 		LogRequestResult("soci.GetBackendName", await AwaitRequest({}, (Options, Callback) => GetBackendName(hSOCIConnection, Options, Callback)));
+
 		LogQueryResult("soci.Query", await AwaitRequest({}, (Options, Callback) => Query(hSOCIConnection, strSQLStatement, Options, Callback)));
 		LogQueryResult("soci.Query named parameters", await AwaitRequest({}, (Options, Callback) => Query(hSOCIConnection, "select :SourceJSValue as SourceJSValue", { SourceJSValue: 7 }, Options, Callback)));
+
 		await UseSOCITransaction(hSOCIConnection, true, async () => {
 			LogRequestResult("soci.Execute positional parameters", await AwaitRequest({}, (Options, Callback) => Execute(hSOCIConnection, "select ?", [1], Options, Callback)));
 		});
+
 		await UseSOCITransaction(hSOCIConnection, false, () => undefined);
 
 		if (vecCommandArguments[4]) {
@@ -426,7 +454,7 @@ async function RunRedis(vecCommandArguments) {
 		const strListKey = `${strKey}:list`;
 		const strSetKey = `${strKey}:set`;
 		const vecCandidateKeys = [strKey, strSecondKey, strCounterKey, strHashKey, strListKey, strSetKey];
-		// Use an exclusively owned test namespace. These checks do not atomically reserve keys against other clients.
+		// The demo assumes exclusive access to its test namespace.
 		for (const strCandidateKey of vecCandidateKeys) {
 			if (await AwaitRequest({}, (Options, Callback) => g_Redis.exists(hRedisConnection, strCandidateKey, Options, Callback))) {
 				throw new Error("Refusing to overwrite an existing Redis example key.");
@@ -434,15 +462,18 @@ async function RunRedis(vecCommandArguments) {
 		}
 
 		vecOwnedKeys = vecCandidateKeys;
+
 		LogRequestResult("redis.ping", await AwaitRequest({}, (Options, Callback) => g_Redis.ping(hRedisConnection, Options, Callback)));
 		LogRequestResult("redis.command", await AwaitRequest({}, (Options, Callback) => g_Redis.command(hRedisConnection, ["PING"], Options, Callback)));
 		LogRequestResult("redis.dbsize", await AwaitRequest({}, (Options, Callback) => g_Redis.dbsize(hRedisConnection, Options, Callback)));
+
 		LogRequestResult("redis.mset", await AwaitRequest({}, (Options, Callback) => g_Redis.mset(hRedisConnection, { [strKey]: "SourceJS", [strSecondKey]: "JavaScript" }, Options, Callback)));
 		LogRequestResult("redis.set", await AwaitRequest({}, (Options, Callback) => g_Redis.set(hRedisConnection, strCounterKey, "0", Options, Callback)));
 		LogRequestResult("redis.mget", await AwaitRequest({}, (Options, Callback) => g_Redis.mget(hRedisConnection, [strKey, strSecondKey], Options, Callback)));
 		LogRequestResult("redis.get", await AwaitRequest({}, (Options, Callback) => g_Redis.get(hRedisConnection, strKey, Options, Callback)));
 		LogRequestResult("redis.exists", await AwaitRequest({}, (Options, Callback) => g_Redis.exists(hRedisConnection, strKey, Options, Callback)));
 		LogRequestResult("redis.type", await AwaitRequest({}, (Options, Callback) => g_Redis.type(hRedisConnection, strKey, Options, Callback)));
+
 		let strKeyPattern = "";
 		for (const strCharacter of strKey) {
 			if ("\\*?[]".includes(strCharacter)) {
@@ -453,26 +484,31 @@ async function RunRedis(vecCommandArguments) {
 		}
 
 		LogRequestResult("redis.keys", await AwaitRequest({}, (Options, Callback) => g_Redis.keys(hRedisConnection, `${strKeyPattern}*`, Options, Callback)));
+
 		LogRequestResult("redis.hset", await AwaitRequest({}, (Options, Callback) => g_Redis.hset(hRedisConnection, strHashKey, "Field", "Value", Options, Callback)));
 		LogRequestResult("redis.hget", await AwaitRequest({}, (Options, Callback) => g_Redis.hget(hRedisConnection, strHashKey, "Field", Options, Callback)));
 		LogRequestResult("redis.hexists", await AwaitRequest({}, (Options, Callback) => g_Redis.hexists(hRedisConnection, strHashKey, "Field", Options, Callback)));
 		LogRequestResult("redis.hlen", await AwaitRequest({}, (Options, Callback) => g_Redis.hlen(hRedisConnection, strHashKey, Options, Callback)));
 		LogRequestResult("redis.hgetall", await AwaitRequest({}, (Options, Callback) => g_Redis.hgetall(hRedisConnection, strHashKey, Options, Callback)));
 		LogRequestResult("redis.hdel", await AwaitRequest({}, (Options, Callback) => g_Redis.hdel(hRedisConnection, strHashKey, "Field", Options, Callback)));
+
 		LogRequestResult("redis.incr", await AwaitRequest({}, (Options, Callback) => g_Redis.incr(hRedisConnection, strCounterKey, Options, Callback)));
 		LogRequestResult("redis.incrby", await AwaitRequest({}, (Options, Callback) => g_Redis.incrby(hRedisConnection, strCounterKey, 5n, Options, Callback)));
 		LogRequestResult("redis.decr", await AwaitRequest({}, (Options, Callback) => g_Redis.decr(hRedisConnection, strCounterKey, Options, Callback)));
-		LogRequestResult("redis.expire", await AwaitRequest({}, (Options, Callback) => g_Redis.expire(hRedisConnection, strCounterKey, g_nRedisExpirationSeconds, Options, Callback)));
+		LogRequestResult("redis.expire", await AwaitRequest({}, (Options, Callback) => g_Redis.expire(hRedisConnection, strCounterKey, g_unRedisExpirationSeconds, Options, Callback)));
 		LogRequestResult("redis.ttl", await AwaitRequest({}, (Options, Callback) => g_Redis.ttl(hRedisConnection, strCounterKey, Options, Callback)));
 		LogRequestResult("redis.persist", await AwaitRequest({}, (Options, Callback) => g_Redis.persist(hRedisConnection, strCounterKey, Options, Callback)));
+
 		LogRequestResult("redis.rpush", await AwaitRequest({}, (Options, Callback) => g_Redis.rpush(hRedisConnection, strListKey, ["a", "b"], Options, Callback)));
 		LogRequestResult("redis.lpush", await AwaitRequest({}, (Options, Callback) => g_Redis.lpush(hRedisConnection, strListKey, "first", Options, Callback)));
 		LogRequestResult("redis.lrange", await AwaitRequest({}, (Options, Callback) => g_Redis.lrange(hRedisConnection, strListKey, 0n, -1n, Options, Callback)));
 		LogRequestResult("redis.lpop", await AwaitRequest({}, (Options, Callback) => g_Redis.lpop(hRedisConnection, strListKey, Options, Callback)));
 		LogRequestResult("redis.rpop", await AwaitRequest({}, (Options, Callback) => g_Redis.rpop(hRedisConnection, strListKey, Options, Callback)));
+
 		LogRequestResult("redis.sadd", await AwaitRequest({}, (Options, Callback) => g_Redis.sadd(hRedisConnection, strSetKey, ["a", "b"], Options, Callback)));
 		LogRequestResult("redis.smembers", await AwaitRequest({}, (Options, Callback) => g_Redis.smembers(hRedisConnection, strSetKey, Options, Callback)));
 		LogRequestResult("redis.srem", await AwaitRequest({}, (Options, Callback) => g_Redis.srem(hRedisConnection, strSetKey, "a", Options, Callback)));
+
 		LogRequestResult("redis.publish", await AwaitRequest({}, (Options, Callback) => g_Redis.publish(hRedisConnection, `${strKey}:Channel`, "SourceJS", Options, Callback)));
 
 		LogRequestResult("redis.del", await AwaitRequest({}, (Options, Callback) => g_Redis.del(hRedisConnection, strKey, Options, Callback)));
@@ -501,12 +537,15 @@ async function RunRedis(vecCommandArguments) {
 }
 
 async function RunSocket(vecCommandArguments) {
-	const unMaximumPort = 65535;
+	const unMaximumPort = 65_535;
 	const unMaximumByteValue = 0xFF;
+
 	const strHost = vecCommandArguments[1] || "";
 	const nPort = Number(vecCommandArguments[2]);
 	const vecBytes = vecCommandArguments.slice(3).map(Number);
-	if (!strHost || !Number.isInteger(nPort) || (nPort < 1) || (nPort > unMaximumPort) || (vecBytes.length === 0) || vecBytes.some((nByte) => !Number.isInteger(nByte) || (nByte < 0) || (nByte > unMaximumByteValue))) {
+	if (!strHost || !Number.isInteger(nPort) || (nPort < 1) || (nPort > unMaximumPort)
+		|| (vecBytes.length === 0)
+		|| vecBytes.some((nByte) => !Number.isInteger(nByte) || (nByte < 0) || (nByte > unMaximumByteValue))) {
 		LogWarning(`Use "${g_strCommandName} socket <host> <port> <byte> [byte ...]"; ports must be 1-65535 and bytes 0-255.`);
 		return;
 	}
@@ -537,6 +576,7 @@ async function RunExternalExample(InputCommand) {
 	}
 
 	const vecCommandArguments = GetCommandArguments(InputCommand);
+
 	try {
 		if (vecCommandArguments[0] === "cpr") {
 			await RunCPR(vecCommandArguments);
@@ -576,8 +616,10 @@ function Cleanup() {
 
 	g_bCleaning = true;
 	const vecErrors = [];
+
 	try {
-		// Unload is synchronous: known handles use Blocking + Callback; accepted remote operations are not rolled back.
+		// Unload closes known handles with blocking requests and callbacks.
+		// Side effects of accepted remote requests can persist.
 		for (const Resource of [...g_setPendingResources].reverse()) {
 			try {
 				ReleaseResource(Resource);
@@ -606,6 +648,7 @@ try {
 	}
 
 	TrackResource("external-library command", () => UnregisterCommand(g_strCommandName, RunExternalExample));
+
 	LogInfo(`Plugin loaded; run "${g_strCommandName}".`);
 } catch (ErrorValue) {
 	try {

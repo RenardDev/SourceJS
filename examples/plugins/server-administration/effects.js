@@ -4,23 +4,24 @@ const { LogInfo } = require("core/logger");
 const { CreateConVar } = require("cvars");
 const { MoveType } = require("entities/constants");
 const { GetAllPlayers } = require("filters/players");
-const { RepeatingTickTask } = require("listeners/tick");
+const { Repeat } = require("listeners/tick");
 const { FADE_FLAGS, Fade, GetUserMessageIndex, HintText, HUDTextMessage, SCREEN_FADE_FRACTION_BITS, SendUserMessageValue } = require("messages");
 const { GetUserIDFromIndex } = require("players/helpers");
-const { DefineCommand, HasPermission, RequireCurrentPlayer, RequireTargets, RequireUnsignedInteger } = require("./administration");
+const { DefineCommand, GetTargetUserID, HasPermission, RequireCurrentPlayer, RequireTargets, RequireUnsignedInteger } = require("./administration");
 const { GetMessageAuthor, ReportAdminActivity } = require("./communication");
 const { EmitFunSound, GetFunCommandAssets, ReadEyePosition, SendFreezeGlow, SendFunRings, TryFunEffect } = require("./fun-effects");
 const { GetMovementType, GetPlayerGravity, SetMovementType, SetPlayerGravity } = require("./movement");
 const { ApplyPlayerTint, ReleasePlayerTint } = require("./player-tint");
 const { CommandFailure, CommandUsage, FormatEffectResult, LabelValue, Phrase, RenderPhrase } = require("./translations");
 
-const g_mapBeacons = new Map();
-const g_mapFreezes = new Map();
 const g_unBeaconIntervalSeconds = 1;
 const g_unMaximumFreezeSeconds = 120;
 const g_unBlindFadeDurationUnits = 1_536;
 const g_InitialFreezeTint = Object.freeze({ Red: 0, Green: 128, Blue: 255, Alpha: 192 });
 const g_FreezeTickTint = Object.freeze({ ...g_InitialFreezeTint, Alpha: 135 });
+
+const g_mapBeacons = new Map();
+const g_mapFreezes = new Map();
 let g_BeaconRadius = null;
 let g_FreezeDuration = null;
 
@@ -31,7 +32,8 @@ function StopBeacon(unPlayerIndex) {
 	}
 
 	g_mapBeacons.delete(unPlayerIndex);
-	Beacon.Task.DisposeRepeatingTickTask();
+
+	Beacon.Task.DisposeRepeat();
 
 	return true;
 }
@@ -71,7 +73,7 @@ function ToggleBeacons(unClientIndex, vecArguments) {
 
 	for (const Target of vecTargets) {
 		const PreviousBeacon = g_mapBeacons.get(Target.Index);
-		if (PreviousBeacon && (PreviousBeacon.UserID !== Target.UserID)) {
+		if (PreviousBeacon && (PreviousBeacon.UserID !== GetTargetUserID(Target))) {
 			StopBeacon(Target.Index);
 		} else if (PreviousBeacon) {
 			if ((bToggle || !bEnable) && StopBeacon(Target.Index)) {
@@ -93,7 +95,7 @@ function ToggleBeacons(unClientIndex, vecArguments) {
 			}
 
 			try {
-				if (GetUserIDFromIndex(Target.Index) !== Target.UserID) {
+				if (GetUserIDFromIndex(Target.Index) !== GetTargetUserID(Target)) {
 					StopBeacon(Target.Index);
 					return;
 				}
@@ -104,26 +106,30 @@ function ToggleBeacons(unClientIndex, vecArguments) {
 					return;
 				}
 
-				const vecRecipients = GetAllPlayers().filter((Recipient) => Recipient.Connected).map((Recipient) => Recipient.Index);
+				const vecRecipientIndexes = GetAllPlayers().filter((Recipient) => Recipient.Connected).map((Recipient) => Recipient.Index);
 				const nTeam = CurrentPlayer.Team;
 				const InnerColor = ((nTeam >= 1) && (nTeam <= 4)) ? Assets.TeamColors[nTeam] : Assets.UnknownColor;
-				SendFunRings(Assets, CurrentPlayer.Origin, Number(g_BeaconRadius.Value), vecRecipients, Assets.OuterColor, InnerColor);
+				SendFunRings(Assets, CurrentPlayer.Origin, Number(g_BeaconRadius.Value), vecRecipientIndexes, Assets.OuterColor, InnerColor);
 
 				if (g_mapBeacons.get(Target.Index) === Beacon) {
 					EmitFunSound(CurrentPlayer, ReadEyePosition(CurrentPlayer), Assets.Blip);
 				}
 			} catch (Failure) {
 				if (g_mapBeacons.get(Target.Index) === Beacon) {
-					StopBeacon(Target.Index);
+					try {
+						StopBeacon(Target.Index);
+					} catch (CleanupFailure) {
+						throw new AggregateError([Failure, CleanupFailure], "Beacon drawing and timer cleanup failed.");
+					}
 				}
 
 				throw Failure;
 			}
 		}
 
-		const Task = new RepeatingTickTask(DrawBeacon, [], true);
-		const Beacon = { Task, UserID: Target.UserID };
-		if (!Task.StartRepeatingTickTask(g_unBeaconIntervalSeconds)) {
+		const Task = new Repeat(DrawBeacon, [], true);
+		const Beacon = { Task, UserID: GetTargetUserID(Target) };
+		if (!Task.StartRepeat(g_unBeaconIntervalSeconds)) {
 			throw CommandFailure("TimerFailed", "Could not start the {Effect} timer.", { Effect: "beacon" });
 		}
 
@@ -165,7 +171,9 @@ function StopFreeze(unPlayerIndex, bRestorePlayer = true, bShowFeedback = false)
 		if (!CurrentPlayer.Dead) {
 			const unMovementType = GetMovementType(CurrentPlayer);
 			const bNeedsRestore = unMovementType === MoveType.None;
-			if (!Number.isInteger(unMovementType) || (bNeedsRestore && (!SetMovementType(CurrentPlayer, Freeze.MovementType) || (GetMovementType(RequireCurrentPlayer(Target)) !== Freeze.MovementType)))) {
+			if (!Number.isInteger(unMovementType)
+				|| (bNeedsRestore && (!SetMovementType(CurrentPlayer, Freeze.MovementType)
+					|| (GetMovementType(RequireCurrentPlayer(Target)) !== Freeze.MovementType)))) {
 				throw new Error("Could not restore the player's movement after freezing.");
 			}
 		}
@@ -174,7 +182,7 @@ function StopFreeze(unPlayerIndex, bRestorePlayer = true, bShowFeedback = false)
 	g_mapFreezes.delete(unPlayerIndex);
 
 	try {
-		Freeze.Task.DisposeRepeatingTickTask();
+		Freeze.Task.DisposeRepeat();
 	} finally {
 		TryFunEffect("restore freeze tint", () => ReleasePlayerTint(unPlayerIndex, Freeze.UserID, Freeze.TintOwner, bRestorePlayer));
 
@@ -189,6 +197,7 @@ function StopFreeze(unPlayerIndex, bRestorePlayer = true, bShowFeedback = false)
 
 function StopAllFreezes() {
 	const vecFailures = [];
+
 	for (const unPlayerIndex of g_mapFreezes.keys()) {
 		try {
 			StopFreeze(unPlayerIndex);
@@ -211,13 +220,20 @@ function FreezePlayer(Target, unDuration = Math.trunc(Number(g_FreezeDuration.Va
 
 	const unMovementType = GetMovementType(CurrentPlayer);
 	const Previous = g_mapFreezes.get(Target.Index);
-	const bAlreadyOwned = (Previous?.UserID === Target.UserID) && (unMovementType === MoveType.None);
+	const bAlreadyOwned = (Previous?.UserID === GetTargetUserID(Target)) && (unMovementType === MoveType.None);
 	if (!Number.isInteger(unMovementType) || ((unMovementType === MoveType.None) && !bAlreadyOwned)) {
 		return false;
 	}
 
 	const Assets = GetFunCommandAssets();
-	const Freeze = { UserID: Target.UserID, MovementType: bAlreadyOwned ? Previous.MovementType : unMovementType, RemainingSeconds: unDuration, Assets, TintOwner: bAlreadyOwned ? Previous.TintOwner : {}, Task: null };
+	const Freeze = {
+		UserID: GetTargetUserID(Target),
+		MovementType: bAlreadyOwned ? Previous.MovementType : unMovementType,
+		RemainingSeconds: unDuration,
+		Assets,
+		TintOwner: bAlreadyOwned ? Previous.TintOwner : {},
+		Task: null,
+	};
 
 	function UpdateFreeze() {
 		if (g_mapFreezes.get(Target.Index) !== Freeze) {
@@ -250,8 +266,8 @@ function FreezePlayer(Target, unDuration = Math.trunc(Number(g_FreezeDuration.Va
 		SendFreezeGlow(Assets, Player.Origin, vecRecipients);
 	}
 
-	const Task = new RepeatingTickTask(UpdateFreeze, [], true);
-	if (!Task.StartRepeatingTickTask(unFreezeIntervalSeconds)) {
+	const Task = new Repeat(UpdateFreeze, [], true);
+	if (!Task.StartRepeat(unFreezeIntervalSeconds)) {
 		throw CommandFailure("TimerFailed", "Could not start the {Effect} timer.", { Effect: "freeze" });
 	}
 
@@ -260,16 +276,25 @@ function FreezePlayer(Target, unDuration = Math.trunc(Number(g_FreezeDuration.Va
 			throw new Error(`Could not freeze ${Target.Name}.`);
 		}
 	} catch (Failure) {
-		Task.DisposeRepeatingTickTask();
+		try {
+			Task.DisposeRepeat();
+		} catch (CleanupFailure) {
+			throw new AggregateError([Failure, CleanupFailure], "Freeze setup and timer cleanup failed.");
+		}
+
 		throw Failure;
 	}
 
-	Previous?.Task.DisposeRepeatingTickTask();
+	// Track the accepted timer before disposing the previous one so thawing can still run after a disposal failure.
 	Freeze.Task = Task;
 	g_mapFreezes.set(Target.Index, Freeze);
 
-	if (Previous && !bAlreadyOwned) {
-		TryFunEffect("restore previous freeze tint", () => ReleasePlayerTint(Target.Index, Previous.UserID, Previous.TintOwner));
+	try {
+		Previous?.Task.DisposeRepeat();
+	} finally {
+		if (Previous && !bAlreadyOwned) {
+			TryFunEffect("restore previous freeze tint", () => ReleasePlayerTint(Target.Index, Previous.UserID, Previous.TintOwner));
+		}
 	}
 
 	TryFunEffect("freeze tint", () => ApplyPlayerTint(CurrentPlayer, Freeze.TintOwner, g_InitialFreezeTint));
@@ -280,7 +305,7 @@ function FreezePlayer(Target, unDuration = Math.trunc(Number(g_FreezeDuration.Va
 }
 
 function TogglePlayerFreeze(Target) {
-	if (g_mapFreezes.get(Target.Index)?.UserID === Target.UserID) {
+	if (g_mapFreezes.get(Target.Index)?.UserID === GetTargetUserID(Target)) {
 		return StopFreeze(Target.Index, true, true);
 	}
 
@@ -308,17 +333,20 @@ function FreezePlayers(unClientIndex, vecArguments) {
 
 		try {
 			const Player = RequireCurrentPlayer(Target);
-			if (Player.Dead || ((Player.Index !== unClientIndex) && !Player.FakeClient && HasPermission(Player.Index, "immunity") && !HasPermission(unClientIndex, "targetimmune"))) {
+			if (Player.Dead || ((Player.Index !== unClientIndex) && !Player.FakeClient
+				&& HasPermission(Player.Index, "immunity") && !HasPermission(unClientIndex, "targetimmune"))) {
 				continue;
 			}
 
-			const bHasFreeze = g_mapFreezes.get(Target.Index)?.UserID === Target.UserID;
+			const bHasFreeze = g_mapFreezes.get(Target.Index)?.UserID === GetTargetUserID(Target);
 			if (!bToggle && (unDuration === 0) && !bHasFreeze) {
 				++unNoOpCount;
 				continue;
 			}
 
-			const bChanged = bToggle ? TogglePlayerFreeze(Target) : ((unDuration === 0) ? StopFreeze(Target.Index, true, true) : FreezePlayer(Target, unDuration));
+			const bChanged = bToggle
+				? TogglePlayerFreeze(Target)
+				: ((unDuration === 0) ? StopFreeze(Target.Index, true, true) : FreezePlayer(Target, unDuration));
 			if (bChanged) {
 				++unChangedCount;
 			}
@@ -357,7 +385,8 @@ function ToggleNoClip(unClientIndex, vecArguments) {
 
 		try {
 			const Player = RequireCurrentPlayer(Target);
-			if (Player.Dead || ((Player.Index !== unClientIndex) && !Player.FakeClient && HasPermission(Player.Index, "immunity") && !HasPermission(unClientIndex, "targetimmune"))) {
+			if (Player.Dead || ((Player.Index !== unClientIndex) && !Player.FakeClient
+				&& HasPermission(Player.Index, "immunity") && !HasPermission(unClientIndex, "targetimmune"))) {
 				continue;
 			}
 
@@ -374,7 +403,7 @@ function ToggleNoClip(unClientIndex, vecArguments) {
 			const unNextMovementType = (unMovementType === MoveType.NoClip) ? MoveType.Walk : MoveType.NoClip;
 			if (SetMovementType(Player, unNextMovementType) && (GetMovementType(RequireCurrentPlayer(Target)) === unNextMovementType)) {
 				++unChangedCount;
-				LogInfo(`No-clip updated CallerUserID=${unCallerUserID} TargetUserID=${Target.UserID} Enabled=${unNextMovementType === MoveType.NoClip}.`);
+				LogInfo(`No-clip updated CallerUserID=${unCallerUserID} TargetUserID=${GetTargetUserID(Target)} Enabled=${unNextMovementType === MoveType.NoClip}.`);
 			}
 		} catch {
 			// A failed write or an invalidated connection must not stop the batch.
@@ -417,7 +446,8 @@ function ChangeGravity(unClientIndex, vecArguments) {
 
 		try {
 			const Player = RequireCurrentPlayer(Target);
-			if (Player.Dead || ((Player.Index !== unClientIndex) && !Player.FakeClient && HasPermission(Player.Index, "immunity") && !HasPermission(unClientIndex, "targetimmune"))) {
+			if (Player.Dead || ((Player.Index !== unClientIndex) && !Player.FakeClient
+				&& HasPermission(Player.Index, "immunity") && !HasPermission(unClientIndex, "targetimmune"))) {
 				continue;
 			}
 
@@ -427,9 +457,10 @@ function ChangeGravity(unClientIndex, vecArguments) {
 				continue;
 			}
 
-			if (Number.isFinite(flPreviousGravity) && SetPlayerGravity(Player, flMultiplier) && (GetPlayerGravity(RequireCurrentPlayer(Target)) === flMultiplier)) {
+			if (Number.isFinite(flPreviousGravity) && SetPlayerGravity(Player, flMultiplier)
+				&& (GetPlayerGravity(RequireCurrentPlayer(Target)) === flMultiplier)) {
 				++unChangedCount;
-				LogInfo(`Gravity applied CallerUserID=${unCallerUserID} TargetUserID=${Target.UserID} Multiplier=${flMultiplier}.`);
+				LogInfo(`Gravity applied CallerUserID=${unCallerUserID} TargetUserID=${GetTargetUserID(Target)} Multiplier=${flMultiplier}.`);
 			}
 		} catch {
 			// A failed write or an invalidated connection must not stop the batch.
@@ -483,13 +514,14 @@ function BlindPlayers(unClientIndex, vecArguments) {
 
 		try {
 			const Player = RequireCurrentPlayer(Target);
-			if (Player.FakeClient || Player.Dead || ((Player.Index !== unClientIndex) && HasPermission(Player.Index, "immunity") && !HasPermission(unClientIndex, "targetimmune"))) {
+			if (Player.FakeClient || Player.Dead
+				|| ((Player.Index !== unClientIndex) && HasPermission(Player.Index, "immunity") && !HasPermission(unClientIndex, "targetimmune"))) {
 				continue;
 			}
 
 			if (FadeMessage.SendUserMessage(Player.Index)) {
 				++unSubmittedCount;
-				LogInfo(`Blind fade submitted CallerUserID=${unCallerUserID} TargetUserID=${Target.UserID} Opacity=${unAlpha}.`);
+				LogInfo(`Blind fade submitted CallerUserID=${unCallerUserID} TargetUserID=${GetTargetUserID(Target)} Opacity=${unAlpha}.`);
 			}
 		} catch {
 			// A failed send or an invalidated connection must not stop the batch.

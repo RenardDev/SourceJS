@@ -47,9 +47,9 @@ Create `addons/sourcejs/plugins/hello-sourcejs/plugin.json`:
 
 ```json
 {
-  "Name": "hello-sourcejs",
-  "Entry": "index.js",
-  "Autoload": false
+	"Name": "hello-sourcejs",
+	"Entry": "index.js",
+	"Autoload": false
 }
 ```
 
@@ -81,4 +81,4 @@ extensions, clone the repository for the ABI headers and the
 
 ## License
 
-[MIT](LICENSE)
+Developed by [RenardDev](https://github.com/RenardDev). Licensed under [MIT](LICENSE).

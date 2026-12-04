@@ -6,19 +6,21 @@ const g_Assert = require("node:assert/strict");
 const g_FileSystem = require("node:fs");
 const g_Path = require("node:path");
 
+const g_strUsage = "Usage: node tools/smoke_players_native_property_contracts.js";
+
 if ((process.argv.length === 3) && ["--help", "-h"].includes(process.argv[2])) {
-	console.log("Usage: node tools/smoke_players_native_property_contracts.js\nChecks native player-property source guards; does not execute V8, SDK or engine calls.");
+	console.log(g_strUsage + "\nChecks native player-property source guards; does not execute V8, SDK or engine calls.");
 	process.exit(0);
 }
 
 if (process.argv.length !== 2) {
-	console.error("Usage: node tools/smoke_players_native_property_contracts.js\nNo arguments are accepted except --help or -h.");
+	console.error(g_strUsage + "\nNo arguments are accepted except --help or -h.");
 	process.exit(2);
 }
 
 const g_strSource = g_FileSystem.readFileSync(g_Path.resolve(__dirname, "../src/sourcejs/modules/ModuleBindings.cpp"), "utf8").replace(/\r\n/g, "\n");
 
-// These source guards complement native SDK/V8 tests; they do not execute engine calls.
+// Source guards complement the native SDK/V8 execution tests.
 const g_vecContracts = [
 	["PlayersGetSendPropertyAddress", "try {"],
 	["PlayersGetSendPropertyAddress", "} catch (...) {"],
@@ -120,7 +122,7 @@ const g_vecContracts = [
 	["PlayersReadNativeIntegerProperty", "ReadEntityPropertiesScalarValue(pchPropertyAddress, nIntegerPropertyValue)"],
 	["PlayersReadNativeHandlePresence", "PlayerResolutionFailure.ReThrow();"],
 	["PlayersReadNativeHandlePresence", "ReadEntityPropertiesScalarValue(pchPropertyAddress, nIntegerPropertyValue)"],
-	["PlayersReadNativeHandlePresence", "bPresent = nIntegerPropertyValue >= kFirstEntityIndex;"],
+	["PlayersReadNativeHandlePresence", "bPresentOut = (bEntityIndexResolved && (nHandleEntityIndex >= kFirstEntityIndex)) || (nIntegerPropertyValue >= kFirstEntityIndex);"],
 	["IsPlayerHLTVCallback", "nPlayerEntityIndex = GetValueIndex(pIsolate, LocalContext, LocalPlayerValue);"],
 	["AreEffectsServerClassStorageRangesValid", "sizeof(ServerClass), alignof(ServerClass)"],
 	["AreEffectsServerClassStorageRangesValid", "sizeof(SendTable), alignof(SendTable)"],
@@ -153,8 +155,12 @@ const g_vecContracts = [
 
 let g_unSourceGuardCount = 0;
 
-function GetFunction(strSource, strFunctionName) {
-	const strEscapedName = strFunctionName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function EscapeRegularExpressionLiteral(strText) {
+	return strText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function ExtractNativeFunction(strSource, strFunctionName) {
+	const strEscapedName = EscapeRegularExpressionLiteral(strFunctionName);
 	const FunctionPattern = new RegExp("^(\\t{1,2})(?:bool|void|ServerClass\\*|v8::Local<v8::Object>) " + strEscapedName + "\\([^\\n;{}]*\\)(?: noexcept)?(?: try)? \\{", "m");
 	const vecDefinitionMatch = FunctionPattern.exec(strSource);
 	g_Assert.ok(vecDefinitionMatch, "Missing native function definition: " + strFunctionName);
@@ -168,28 +174,28 @@ function GetFunction(strSource, strFunctionName) {
 }
 
 function AssertExtractorContracts() {
-	// These prototypes deliberately test definition selection, not native behavior.
+	// Check that native declarations are skipped in favor of their definitions.
 	for (const strIndentation of ["\t", "\t\t"]) {
 		const strPrototype = strIndentation + "bool NativePropertyExtractorProbe();\n";
 		const strDefinition = strIndentation + "bool NativePropertyExtractorProbe() {\n" + strIndentation + "\treturn true;\n" + strIndentation + "}";
-		g_Assert.equal(GetFunction(strPrototype + strDefinition + "\n", "NativePropertyExtractorProbe"), strDefinition);
-		g_Assert.throws(() => GetFunction(strPrototype, "NativePropertyExtractorProbe"), g_Assert.AssertionError);
+		g_Assert.equal(ExtractNativeFunction(strPrototype + strDefinition + "\n", "NativePropertyExtractorProbe"), strDefinition);
+		g_Assert.throws(() => ExtractNativeFunction(strPrototype, "NativePropertyExtractorProbe"), g_Assert.AssertionError);
 
 		const strObjectPrototype = strIndentation + "v8::Local<v8::Object> NativeObjectExtractorProbe();\n";
 		const strObjectDefinition = strIndentation + "v8::Local<v8::Object> NativeObjectExtractorProbe() {\n" + strIndentation + "\treturn {};\n" + strIndentation + "}";
-		g_Assert.equal(GetFunction(strObjectPrototype + strObjectDefinition + "\n", "NativeObjectExtractorProbe"), strObjectDefinition);
-		g_Assert.throws(() => GetFunction(strObjectPrototype, "NativeObjectExtractorProbe"), g_Assert.AssertionError);
+		g_Assert.equal(ExtractNativeFunction(strObjectPrototype + strObjectDefinition + "\n", "NativeObjectExtractorProbe"), strObjectDefinition);
+		g_Assert.throws(() => ExtractNativeFunction(strObjectPrototype, "NativeObjectExtractorProbe"), g_Assert.AssertionError);
 	}
 }
 
 function AssertGuardedEntityIndexRead(strFunction, strIndexName, strValueName, strFailureName) {
-	const vecEscapedNames = [strIndexName, strValueName, strFailureName].map((strName) => strName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-	const strPattern = vecEscapedNames[0] + " = GetValueIndex\\(pIsolate, LocalContext, " + vecEscapedNames[1] + "\\);\\s*if \\(" + vecEscapedNames[2] + "\\.HasCaught\\(\\)\\) \\{\\s*" + vecEscapedNames[2] + "\\.ReThrow\\(\\);\\s*return;";
+	const [strEscapedIndexName, strEscapedValueName, strEscapedFailureName] = [strIndexName, strValueName, strFailureName].map(EscapeRegularExpressionLiteral);
+	const strPattern = strEscapedIndexName + " = GetValueIndex\\(pIsolate, LocalContext, " + strEscapedValueName + "\\);\\s*if \\(" + strEscapedFailureName + "\\.HasCaught\\(\\)\\) \\{\\s*" + strEscapedFailureName + "\\.ReThrow\\(\\);\\s*return;";
 	g_Assert.match(strFunction, new RegExp(strPattern), "Entity-index exceptions must be rethrown immediately after conversion");
 }
 
 function AssertIndexReadContracts() {
-	// These source fragments test the guard matcher, not native execution.
+	// Check the guard matcher with valid and invalid source fragments.
 	const strIndexRead = "nEntityIndex = GetValueIndex(pIsolate, LocalContext, LocalEntityValue);\n";
 	const strGuard = "if (ResolutionFailure.HasCaught()) {\n\tResolutionFailure.ReThrow();\n\treturn;\n}";
 	AssertGuardedEntityIndexRead(strIndexRead + strGuard, "nEntityIndex", "LocalEntityValue", "ResolutionFailure");
@@ -200,38 +206,36 @@ function AssertIndexReadContracts() {
 AssertExtractorContracts();
 AssertIndexReadContracts();
 
-for (const vecContract of g_vecContracts) {
-	const strFunctionName = vecContract[0];
-	const strRequiredSource = vecContract[1];
-	g_Assert.ok(GetFunction(g_strSource, strFunctionName).includes(strRequiredSource), strFunctionName + " must retain: " + strRequiredSource);
+for (const [strFunctionName, strRequiredSource] of g_vecContracts) {
+	g_Assert.ok(ExtractNativeFunction(g_strSource, strFunctionName).includes(strRequiredSource), strFunctionName + " must retain: " + strRequiredSource);
 	g_unSourceGuardCount += 1;
 }
 
 for (const strFunctionName of ["PlayersGetSendPropertyAddress", "PlayersGetDatamapAddress", "PlayersResolvePropertyAddress", "PlayersRequirePropertyAddressFromArguments"]) {
-	const strFunction = GetFunction(g_strSource, strFunctionName);
+	const strFunction = ExtractNativeFunction(g_strSource, strFunctionName);
 	g_Assert.ok(!strFunction.includes("pchPropertyAddressOut = nullptr;"), strFunctionName + " must not reset caller output on failure");
 	g_Assert.ok(!strFunction.includes("strResolvedPropertyNameOut.clear();"), strFunctionName + " must not clear caller output on failure");
 	g_unSourceGuardCount += 2;
 }
 
-const g_strWeaponSetter = GetFunction(g_strSource, "SetPlayerActiveWeaponCallback");
+const g_strWeaponSetter = ExtractNativeFunction(g_strSource, "SetPlayerActiveWeaponCallback");
 AssertGuardedEntityIndexRead(g_strWeaponSetter, "nWeaponEntityIndex", "LocalWeaponValue", "WeaponResolutionFailure");
 g_unSourceGuardCount += 1;
 
-const g_strProjectileIndices = GetFunction(g_strSource, "GetPlayerProjectileIndicesCallback");
+const g_strProjectileIndices = ExtractNativeFunction(g_strSource, "GetPlayerProjectileIndicesCallback");
 AssertGuardedEntityIndexRead(g_strProjectileIndices, "nPlayerEntityIndex", "LocalPlayerValue", "PlayerResolutionFailure");
 g_unSourceGuardCount += 1;
 
-const g_strHLTVCallback = GetFunction(g_strSource, "IsPlayerHLTVCallback");
+const g_strHLTVCallback = ExtractNativeFunction(g_strSource, "IsPlayerHLTVCallback");
 AssertGuardedEntityIndexRead(g_strHLTVCallback, "nPlayerEntityIndex", "LocalPlayerValue", "PlayerResolutionFailure");
 g_unSourceGuardCount += 1;
 
-const g_strResolver = GetFunction(g_strSource, "PlayersResolvePropertyAddress");
+const g_strResolver = ExtractNativeFunction(g_strSource, "PlayersResolvePropertyAddress");
 g_Assert.ok(g_strResolver.indexOf("std::string strResolvedPropertyName = strPropertyName;") < g_strResolver.indexOf("strResolvedPropertyNameOut = std::move(strResolvedPropertyName);"));
 g_Assert.ok(g_strResolver.indexOf("strResolvedPropertyNameOut = std::move(strResolvedPropertyName);") < g_strResolver.indexOf("pchPropertyAddressOut = pchResolvedPropertyAddress;"));
 g_unSourceGuardCount += 2;
 
-const g_strNameParser = GetFunction(g_strSource, "PlayersGetPropertyNamesFromValue");
+const g_strNameParser = ExtractNativeFunction(g_strSource, "PlayersGetPropertyNamesFromValue");
 // Array read, two string coercions, two UTF-8 conversions and the C++ exception boundary.
 const g_unPropertyNameFailureGuardCount = 6;
 g_Assert.equal((g_strNameParser.match(/ValueToString\(/g) ?? []).length, 2);

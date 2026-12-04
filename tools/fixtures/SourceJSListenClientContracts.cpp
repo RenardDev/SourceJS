@@ -137,6 +137,7 @@ namespace SourceJS {
 	};
 
 	char g_szLastError[kDiagnosticCapacity] {};
+	char g_szChatHookInformation[kDiagnosticCapacity] {};
 	constinit TestApplication g_Application {};
 
 	void LogError(char const* const pszFormat, ...) noexcept {
@@ -149,7 +150,11 @@ namespace SourceJS {
 	void LogWarning(char const*, ...) noexcept {
 	}
 
-	void LogInfo(char const*, ...) noexcept {
+	void LogInfo(char const* const pszFormat, ...) noexcept {
+		std::va_list ArgumentList;
+		va_start(ArgumentList, pszFormat);
+		std::vsnprintf(g_szChatHookInformation, kDiagnosticCapacity, pszFormat, ArgumentList);
+		va_end(ArgumentList);
 	}
 
 	int ResolveConCommandDispatchIndex() noexcept {
@@ -402,6 +407,7 @@ int main() {
 		InstallSayDispatch();
 		SayDispatchRecord const& SquadRecord = GetSayDispatchRecords()[kSquadSayCommandIndex];
 		Require((SquadRecord.m_pCommand == &SquadSay) && !SquadRecord.m_ppVTable, "squad command shares the team hook without patching twice");
+		Require(std::strstr(SourceJS::g_szChatHookInformation, "hooked Command=\"say_squad\" SharedVTableWith=\"say_team\"") != nullptr, "shared vtable registration is logged under the actual chat command name");
 
 		const int nBeforeNativeChat = SourceJS::g_Application.m_nChatDispatches;
 		Require(HandleClientCommand(&ClientEntity, { "say_squad", "@admins" }) == PLUGIN_CONTINUE, "SDK callback defers to the installed squad hook");

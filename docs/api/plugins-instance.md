@@ -1,14 +1,16 @@
 # `require("plugins/instance")`
 
-> AI processing note: this page documents a name-bound live lifecycle wrapper. Keep stable wrapper identity,
-> current manager queries, and destructive target-context operations distinct.
+> AI processing note: this page documents the `Plugin` wrapper's stored
+> name, current manager queries, and lifecycle actions that dispose of the
+> target's JavaScript context.
 
-`plugins/instance` exports the `Plugin` lifecycle wrapper used by [`plugins/manager`](plugins-manager.md).
-One wrapper stores a validated plugin name and manager reference; it does not cache a plugin record, load state,
-or manifest metadata.
+[`plugins/manager`](plugins-manager.md) uses the `Plugin` wrapper from
+`plugins/instance` to address a plugin by name. Construction stores the
+validated name and the manager. The wrapper queries the manager for the
+current record and derives load state and metadata at read time.
 
-Use a controller plugin to manage another plugin. Synchronously unloading or disabling the plugin whose callback
-is currently executing would destroy that callback's own V8 context.
+Use a controller plugin to manage another plugin. Unloading or disabling the
+plugin whose callback is still executing can destroy that callback's V8 context.
 
 ## Contents
 
@@ -37,8 +39,12 @@ const { Plugin } = require("plugins/instance");
 
 ### `new Plugin(strPluginName, PluginManager)`
 
-With the standard manager, `strPluginName` is validated through `PluginManager.GetPluginName(strPluginName)` and
-must be a valid name rather than an index. `PluginManager` must be a non-null object, not an array or function, and provide the query and lifecycle methods used by this wrapper. Construction calls `GetPluginName()` and stores its result; it does not preflight every remaining method or require the plugin to be loaded. A custom manager is responsible for compatible validation and results.
+With the standard manager, `strPluginName` must be a valid name rather than an index.
+Pass a manager object that provides `GetPluginName()` and the operations used
+by the wrapper. Construction calls `GetPluginName(strPluginName)`, stores the
+result, and does not cache a plugin record. A wrapper can be constructed before
+the plugin is loaded. A custom manager must return a compatible name and
+implement each operation before the wrapper calls it.
 
 ```js
 const { Plugin } = require("plugins/instance");
@@ -59,21 +65,32 @@ function CreatePluginController(strPluginName) {
 module.exports = { CreatePluginController };
 ```
 
-The `PluginManager` and `PluginName` fields remain ordinary mutable JavaScript properties. Treat both as construction-time values so manager maps and logs retain one stable identity. The wrapper retains the JavaScript manager reference but has no native-context ownership or cleanup operation.
+The wrapper keeps its manager reference and name in the mutable
+`PluginManager` and `PluginName` properties. Treat both as construction-time
+values so the wrapper keeps addressing the same plugin. The native manager
+owns the plugin context and controls when it is disposed.
 
 ## Live Properties
 
 | Property | Result | Behavior |
 | --- | --- | --- |
-| `Name` | `string` | Reads the stored `PluginName`, without querying the manager. |
-| `Record` | `PluginRecord \| null` | Calls `this.PluginManager.GetPluginRecord(this.PluginName)` now. |
-| `Directory` | `string` | Uses the current record, then manager disk resolution. |
-| `FilePath` | `string` | Uses the current entry, then manager disk resolution. |
-| `Info` | `PluginInfo` | Synchronously reads current record/manifest metadata on every access; may perform filesystem IO. |
-| `Loaded` | `boolean` | Calls `this.PluginManager.IsPluginLoaded(this.PluginName)` now. |
-| `Enabled` | `boolean` | Calls `this.PluginManager.IsPluginEnabled(this.PluginName)` now. |
+| `Name` | `string` | Reads the stored `PluginName`. |
+| `Record` | `PluginRecord \| null` | Calls `PluginManager.GetPluginRecord()` for the stored name. Returns `null` when the standard manager has no loaded record. |
+| `Directory` | `string` | Reads the current record's directory. If `Record` is `null`, asks the manager to resolve it on disk. |
+| `FilePath` | `string` | Reads the current record's entry path. If `Record` is `null`, asks the manager to resolve it on disk. |
+| `Info` | `PluginInfo` | Constructs metadata from the current record or from resolved fields if `Record` is `null`. May read the manifest synchronously. |
+| `Loaded` | `boolean` | Calls `PluginManager.IsPluginLoaded()` for the stored name. |
+| `Enabled` | `boolean` | Calls `PluginManager.IsPluginEnabled()` for the stored name. |
 
-These result contracts describe the standard manager; the wrapper does not normalize custom manager return values. Native records are fresh JavaScript snapshots, not direct access to C++ state. Two reads create separate record objects even without a lifecycle operation; reference inequality does not prove a context-generation change. Re-read `Plugin.Record` after a lifecycle operation instead of retaining an old record. Separate getter calls are not one atomic snapshot, and custom manager callbacks may have their own side effects or reentrancy.
+The table describes the standard manager's results. With a custom manager,
+the wrapper uses its results as returned, including `null` as the missing
+record sentinel. Custom manager callbacks may have side effects or re-enter
+the wrapper.
+
+Each native record read creates a JavaScript snapshot. Even consecutive reads
+can give distinct objects, so reference inequality does not prove a context-generation change.
+Read `Plugin.Record` again after a lifecycle operation. Use one returned
+record to inspect several fields from the same snapshot.
 
 ```js
 const { Plugin } = require("plugins/instance");
@@ -82,15 +99,14 @@ const { PLUGIN_MANAGER } = require("plugins/manager");
 function InspectPlugin(strPluginName) {
 	const InspectedPlugin = new Plugin(strPluginName, PLUGIN_MANAGER);
 	const Information = InspectedPlugin.Info;
-	const PluginRecord = InspectedPlugin.Record;
 
 	return {
-		Directory: InspectedPlugin.Directory,
-		Enabled: InspectedPlugin.Enabled,
-		FilePath: InspectedPlugin.FilePath,
-		Index: (PluginRecord === null) ? -1 : PluginRecord.Index,
-		Loaded: InspectedPlugin.Loaded,
-		Name: InspectedPlugin.Name,
+		Directory: Information.Directory,
+		Enabled: Information.Enabled,
+		FilePath: Information.FilePath,
+		Index: Information.Index,
+		Loaded: Information.Loaded,
+		Name: Information.Name,
 		VerboseName: Information.VerboseName,
 		Version: Information.Version,
 	};
@@ -99,11 +115,18 @@ function InspectPlugin(strPluginName) {
 module.exports = { InspectPlugin };
 ```
 
+The example reads `Info` once and uses the resulting record fields together.
+For an unloaded plugin, `Info` supplies resolved metadata with `Loaded` set
+to `false` and `Index` set to `-1`.
+
 ## Lifecycle Methods
 
-Each method synchronously forwards the stored name to its manager with that manager as the receiver. Return values and thrown values are preserved without coercion, retries or rollback. With the standard manager, native lifecycle work and any state-file IO run on the calling game thread; these methods are not asynchronous requests.
+Each method calls the manager with the stored plugin name and returns the
+manager's result. Exceptions propagate to the caller. The standard manager
+runs native lifecycle work and state-file IO synchronously on the calling
+game thread.
 
-| Method | Manager call | Typical result |
+| Method | Manager call | Standard manager result on success |
 | --- | --- | --- |
 | `LoadPlugin()` | `this.PluginManager.LoadPlugin(this.PluginName)` | Loaded `Plugin` instance. |
 | `UnloadPlugin()` | `this.PluginManager.UnloadPlugin(this.PluginName)` | `true`. |
@@ -111,11 +134,17 @@ Each method synchronously forwards the stored name to its manager with that mana
 | `DisablePlugin()` | `this.PluginManager.DisablePlugin(this.PluginName)` | `true`; current record disappears. |
 | `EnablePlugin()` | `this.PluginManager.EnablePlugin(this.PluginName)` | Loaded `Plugin` instance. |
 
-An exception can follow a completed native side effect or manager-map update; re-query current state before recovery. A failed reload can leave the target unloaded. The wrapper does not protect against self-targeting: caller policy must ensure that reload, unload and disable target another plugin, and callbacks triggered by those operations must not invalidate the controller's context either.
+An exception can occur after a native side effect or a manager-map update.
+A failed reload can leave the target unloaded. Query the current state before
+retrying or recovering. Run reload, unload, and disable from a separate
+controller plugin. Keep the controller's context alive through the operation
+and any callbacks it invokes.
 
 ### Reload
 
-On success, standard-manager reload destroys and recreates the target plugin context. The existing controller-side wrapper queries the replacement record even if the manager caches a new wrapper instance:
+A successful reload with the standard manager recreates the target's plugin
+context. The example runs from a separate controller and queries the current
+record through its existing wrapper after reload.
 
 ```js
 const { Plugin } = require("plugins/instance");
@@ -136,8 +165,12 @@ function ReloadPlugin(strPluginName) {
 	}
 
 	const ReloadedPlugin = ManagedPlugin.ReloadPlugin();
+	if (!(ReloadedPlugin instanceof Plugin)) {
+		throw new TypeError(`Plugin ${strPluginName} did not return a reloaded Plugin instance.`);
+	}
+
 	const CurrentPluginRecord = ManagedPlugin.Record;
-	if (!(ReloadedPlugin instanceof Plugin) || (CurrentPluginRecord === null) || !ManagedPlugin.Loaded) {
+	if ((CurrentPluginRecord === null) || (CurrentPluginRecord.Loaded !== true)) {
 		throw new Error(`Plugin ${strPluginName} has no current record after reload.`);
 	}
 
@@ -149,8 +182,11 @@ module.exports = { ReloadPlugin };
 
 ### Disable And Enable
 
-Disable normally removes the target's current record and marks its name disabled in memory. Enable clears that state and loads
-from disk by name. Both attempt to save `PluginsState.json`, but directory/open/write failures are logged as warnings and do not by themselves make the lifecycle call fail. A successful result therefore does not prove persistence across restarts:
+Both operations save the disabled flag under the plugin's directory name in
+`PluginsState.json`. Disable unloads the target before saving `Disabled: true`.
+If the save fails, the target can be unloaded with its previous flag still in
+place. Enable saves `Disabled: false` before attempting to load the target.
+If loading fails, the saved flag remains `false`.
 
 ```js
 const { Plugin } = require("plugins/instance");
@@ -166,12 +202,17 @@ function CyclePluginEnabledState(strPluginName) {
 	}
 
 	const bPluginDisabled = ManagedPlugin.DisablePlugin();
-	if ((bPluginDisabled !== true) || (ManagedPlugin.Record !== null) || ManagedPlugin.Loaded || ManagedPlugin.Enabled) {
+	if ((bPluginDisabled !== true) || (ManagedPlugin.Record !== null) || ManagedPlugin.Enabled) {
 		throw new Error(`Plugin ${strPluginName} did not enter disabled state.`);
 	}
 
 	const EnabledPlugin = ManagedPlugin.EnablePlugin();
-	if (!(EnabledPlugin instanceof Plugin) || !ManagedPlugin.Loaded || !ManagedPlugin.Enabled) {
+	if (!(EnabledPlugin instanceof Plugin)) {
+		throw new TypeError(`Plugin ${strPluginName} did not return an enabled Plugin instance.`);
+	}
+
+	const EnabledPluginRecord = ManagedPlugin.Record;
+	if ((EnabledPluginRecord === null) || (EnabledPluginRecord.Loaded !== true) || (EnabledPluginRecord.Enabled !== true)) {
 		throw new Error(`Plugin ${strPluginName} did not return to enabled state.`);
 	}
 
@@ -183,8 +224,8 @@ module.exports = { CyclePluginEnabledState };
 
 ### Unload And Load
 
-Unload removes the current record but does not disable the plugin. A later load resolves the directory from disk;
-there is no discovery-list dependency:
+Unload removes the current record and leaves the saved disabled flag intact.
+A later load resolves the directory from disk, so there is no discovery-list dependency.
 
 ```js
 const { Plugin } = require("plugins/instance");
@@ -200,7 +241,7 @@ function CyclePluginLoadedState(strPluginName) {
 	}
 
 	const bPluginUnloaded = ManagedPlugin.UnloadPlugin();
-	if ((bPluginUnloaded !== true) || (ManagedPlugin.Record !== null) || ManagedPlugin.Loaded) {
+	if ((bPluginUnloaded !== true) || (ManagedPlugin.Record !== null)) {
 		throw new Error(`Plugin ${strPluginName} did not unload.`);
 	}
 
@@ -215,30 +256,37 @@ function CyclePluginLoadedState(strPluginName) {
 module.exports = { CyclePluginLoadedState };
 ```
 
-The workflows verify a loaded target on success; the disable/enable workflow also verifies its enabled state. With the standard manager, reload and unload/load require an enabled target; they do not enable a disabled plugin. These checks establish current runtime state, not durable state-file persistence. If any step throws, earlier steps are not rolled back, so inspect current state rather than assuming restoration.
+Reload and the unload/load cycle require an enabled target when using the
+standard manager. The examples verify the current runtime state. If a step
+throws, read the current record and enabled state before attempting recovery.
 
 ## Errors
 
-- The constructor requires a non-null, non-array manager object and delegates name validation to `GetPluginName()`. Missing or non-callable methods fail when invoked; manager validation errors propagate directly.
-- `Name` only reads stored identity. Other getters perform current manager queries, and path or metadata getters may perform synchronous filesystem work and propagate errors.
-  An unloaded manifest-less plugin uses its resolved entry and constructor metadata defaults rather than requiring
-  `plugin.json`.
-- Lifecycle methods preserve manager return values and thrown values, including non-`Error` values from a custom manager; the wrapper does not log, catch or replace failures.
-- Changing the `PluginName` or `PluginManager` fields can break stable identity and map ownership. Treat both as
-  construction-time values.
+- The constructor requires a non-null, non-array manager object and delegates
+  name validation to `GetPluginName()`. Missing or non-callable manager methods
+  produce a `TypeError` when the wrapper calls them.
+- Path and metadata getters can propagate errors from disk resolution or
+  manifest parsing. An unloaded manifest-less plugin uses its resolved entry
+  and default metadata.
+- A custom manager may throw any JavaScript value. The wrapper propagates it
+  to the caller.
 
 ## Lifecycle
 
-The wrapper remains usable after the target unloads, reloads, disables, or enables because it stores only the stable
-name and manager. Its `Record`, path, metadata, and state getters query again on every access.
+Keep the wrapper in the controller across unload, reload, disable, and
+enable operations. Each operation addresses the target by its stored name
+using the current manager state.
 
-Do not retain `Record` or `Info` values as live state. Re-read getters after every lifecycle operation; current record
-indexes and manifest-derived values may change.
+Read `Record` or `Info` again after a lifecycle operation to get the current
+index and manifest-derived values. A retained value describes its original
+record or manifest.
 
-Controller code must target another plugin and handle the errors documented by [`plugins/manager`](plugins-manager.md). The wrapper's usability depends on a valid controller context and usable manager runtime dependencies; it does not keep a destroyed native context alive.
+Handle lookup and lifecycle errors at the controller, including failures from
+[`plugins/manager`](plugins-manager.md) when the named directory or its entry
+can no longer be resolved.
 
 ## Related Modules
 
-- [`plugins/manager`](plugins-manager.md) validates selectors and owns wrapper identity.
-- [`plugins/info`](plugins-info.md) supplies manifest metadata values.
+- [`plugins/manager`](plugins-manager.md) validates selectors and caches wrappers for loaded plugins.
+- [`plugins/info`](plugins-info.md) combines the plugin record with manifest metadata.
 - [`plugins`](plugins.md) exposes direct native records and lifecycle operations.

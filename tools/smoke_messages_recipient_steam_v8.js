@@ -79,7 +79,7 @@ g_Assert(g_vecIdentity, "Current recipient identity implementation");
 const g_strIdentity = g_vecIdentity[0].trimEnd();
 const g_strUInt32 = GetDefinition("GetSteamUInt32FromValue");
 const g_strBasics = [
-	GetDefinition("MakeString", "v8::Isolate\\* const pIsolate, char const\\* const pszValue"),
+	GetDefinition("MakeString", "v8::Isolate\\* const pIsolate, char const\\* const pszValue, const v8::NewStringType StringType = v8::NewStringType::kNormal"),
 	GetDefinition("ThrowError"),
 	GetDefinition("ValueToString"),
 	GetDefinition("IsValueNullish"),
@@ -149,7 +149,7 @@ for (const strPlaceholder of ["@ACTUAL_WEAPON_INSTALLATION_HELPERS@", "@WEAPON_F
 
 const g_strFullCallbacks = [
 	g_vecOwner[0],
-	...["GetMessagesIntegerFromValue", "GetMessagesNumberFromValue", "GetMessagesColorComponentFromValue", "GetMessagesColorArrayComponent", "GetMessagesColorObjectComponent", "GetMessagesColorStringFromValue", "IsValidMessagesKeyValuesFieldName", "SetMessagesKeyValuesFromObject", "CreateMessagesDialogCallback", "ShowMenusTextCallback", "HideMenusTextCallback", "RethrowV8InstallationFailure", "SteamIDToUInt64", "MakeSteamUInt64", "GetSteamStaticAccountKey"].map(strName => GetDefinition(strName)),
+	...["GetMessagesIntegerFromValue", "GetMessagesNumberFromValue", "GetMessagesColorComponentFromValue", "GetMessagesColorArrayComponent", "GetMessagesColorObjectComponent", "GetMessagesColorStringFromValue", "IsValidMessagesKeyValuesFieldName", "SetMessagesKeyValuesFromObject", "CreateMessagesDialogCallback", "ShowMenusTextCallback", "HideMenusTextCallback", "RethrowV8InstallationFailure", "ConvertSteamIDToUInt64", "MakeSteamUInt64", "GetSteamStaticAccountKey"].map(strName => GetDefinition(strName)),
 	GetDefinition("SetRecordProperty"),
 	g_strSteamIDFieldsFactory,
 ].join("\n\n");

@@ -1,6 +1,6 @@
 # `require("effects")`
 
-> Warning: this API reference is large for AI-agent processing. Use the table of contents to navigate directly to the relevant section.
+> Use the table of contents to review one section at a time.
 
 ## Table of contents
 
@@ -18,13 +18,13 @@
 
 ## Location and purpose
 
-[`packages/sourcejs/effects.js`](../../packages/sourcejs/effects.js) combines the native `effects` module installed by [`src/sourcejs/modules/ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp) with reusable templates, create hooks, and beam-geometry helpers.
+The `effects` module combines native temporary-entity discovery and precaching with reusable templates, create hooks, and beam geometry. See the [JavaScript entry point](../../packages/sourcejs/effects.js) and [native bindings](../../src/sourcejs/modules/ModuleBindings.cpp).
 
-Use this module to discover native temporary entities, combine their send properties with field profiles, precache resources, and request visual effects through `IVEngineServer::PlaybackTempEntity`. Effect duration depends on the effect and its values, not a universal one-frame lifetime. Managed creation adds field conversion and hooks; direct template creation bypasses that pipeline. A successful playback return is not a client-delivery acknowledgement.
+The sender requests visual effects through `IVEngineServer::PlaybackTempEntity`. Duration depends on the effect and its values. Managed creation adds profile field conversion and callbacks. The direct template method sends native values as provided. A `true` result from the native sender confirms the engine playback call returned.
 
-Discovery, precaching, creation, hooks, and geometry run synchronously in the initialized server/game-thread context. They do not schedule worker requests or await callback promises; do not move engine/template operations onto an IO worker thread.
+Run discovery, precaching, creation, hooks, and geometry synchronously on the game thread after server initialization. Use templates while their server metadata and referenced resources remain valid.
 
-Native discovery depends on available server-class metadata. The native `ListTempEntities`, `GetTempEntity`, `GetProperty`, and `CreateTempEntity` functions are installed only when both `SOURCEJS_HAS_SENDPROPS` and `SOURCEJS_HAS_RECIPIENT_FILTER` are enabled. JavaScript wrappers can still be exported without those native functions; their presence alone does not establish SDK support or a valid server state. Use the module while the required metadata and resources remain valid; no fallback implementation is supplied for these missing native functions.
+Native discovery requires server-class metadata. Builds with both `SOURCEJS_HAS_SENDPROPS` and `SOURCEJS_HAS_RECIPIENT_FILTER` install `ListTempEntities`, `GetTempEntity`, `GetProperty`, and `CreateTempEntity`. The JavaScript wrappers depend on those native functions for discovery and playback.
 
 ## Import
 
@@ -67,7 +67,7 @@ const { CreateTemporaryEntity, GetTemporaryEntity, PrecacheModel } = require("ef
 | [`RegisterTemporaryEntityPostCreateHook`](#registertemporaryentitypostcreatehookstrtemporaryentityname-hookcallback) | `RegisterTemporaryEntityPostCreateHook(strTemporaryEntityName, HookCallback)` | Constructs and registers a post-create handle, then returns it. Retain it for explicit `UnregisterTemporaryEntityHook()` cleanup. |
 | [`RegisterTemporaryEntityPreCreateHook`](#registertemporaryentityprecreatehookstrtemporaryentityname-hookcallback) | `RegisterTemporaryEntityPreCreateHook(strTemporaryEntityName, HookCallback)` | Constructs and registers a pre-create handle, then returns it. Retain it for explicit `UnregisterTemporaryEntityHook()` cleanup. |
 
-Managed pre-create callbacks receive `(TemporaryEntity, Recipients)`; only an exact `false` cancels creation. Post-create callbacks receive those arguments after a truthy direct creation result, not after a delivery acknowledgement. `Recipients` is forwarded unchanged and need not be an array. Invocation is synchronous, promises are not awaited, and exceptions propagate. Managed `TemporaryEntity.CreateTemporaryEntity()` and the root `CreateTemporaryEntity()` use this pipeline; direct `TemporaryEntityTemplate.CreateTemporaryEntity()` bypasses it. Handle construction/registration can throw; neither dropping a handle nor this API description guarantees automatic plugin cleanup.
+Managed callbacks receive `(TemporaryEntity, Recipients)` with the original recipients argument. The boolean `false` from a pre-create callback cancels creation. Post-create callbacks run after a truthy result from the template. Exceptions propagate and returned promises are ignored. Retain the hook object for explicit removal on unload.
 
 ### Geometry
 
@@ -79,17 +79,17 @@ Managed pre-create callbacks receive `(TemporaryEntity, Recipients)`; only an ex
 | [`CreatePolygonEffect`](#createpolygoneffectrecipients-vecpolygonpoints-bparenttoentities--false-effectoptions--) | `CreatePolygonEffect(Recipients, vecPolygonPoints, bParentToEntities = false, EffectOptions = {})` | Attempts a closed chain of beams, including the last-to-first edge, reusing one staged entity (default `BeamEntPoint`). Requires an array of at least three entries, a boolean parent flag, and a non-null, non-array options object. Returns `undefined`, ignores beam results, and stops on an exception without undoing earlier edges; the array-length check does not validate polygon geometry. |
 | [`CreateSquareEffect`](#createsquareeffectrecipients-squarestart-squareend-effectoptions--) | `CreateSquareEffect(Recipients, SquareStart, SquareEnd, EffectOptions = {})` | Attempts four coplanar rectangle edges using the endpoints' XY positions and Z heights; equal side lengths are not enforced. Reuses one staged entity (default `BeamPoints`), returns `undefined`, and ignores individual `false` results. Exceptions stop later edges without undoing earlier playback. Requires a non-null, non-array options object. |
 
-Geometry vector resolution accepts arrays with at least three entries (only the first three are used), numeric entity indexes, objects exposing `Origin`, and objects accepted by `Vector.CreateMathStructureFromValue`. An `Origin` value is resolved recursively; malformed or cyclic inputs are not a safe contract. Entity lookup and vector conversion can throw. In beam parent mode, a number or an object exposing `Index` selects the entity-reference path, which requires a non-negative safe-integer index; that numeric check alone does not establish a live entity.
+Geometry accepts coordinate arrays with at least three entries, numeric entity indices, objects exposing `Origin`, and values accepted by `Vector.CreateMathStructureFromValue`. Array conversion uses the first three entries. An `Origin` value is resolved recursively, so use acyclic inputs. Entity lookup and vector conversion can throw. For parented beams, a number or an object exposing `Index` selects the entity-reference path. Pass a valid live entity with a non-negative safe-integer index.
 
-When a geometry helper constructs its staged entity, own enumerable string-keyed option properties other than `EntityName`, `TempEntity`, `Recipients`, `Delay`, and `Reliable` are copied as field values. The copy creates own data properties without invoking inherited setters or changing its prototype; even `__proto__` remains a field key, not a prototype operation. This does not bypass the template's field-name validation or add native properties. The explicit `Recipients` argument controls recipients; `EffectOptions.Recipients` is excluded, not used as an override. Only `CreateBeamEffect` reuses a supplied non-nullish `EffectOptions.TempEntity`; in that case it does not copy the remaining option fields into that object. Existing nested values are not deep-copied.
+When a helper constructs its staged entity, it copies own enumerable string-keyed options into a field record as own data properties. The reserved keys `EntityName`, `TempEntity`, `Recipients`, `Delay`, and `Reliable` are excluded from that copy. The explicit `Recipients` argument controls targeting. Use recognized field names for staged values. Nested values are shared by reference. `CreateBeamEffect` can reuse a supplied non-nullish `EffectOptions.TempEntity`, in which case it updates endpoints on that object and skips copying the other field options.
 
 ## Native discovery
 
-When native discovery is available, use `GetTemporaryEntity(strTemporaryEntityName)` to resolve one native descriptor or `GetTemporaryEntityTemplates()` to enumerate available templates. `GetNativeTemporaryEntityProperty(strTemporaryEntityName, strPropertyName)` queries one property by its native entity name; it does not take a descriptor object. A normal lookup miss can return `null`, while invalid input and unavailable server state are errors. The native `ListTempEntities`, `GetTempEntity`, `GetProperty`, and `CreateTempEntity` callbacks are installed as own function properties without invoking inherited setters, and retain their callback runtime data.
+Use `GetTemporaryEntity(strTemporaryEntityName)` for one native descriptor and `GetTemporaryEntityTemplates()` for templates based on native enumeration. Query one property with `GetNativeTemporaryEntityProperty(strTemporaryEntityName, strPropertyName)`. The native binding installs its callbacks as own function properties and retains their callback runtime data.
 
 ### `BloodColor` and `ShatterSurface`
 
-Inspect the value objects supplied by the native binding. Their values are explicitly defined by the binding, not dynamically discovered SDK enums; use them only for compatible effect properties: `BloodColor` and `ShatterSurface` members are own numeric data properties; both module exports are also installed as own properties without invoking inherited setters.
+The binding defines these constants as own numeric data properties. Use them with compatible sendprops. Both value objects are installed as own module properties.
 
 | Object | Member | Value |
 | --- | --- | ---: |
@@ -109,124 +109,120 @@ console.log({ GlassSurface: ShatterSurface.GLASS, RedBlood: BloodColor.RED, Tile
 
 ### `GetTemporaryEntity(strTemporaryEntityName)`
 
-Inspect the native server class before relying on a game-specific effect:
+Inspect the native descriptor for the selected game's `BeamPoints` effect.
 
 ```js
 const { GetTemporaryEntity } = require("effects");
 
-const g_BeamTemporaryEntityInformation = GetTemporaryEntity("BeamPoints");
-if (g_BeamTemporaryEntityInformation === null) {
+const BeamPointsDescriptor = GetTemporaryEntity("BeamPoints");
+if (BeamPointsDescriptor === null) {
 	throw new Error("BeamPoints metadata is unavailable in the current server state.");
 }
 
-console.log({ ClassIndex: g_BeamTemporaryEntityInformation.ClassIndex, ClassName: g_BeamTemporaryEntityInformation.ClassName, PropertyCount: g_BeamTemporaryEntityInformation.Properties.length, TableName: g_BeamTemporaryEntityInformation.TableName });
+console.log({ ClassIndex: BeamPointsDescriptor.ClassIndex, ClassName: BeamPointsDescriptor.ClassName, PropertyCount: BeamPointsDescriptor.Properties.length, TableName: BeamPointsDescriptor.TableName });
 ```
 
-The descriptor is built from the current `ServerClass` and includes `ServerClass` and property descriptors. Its `Kind` type discriminator is `"tempentity"`; this lowercase value is distinct from the PascalCase property names and the `TempEntity` geometry-option key. Its public `ClassIndex` value remains signed because it represents the native `int`; the diagnostic output uses `ClassIndex` accordingly. Construction checks sender-size computation and the `int` size limit, descriptor creation, and property assignment; an empty construction result becomes an error in the callback. These checks are not proof that arbitrary metadata is safe or that native references remain valid after server-state changes. Do not retain referenced native addresses beyond their owning metadata's lifetime.
+The descriptor reflects the current native class and includes `ServerClass`, the property descriptors, a signed `ClassIndex`, and `Kind` set to `"tempentity"`. The binding checks the computed sender size against the native `int` limit and throws if descriptor construction fails. Use the returned native metadata only while its owning server state remains valid.
 
 ### `GetNativeTemporaryEntityProperty(strTemporaryEntityName, strPropertyName)`
 
 Request native property metadata by path, property name, or alias. Matching also considers the parent path segment and normalizes case, separators, and recognized native member prefixes.
 
-Member-prefix removal uses the original `m_` spelling before case/separator normalization. A typed prefix must end at an uppercase character, digit, or underscore; the plain `m_` scope prefix can precede an untyped name. Both `m_fLife` and `m_flLife` produce the lookup alias `life`, without consuming the role's first letter. Ordinary unprefixed names such as `material` are not shortened. These normalized lookup aliases are not renamed SDK fields or managed PascalCase profile aliases.
+Member-prefix removal uses the original `m_` spelling before case and separator normalization. A typed prefix is removed only at an uppercase, digit, or underscore boundary. The plain `m_` scope prefix can precede an untyped name. For example, `m_fLife` and `m_flLife` both produce the lookup alias `life`. The native descriptor keeps its original property names.
 
-This call does not use the managed field-profile map:
+The example queries the native `m_vecStartPoint` path directly.
 
 ```js
 const { GetNativeTemporaryEntityProperty } = require("effects");
 
-const g_StartPointPropertyDescriptor = GetNativeTemporaryEntityProperty("BeamPoints", "m_vecStartPoint");
-if (g_StartPointPropertyDescriptor === null) {
+const StartPointPropertyDescriptor = GetNativeTemporaryEntityProperty("BeamPoints", "m_vecStartPoint");
+if (StartPointPropertyDescriptor === null) {
 	throw new Error("BeamPoints m_vecStartPoint metadata is unavailable in the current server state.");
 }
 
-console.log({ Offset: g_StartPointPropertyDescriptor.Offset, Path: g_StartPointPropertyDescriptor.Path, Type: g_StartPointPropertyDescriptor.Type });
+console.log({ OffsetBytes: StartPointPropertyDescriptor.Offset, Path: StartPointPropertyDescriptor.Path, Type: StartPointPropertyDescriptor.Type });
 ```
 
-A normal missing-class or missing-property lookup returns `null`. Non-string or empty names and descriptor-construction failures throw; unavailable native APIs or server state can also fail before lookup. Returned metadata does not grant ownership of native objects or keep their addresses valid after the server metadata changes.
+A missing class or property returns `null`. Invalid names, unavailable native APIs or server state, and descriptor-construction failures throw. Native objects referenced by the returned metadata remain subject to the lifetime of the server metadata.
 
 ## Resource precaching
 
-These native precache callbacks accept a string whose UTF-8 representation is converted through a C-string boundary: an embedded NUL truncates the path/name there, so do not pass one. The resulting string must be non-empty. An omitted or `undefined` preload argument uses `false`; an explicit value, including `null`, must be boolean. The callbacks do not verify asset existence before calling the engine.
+These callbacks expect a non-empty UTF-8 path or name. An embedded NUL truncates the string at the C-string boundary, so pass names without NUL bytes. An omitted or `undefined` preload argument uses `false`. Any other preload value must be boolean.
 
 ### `PrecacheDecal(strDecalName, bPreload = false)`
 
-Pass a non-empty decal name and optional preload flag to the selected engine. Resource availability and the permitted precaching window are engine/game-specific; the wrapper does not check them in advance. The sample asset is not guaranteed to exist in every game:
+Request decal precaching during the selected game's precaching window. Use a decal name available in that game.
 
 ```js
 const { PrecacheDecal } = require("effects");
 
-const g_nScorchDecalIndex = PrecacheDecal("decals/scorch1", true);
-console.log(`Scorch decal index: ${g_nScorchDecalIndex}`);
+const nScorchDecalIndex = PrecacheDecal("decals/scorch1", true);
+console.log(`Scorch decal index: ${nScorchDecalIndex}`);
 ```
-
-The wrapper returns the engine's signed index without interpreting it as success or failure. Engine availability and argument-validation errors propagate. Logging the index does not verify asset availability or successful rendering; interpret the result according to the selected engine's contract before using it.
 
 ### `PrecacheGeneric(strFileName, bPreload = false)`
 
-Request generic-resource precaching while the engine permits it. Use a resource path valid for the selected game; the sample manifest is illustrative:
+Request generic-resource precaching while the engine permits it. Use a resource path valid for the selected game.
 
 ```js
 const { PrecacheGeneric } = require("effects");
 
-const g_nManifestIndex = PrecacheGeneric("scripts/game_sounds_manifest.txt", false);
-console.log(`Generic file index: ${g_nManifestIndex}`);
+const nManifestIndex = PrecacheGeneric("scripts/game_sounds_manifest.txt", false);
+console.log(`Generic file index: ${nManifestIndex}`);
 ```
-
-The native handler requires the engine server, checks the non-empty C-string path and preload argument as described above, then returns the engine's signed index unchanged. The wrapper does not translate engine-specific failure values into exceptions or verify the file's contents. Printing a result does not establish that the resource exists or that precaching succeeded.
 
 ### `PrecacheModel(strModelName, bPreload = false)`
 
-Request precaching of a beam asset supported by the selected game before using its index in an effect. The sample path must exist in that game's content, and the engine must permit precaching at the call site:
+Request precaching of a beam asset before using its index in an effect. Use an asset that exists in the selected game's content and call while the engine permits precaching.
 
 ```js
 const { PrecacheModel } = require("effects");
 
-const g_nBeamModelIndex = PrecacheModel("materials/sprites/laserbeam.vmt", true);
-console.log(`Beam model index: ${g_nBeamModelIndex}`);
+const nBeamModelIndex = PrecacheModel("materials/sprites/laserbeam.vmt", true);
+console.log(`Beam model index: ${nBeamModelIndex}`);
 ```
 
-These wrappers delegate to the selected engine's precache calls. Path/preload validation and engine-interface failures propagate; returned signed indexes are passed through without translating engine-specific failure values. Interpret the index using the selected engine's contract before supplying it to an effect. Printing it does not prove the asset was loaded or can render.
+All three wrappers propagate argument validation and engine-interface failures. They return the engine's signed index, including any engine-specific failure value. Check the index against the selected engine's contract before using it in an effect.
 
 ## Templates
 
 ### `GetTemporaryEntityTemplate(TemporaryEntityNameOrDescriptor)`
 
-Get a profile-backed template from the default collection by passing a non-empty native temporary-entity name or a descriptor object with a non-empty `ClassName`. Name input is looked up natively before the class-name cache is consulted; a descriptor is used directly. Cache hits do not refresh native metadata or extend its lifetime:
+Get a profile-backed template by temporary-entity name or from a descriptor with a non-empty `ClassName`. A name goes through native lookup before the class cache is consulted. Cache hits return the template already stored for that class.
 
 ```js
 const { GetTemporaryEntityTemplate } = require("effects");
 
-const g_BeamTemporaryEntityTemplate = GetTemporaryEntityTemplate("BeamPoints");
-const g_StartPointFieldDescriptor = g_BeamTemporaryEntityTemplate.ResolveTemporaryEntityField("StartPoint");
-if (g_StartPointFieldDescriptor === null) {
+const BeamTemporaryEntityTemplate = GetTemporaryEntityTemplate("BeamPoints");
+const StartPointFieldDescriptor = BeamTemporaryEntityTemplate.ResolveTemporaryEntityField("StartPoint");
+if (StartPointFieldDescriptor === null) {
 	throw new Error("BeamPoints field metadata is incomplete.");
 }
 
-console.log({ Name: g_StartPointFieldDescriptor.Name, ValueFields: g_StartPointFieldDescriptor.ValueFields });
+console.log({ Name: StartPointFieldDescriptor.Name, ValueFields: StartPointFieldDescriptor.ValueFields });
 ```
 
-`StartPoint` is the supplied profile alias, not a Systems Hungarian variable name. A resolved mapping can share mutable descriptor data and does not prove that native creation will accept its field or value. Invalid names/descriptors, failed native lookups, and template-construction errors throw.
+Resolved mappings can share mutable descriptor data. Native creation checks the field and value separately. Invalid input, failed native lookup, and template-construction errors throw.
 
 ### `TemporaryEntityTemplate`
 
-Construct a resolver outside the default collection, with its own initially empty hook arrays. Descriptor/profile data can still be shared. This example filters recorded names containing the case-sensitive substring `Width`; it does not validate native support for those fields:
+Construct a template with its own initially empty hook arrays. Descriptor and profile data can still be shared. The example lists recorded field names containing the case-sensitive substring `Width`.
 
 ```js
 const { TemporaryEntityTemplate } = require("effects");
 
-function IsWidthTemporaryEntityFieldName(strFieldName) {
+function ContainsWidth(strFieldName) {
 	return strFieldName.includes("Width");
 }
 
-const g_BeamTemporaryEntityTemplate = new TemporaryEntityTemplate("BeamPoints");
-const g_vecTemporaryEntityFieldNames = g_BeamTemporaryEntityTemplate.GetTemporaryEntityFieldNames();
-console.log(g_vecTemporaryEntityFieldNames.filter(IsWidthTemporaryEntityFieldName));
+const BeamTemporaryEntityTemplate = new TemporaryEntityTemplate("BeamPoints");
+const vecTemporaryEntityFieldNames = BeamTemporaryEntityTemplate.GetTemporaryEntityFieldNames();
+console.log(vecTemporaryEntityFieldNames.filter(ContainsWidth));
 ```
 
 ### `TemporaryEntityTemplateCollection`
 
-Use a separate cache map for a subsystem. The runtime and profile dependencies remain shared, so this does not establish independent native ownership. The identity check assumes enumeration still includes the same class and the map has not been changed directly:
+Use a separate template collection for a subsystem. It uses the same runtime and profile dependencies. This example checks that lookup and enumeration return the same cached template for the BeamPoints class.
 
 ```js
 const { TemporaryEntityTemplateCollection } = require("effects");
@@ -235,17 +231,17 @@ function IsBeamPointsTemporaryEntityTemplate(TemporaryEntityTemplate) {
 	return TemporaryEntityTemplate.ClassName === "CTEBeamPoints";
 }
 
-const g_SubsystemTemporaryEntityTemplates = new TemporaryEntityTemplateCollection();
-const g_DirectBeamPointsTemporaryEntityTemplate = g_SubsystemTemporaryEntityTemplates.GetTemporaryEntityTemplate("BeamPoints");
-const g_ListedBeamPointsTemporaryEntityTemplate = g_SubsystemTemporaryEntityTemplates.GetTemporaryEntityTemplates().find(IsBeamPointsTemporaryEntityTemplate);
-if (g_ListedBeamPointsTemporaryEntityTemplate !== g_DirectBeamPointsTemporaryEntityTemplate) {
-	throw new Error("The subsystem template cache lost canonical identity.");
+const SubsystemTemplates = new TemporaryEntityTemplateCollection();
+const CachedBeamPointsTemplate = SubsystemTemplates.GetTemporaryEntityTemplate("BeamPoints");
+const ListedBeamPointsTemplate = SubsystemTemplates.GetTemporaryEntityTemplates().find(IsBeamPointsTemporaryEntityTemplate);
+if (ListedBeamPointsTemplate !== CachedBeamPointsTemplate) {
+	throw new Error("BeamPoints enumeration did not return the cached template.");
 }
 ```
 
 ### `GetTemporaryEntityTemplates()`
 
-List enumerated templates whose names begin with `Beam`, using a case-sensitive prefix check. The name filter is not a test of field compatibility or successful creation:
+List enumerated templates whose names begin with `Beam`, using a case-sensitive prefix check.
 
 ```js
 const { GetTemporaryEntityTemplates } = require("effects");
@@ -258,22 +254,22 @@ function GetTemporaryEntityTemplateName(TemporaryEntityTemplate) {
 	return TemporaryEntityTemplate.Name;
 }
 
-const g_vecBeamTemporaryEntityTemplateNames = GetTemporaryEntityTemplates().filter(IsBeamTemporaryEntityTemplate).map(GetTemporaryEntityTemplateName).sort();
-console.log(g_vecBeamTemporaryEntityTemplateNames);
+const vecBeamTemporaryEntityTemplateNames = GetTemporaryEntityTemplates().filter(IsBeamTemporaryEntityTemplate).map(GetTemporaryEntityTemplateName).sort();
+console.log(vecBeamTemporaryEntityTemplateNames);
 ```
 
-Each call performs native enumeration and resolves descriptors through the default collection. An exception prevents a normal result, but earlier templates may already have entered the cache before a later construction fails; the operation is not transactional. Cache hits reuse existing objects without refreshing metadata. `map()` creates a separate name array here, so sorting does not reorder the template cache or the enumeration result.
+Each call performs native enumeration and resolves those descriptors through the default collection. If a later construction fails, earlier cache entries persist. `map()` creates the name array that this example sorts.
 
 ### `TEMP_ENTITY_TEMPLATES`
 
-The root lookup function delegates to this same default collection. With an unchanged class-name key and no direct map mutation, both paths return the same template:
+For the same class key, root lookup and lookup through the default collection return the same cached object.
 
 ```js
 const { TEMP_ENTITY_TEMPLATES, GetTemporaryEntityTemplate } = require("effects");
 
-const g_CollectionBeamPointsTemporaryEntityTemplate = TEMP_ENTITY_TEMPLATES.GetTemporaryEntityTemplate("BeamPoints");
-const g_ResolvedBeamPointsTemporaryEntityTemplate = GetTemporaryEntityTemplate("BeamPoints");
-if (g_CollectionBeamPointsTemporaryEntityTemplate !== g_ResolvedBeamPointsTemporaryEntityTemplate) {
+const CollectionBeamPointsTemplate = TEMP_ENTITY_TEMPLATES.GetTemporaryEntityTemplate("BeamPoints");
+const ResolvedBeamPointsTemplate = GetTemporaryEntityTemplate("BeamPoints");
+if (CollectionBeamPointsTemplate !== ResolvedBeamPointsTemplate) {
 	throw new Error("The shared temporary-entity cache lost object identity.");
 }
 ```
@@ -282,43 +278,43 @@ Detailed template methods are documented in [effects-templates.md](effects-templ
 
 ## Creating effects
 
-The following examples use `BeamPoints` aliases from the packaged effect profile. `TemporaryEntityTemplate.HasTemporaryEntityField(strFieldName)` checks whether a mapping resolves; it does not verify the selected game's native property layout or acceptable values. Before playback, confirm the target class, required properties, resources and recipient state for that game. Managed creation can be cancelled or throw, and a successful return does not acknowledge client delivery.
+The examples use the packaged `BeamPoints` profile. `TemporaryEntityTemplate.HasTemporaryEntityField(strFieldName)` checks mapping resolution. Before playback, verify the target class, property layout, resources, and recipients for the running game.
 
 ### `TemporaryEntity`
 
-Build reusable staged beam values and request playback for client index `1`. Replace that index with a valid intended recipient; the server, profile and model asset must be available:
+Build reusable beam values and request playback for client index `1`. Use a valid recipient on an initialized server with the profile and model available.
 
 ```js
 const { TemporaryEntity } = require("effects");
 const { Color } = require("colors");
 const { Vector } = require("mathlib");
 
-const g_BeamTemporaryEntity = new TemporaryEntity("BeamPoints", {
+const BeamTemporaryEntity = new TemporaryEntity("BeamPoints", {
 	Color: new Color(40, 180, 255, 255),
 	EndWidth: 3,
 	LifeTime: 1,
 	Model: "materials/sprites/laserbeam.vmt",
 	StartWidth: 3,
 });
-g_BeamTemporaryEntity.SetTemporaryEntityProperty("StartPoint", new Vector(0, 0, 64));
-g_BeamTemporaryEntity.SetTemporaryEntityProperty("EndPoint", new Vector(256, 0, 64));
+BeamTemporaryEntity.SetTemporaryEntityProperty("StartPoint", new Vector(0, 0, 64));
+BeamTemporaryEntity.SetTemporaryEntityProperty("EndPoint", new Vector(256, 0, 64));
 
-if (!g_BeamTemporaryEntity.CreateTemporaryEntity([1])) {
+if (!BeamTemporaryEntity.CreateTemporaryEntity([1])) {
 	throw new Error("BeamPoints creation was cancelled or returned a failure result.");
 }
 ```
 
-The object retains `Values` between calls, including changes made by hooks. Update the fields needed for each request; a failed update or creation does not restore earlier staged values. An exception from a post-create hook can occur after native playback. A `true` result does not acknowledge delivery. Full property access is documented in [effects-temp-entity.md](effects-temp-entity.md).
+The object retains `Values` between calls, including changes made by hooks. Earlier updates persist on failure. A post-create exception can occur after playback. See the [staging and playback guide](effects-temp-entity.md).
 
 ### `CreateTemporaryEntity(strTemporaryEntityName, PropertyValues = {}, Recipients = undefined, flEffectDelay = 0, bReliableDelivery = false)`
 
-This example sends a `BeamPoints` temporary entity with a 0.1-second engine delay and reliable delivery enabled. Replace the illustrative recipient index `1` with a valid intended recipient, and ensure the profile and model asset are available. Reliability does not provide a delivery acknowledgement:
+Request `BeamPoints` playback with a 0.1-second engine delay and a reliable native recipient filter. Use a valid recipient and an available profile and model.
 
 ```js
 const { CreateTemporaryEntity } = require("effects");
 const { Vector } = require("mathlib");
 
-const g_bBeamTemporaryEntityCreated = CreateTemporaryEntity("BeamPoints", {
+const bBeamTemporaryEntityCreated = CreateTemporaryEntity("BeamPoints", {
 	EndPoint: new Vector(128, 128, 96),
 	EndWidth: 2,
 	LifeTime: 0.5,
@@ -326,35 +322,35 @@ const g_bBeamTemporaryEntityCreated = CreateTemporaryEntity("BeamPoints", {
 	StartPoint: new Vector(0, 0, 96),
 	StartWidth: 2,
 }, [1], 0.1, true);
-if (!g_bBeamTemporaryEntityCreated) {
+if (!bBeamTemporaryEntityCreated) {
 	throw new Error("BeamPoints creation was cancelled or returned a failure result.");
 }
 ```
 
-`Recipients` accepts one player/recipient value, an array of recipient values, or a filter object with a `RecipientIndexes` array. Omitting it or passing `null` selects all current players, including bots; provide an explicit selector for a limited preview. The helper constructs a new staged entity and invokes managed creation. It returns `false` on exact-false pre-hook cancellation or a falsy direct creation result, and `true` only after post-hooks complete. Validation, conversion, resource, native creation and callback errors propagate; a post-hook error can occur after playback. The helper does not roll back prior side effects, and callbacks may retain the staged object. Argument defaults and validation follow the managed and native contracts described above, not JavaScript truthiness-based coercion.
+`Recipients` accepts one player or recipient value, an array of those values, or an object with a `RecipientIndexes` array. Omission, `undefined`, and `null` select the current player collection, including bots. Pass explicit recipients to limit a preview. The helper constructs a staged entity and calls its managed creation method. Callbacks can retain the staged object, and an error leaves earlier side effects in place.
 
 ## Create hooks
 
 ### `RegisterTemporaryEntityPreCreateHook(strTemporaryEntityName, HookCallback)`
 
-Limit the start width while this callback is registered in the default `BeamPoints` template, then remove it after one managed request. Other callbacks can still alter or cancel creation. Use a valid intended recipient and available model/profile:
+Clamp the start width during one managed request through the default `BeamPoints` template. The callback remains registered until cleanup, and other callbacks can alter or cancel creation. Use a valid recipient with the model and profile available.
 
 ```js
 const { CreateTemporaryEntity, RegisterTemporaryEntityPreCreateHook } = require("effects");
 const { Vector } = require("mathlib");
 
-const g_flMaximumStartWidth = 16;
+const flMaximumStartWidth = 16;
 
 function ClampTemporaryEntityStartWidth(TemporaryEntity) {
 	const flStartWidth = TemporaryEntity.GetTemporaryEntityPropertyFloat("StartWidth");
-	if (flStartWidth > g_flMaximumStartWidth) {
-		TemporaryEntity.SetTemporaryEntityPropertyFloat("StartWidth", g_flMaximumStartWidth);
+	if (flStartWidth > flMaximumStartWidth) {
+		TemporaryEntity.SetTemporaryEntityPropertyFloat("StartWidth", flMaximumStartWidth);
 	}
 
 	return true;
 }
 
-const g_BeamTemporaryEntityPreCreateHook = RegisterTemporaryEntityPreCreateHook("BeamPoints", ClampTemporaryEntityStartWidth);
+const BeamTemporaryEntityPreCreateHook = RegisterTemporaryEntityPreCreateHook("BeamPoints", ClampTemporaryEntityStartWidth);
 
 try {
 	if (!CreateTemporaryEntity("BeamPoints", {
@@ -368,30 +364,30 @@ try {
 		throw new Error("BeamPoints creation was cancelled or returned a failure result.");
 	}
 } finally {
-	if (!g_BeamTemporaryEntityPreCreateHook.UnregisterTemporaryEntityHook()) {
+	if (!BeamTemporaryEntityPreCreateHook.UnregisterTemporaryEntityHook()) {
 		throw new Error("The BeamPoints pre-create hook could not be removed.");
 	}
 }
 ```
 
-The width check is not full numeric validation: `NaN`, for example, does not exceed the limit. Cleanup is attempted even when creation throws, but a cleanup exception can replace the earlier error. The callback remains active for any reentrant managed creation through the same template until removal; this example does not establish exclusive hook ownership.
+The check applies an upper bound. Validate numeric values before creation because `NaN` also passes the comparison. Cleanup is attempted even when creation throws. A cleanup exception can replace the earlier error. Reentrant creation through the same template can run this callback before it is removed.
 
 ### `RegisterTemporaryEntityPostCreateHook(strTemporaryEntityName, HookCallback)`
 
-Count post-create callback invocations, not delivered effects. The check assumes no reentrant creation or other callback interrupts this request. Use a valid intended client index and available model/profile:
+Count post-create invocations during one BeamPoints request. Run without other BeamPoints calls or callbacks that interrupt creation. Use a valid recipient with the model and profile available.
 
 ```js
 const { CreateTemporaryEntity, RegisterTemporaryEntityPostCreateHook } = require("effects");
 const { Vector } = require("mathlib");
 
-let g_unObservedTemporaryEntityPostCalls = 0;
+let unPostCreateCalls = 0;
 
-function RecordBeamTemporaryEntityPostCall(TemporaryEntity, Recipients) {
-	g_unObservedTemporaryEntityPostCalls += 1;
-	console.log(`Post-create: ${TemporaryEntity.Name}`, Recipients);
+function RecordBeamPostCreate(TemporaryEntity, Recipients) {
+	unPostCreateCalls += 1;
+	console.log({ Name: TemporaryEntity.Name, Recipients });
 }
 
-const g_BeamTemporaryEntityPostCreateHook = RegisterTemporaryEntityPostCreateHook("BeamPoints", RecordBeamTemporaryEntityPostCall);
+const BeamTemporaryEntityPostCreateHook = RegisterTemporaryEntityPostCreateHook("BeamPoints", RecordBeamPostCreate);
 
 try {
 	const bBeamTemporaryEntityCreated = CreateTemporaryEntity("BeamPoints", {
@@ -400,47 +396,47 @@ try {
 		Model: "materials/sprites/laserbeam.vmt",
 		StartPoint: new Vector(0, 32, 64),
 	}, [1]);
-	if (!bBeamTemporaryEntityCreated || (g_unObservedTemporaryEntityPostCalls !== 1)) {
+	if (!bBeamTemporaryEntityCreated || (unPostCreateCalls !== 1)) {
 		throw new Error("BeamPoints creation failed or the expected post-create count changed.");
 	}
 } finally {
-	if (!g_BeamTemporaryEntityPostCreateHook.UnregisterTemporaryEntityHook()) {
+	if (!BeamTemporaryEntityPostCreateHook.UnregisterTemporaryEntityHook()) {
 		throw new Error("The BeamPoints post-create hook could not be removed.");
 	}
 }
 ```
 
-`Recipients` is the unchanged argument, not a normalized recipient count. Logging can throw after the counter increments and native playback has occurred. Callback errors propagate; cleanup is still attempted, and its own error can replace the original exception. Returning from the callback does not confirm delivery.
+The callback logs the original recipients argument after incrementing the counter. A logging exception propagates after playback and cleanup still runs.
 
 ### `TemporaryEntityPreCreateHook` and `TemporaryEntityPostCreateHook`
 
-Construct handles before registration and protect each successful registration with cleanup. This example requires a valid intended recipient and available model/profile; other callbacks can still cancel, throw or modify values:
+Construct both hook objects and clean up each successful registration. Use a valid recipient with the BeamPoints model and profile available. Other callbacks can cancel creation, change values, or throw.
 
 ```js
 const { CreateTemporaryEntity, TemporaryEntityPostCreateHook, TemporaryEntityPreCreateHook } = require("effects");
 const { Vector } = require("mathlib");
 
-let g_bBeamTemporaryEntityPreCreateCalled = false;
-let g_bBeamTemporaryEntityPostCreateCalled = false;
+let bPreCreateCalled = false;
+let bPostCreateCalled = false;
 
 function PrepareBeamTemporaryEntity(TemporaryEntity) {
-	g_bBeamTemporaryEntityPreCreateCalled = true;
+	bPreCreateCalled = true;
 	TemporaryEntity.SetTemporaryEntityPropertyFloat("LifeTime", 0.25);
 
 	return true;
 }
 
 function RecordBeamTemporaryEntityCreation(TemporaryEntity) {
-	g_bBeamTemporaryEntityPostCreateCalled = true;
+	bPostCreateCalled = true;
 	console.log(`Post-create observed: ${TemporaryEntity.Name}.`);
 }
 
-const g_BeamTemporaryEntityPreCreateHook = new TemporaryEntityPreCreateHook("BeamPoints");
-const g_BeamTemporaryEntityPostCreateHook = new TemporaryEntityPostCreateHook("BeamPoints");
-g_BeamTemporaryEntityPreCreateHook.RegisterTemporaryEntityHook(PrepareBeamTemporaryEntity);
+const BeamTemporaryEntityPreCreateHook = new TemporaryEntityPreCreateHook("BeamPoints");
+const BeamTemporaryEntityPostCreateHook = new TemporaryEntityPostCreateHook("BeamPoints");
+BeamTemporaryEntityPreCreateHook.RegisterTemporaryEntityHook(PrepareBeamTemporaryEntity);
 
 try {
-	g_BeamTemporaryEntityPostCreateHook.RegisterTemporaryEntityHook(RecordBeamTemporaryEntityCreation);
+	BeamTemporaryEntityPostCreateHook.RegisterTemporaryEntityHook(RecordBeamTemporaryEntityCreation);
 
 	try {
 		const bBeamTemporaryEntityCreated = CreateTemporaryEntity("BeamPoints", {
@@ -449,53 +445,55 @@ try {
 			Model: "materials/sprites/laserbeam.vmt",
 			StartPoint: new Vector(0, 64, 64),
 		}, [1]);
-		if (!bBeamTemporaryEntityCreated || !g_bBeamTemporaryEntityPreCreateCalled || !g_bBeamTemporaryEntityPostCreateCalled) {
+		if (!bBeamTemporaryEntityCreated || !bPreCreateCalled || !bPostCreateCalled) {
 			throw new Error("One or more BeamPoints hook phases did not run.");
 		}
 	} finally {
-		if (!g_BeamTemporaryEntityPostCreateHook.UnregisterTemporaryEntityHook()) {
+		if (!BeamTemporaryEntityPostCreateHook.UnregisterTemporaryEntityHook()) {
 			throw new Error("The BeamPoints post-create hook could not be removed.");
 		}
 	}
 } finally {
-	if (!g_BeamTemporaryEntityPreCreateHook.UnregisterTemporaryEntityHook()) {
+	if (!BeamTemporaryEntityPreCreateHook.UnregisterTemporaryEntityHook()) {
 		throw new Error("The BeamPoints pre-create hook could not be removed.");
 	}
 }
 ```
 
-The outer `finally` attempts pre-hook removal even if post-hook registration, dispatch or removal fails. Cleanup errors can replace earlier exceptions; these callbacks do not guarantee delivery or exclusive access to the shared template. Detailed hook lifecycle behavior is documented in [effects-hooks.md](effects-hooks.md).
+The outer `finally` attempts to remove the pre-create callback if post-create registration, playback, or cleanup fails. Cleanup errors can mask earlier exceptions. See the [hook lifecycle guide](effects-hooks.md).
 
 ## Geometry
 
-Geometry helpers synchronously attempt managed creation; the `Delay` option is forwarded to native playback. This does not guarantee immediate rendering or delivery. Resolved points are world coordinates; `CreateBeamEffect()` and `CreatePolygonEffect()` can instead set entity-index endpoints when `bParentToEntities = true` and the corresponding argument is an entity reference.
+Geometry helpers call managed creation synchronously and forward `Delay` to native playback. Points use world coordinates unless `CreateBeamEffect()` or `CreatePolygonEffect()` sets an endpoint from an entity reference with `bParentToEntities = true`.
 
-`CreateBeamEffect()` returns the underlying managed-creation result. The polygon, square, box, and ball helpers return `undefined` and ignore individual false results. Exceptions interrupt iteration without rolling back earlier effects; hooks can cancel, mutate values or throw.
+`CreateBeamEffect()` returns the underlying managed-creation result. Polygon, square, box, and ball helpers return `undefined` and continue after individual `false` results. An exception stops later segments or rings and leaves prior playback in effect.
+
+Run the examples on an initialized server with the required profiles and model asset available and a valid recipient at index `1`.
 
 ### `CreateBeamEffect(Recipients, BeamStart, BeamEnd, bParentToEntities = false, EffectOptions = {})`
 
-Attempt one short blue beam using the default `BeamEntPoint` template. `Recipients` is forwarded as a native selector: pass a player value, an array of recipient values, or a filter object with a `RecipientIndexes` array. An explicit `null` or `undefined` selects all current players, including bots. Recipient index `1` in this example must identify an intended valid recipient, and the model/profile must be available:
+Request one short blue beam using the default `BeamEntPoint` template. `Recipients` uses the same native selector as `CreateTemporaryEntity()`.
 
 ```js
 const { CreateBeamEffect } = require("effects");
 const { Color } = require("colors");
 const { Vector } = require("mathlib");
 
-const g_bBeamEffectCreated = CreateBeamEffect([1], new Vector(0, 0, 64), new Vector(256, 0, 64), false, {
+const bBeamEffectCreated = CreateBeamEffect([1], new Vector(0, 0, 64), new Vector(256, 0, 64), false, {
 	Color: new Color(40, 180, 255, 255),
 	EndWidth: 3,
 	LifeTime: 1,
 	Model: "materials/sprites/laserbeam.vmt",
 	StartWidth: 3,
 });
-if (!g_bBeamEffectCreated) {
+if (!bBeamEffectCreated) {
 	throw new Error("Managed beam creation returned false.");
 }
 ```
 
 ### `CreatePolygonEffect(Recipients, vecPolygonPoints, bParentToEntities = false, EffectOptions = {})`
 
-Attempt a closed triangular boundary. The helper requires at least three points and connects the last point back to the first, reusing one staging entity. This example requires the default `BeamEntPoint` profile, an available model and an intended valid recipient at index `1`; returning `undefined` does not confirm that every segment was created or delivered:
+Request a closed triangular outline with the default `BeamEntPoint` template. The helper requires at least three points, closes the last-to-first edge, and reuses one staging entity.
 
 ```js
 const { CreatePolygonEffect } = require("effects");
@@ -514,7 +512,7 @@ CreatePolygonEffect([1], [
 
 ### `CreateSquareEffect(Recipients, SquareStart, SquareEnd, EffectOptions = {})`
 
-Attempt a vertical rectangle using both endpoints' XY positions and Z heights. The helper forms the other corners as `(End.X, End.Y, Start.Z)` and `(Start.X, Start.Y, End.Z)`; equal side lengths are not enforced. Equal endpoint heights collapse two vertical edges to zero length. This example requires the default `BeamPoints` profile, an available model and an intended valid recipient at index `1`; individual false results are ignored:
+Request a vertical rectangle with the default `BeamPoints` template. The helper forms the other corners as `(End.X, End.Y, Start.Z)` and `(Start.X, Start.Y, End.Z)`. The points determine the side lengths. Equal endpoint heights collapse the vertical edges to zero length.
 
 ```js
 const { CreateSquareEffect } = require("effects");
@@ -529,7 +527,7 @@ CreateSquareEffect([1], new Vector(-64, -64, 8), new Vector(64, -64, 136), {
 
 ### `CreateBoxEffect(Recipients, MinimumPoint, MaximumPoint, EffectOptions = {})`
 
-Attempt the twelve edges of an axis-aligned volume; this is a visual outline, not a trigger or collision entity. One staging entity is reused; the helper returns `undefined` and ignores individual false results. This example requires the default `BeamPoints` profile, an available model and an intended valid recipient at index `1`:
+Draw the twelve edges of an axis-aligned box with the default `BeamPoints` template. The helper reuses one staging entity for the outline.
 
 ```js
 const { CreateBoxEffect } = require("effects");
@@ -544,7 +542,7 @@ CreateBoxEffect([1], new Vector(-32, -32, 0), new Vector(32, 32, 72), {
 
 ### `CreateBallEffect(Recipients, BallCenter, flBallRadius, unRingCount = 15, bUpperHalf = true, bLowerHalf = true, EffectOptions = {})`
 
-Attempt a sphere-like stack with twelve height samples per half: both halves together produce 23 ring attempts, sharing the equator and omitting the poles. This example requires the default `BeamRingPoint` profile, an available model and an intended valid recipient at index `1`. The helper reuses one staging entity, returns `undefined`, and ignores individual false results:
+Request 23 rings with the default `BeamRingPoint` template, using twelve height samples per half and a shared equator. The loop ends before the poles.
 
 ```js
 const { CreateBallEffect } = require("effects");
@@ -557,24 +555,27 @@ CreateBallEffect([1], new Vector(0, 0, 72), 96, 12, true, true, {
 });
 ```
 
-`flBallRadius` must be a positive finite number, `unRingCount` a positive safe integer, and both half flags booleans with at least one enabled. These checks do not impose a practical work limit or ensure every derived value fits native fields. The current formula sets the `StartRadius` property to `2 * flBallRadius * Math.sqrt(1 - (unRingIndex / unRingCount) ** 2)` and `EndRadius` to that value minus `0.1`; very small radii can produce a negative end value, and extreme inputs can overflow. Use bounded values appropriate to the engine; an exception does not undo earlier ring attempts.
+`flBallRadius` must be positive and finite. `unRingCount` must be a positive safe integer, and both half flags must be booleans with at least one enabled. The current formula sets `StartRadius` to `2 * flBallRadius * Math.sqrt(1 - (unRingIndex / unRingCount) ** 2)` and `EndRadius` to that value minus `0.1`. Small radii can produce a negative `EndRadius`, and large inputs can overflow. Choose values within the engine field ranges and keep the number of attempted rings practical.
 
 ## Errors and lifecycle
 
-- `GetTemporaryEntity()` and `GetNativeTemporaryEntityProperty()` return `null` for an ordinary lookup miss, but invalid input, unavailable required interfaces and metadata-construction failures can throw. Their required arguments are not coerced to strings.
-- Native `GetTempEntity()`, `GetProperty()`, and `CreateTempEntity()` retain each input name's complete UTF-8 length before lookup, rather than truncating at an embedded NUL. Lookup still normalizes case and discards non-alphanumeric characters, including NUL; this is not byte-exact identifier matching. Do not use NUL-containing names. These callbacks translate native C++ exceptions into JavaScript errors. The named metadata lookup callbacks preserve an existing JavaScript exception instead of treating a construction failure as an ordinary miss.
-- Native named-class lookup checks complete numeric ranges and alignment for SDK class records and their optional send tables before access, and stops when it encounters a repeated class record. These checks do not prove arbitrary memory is mapped or live: providers must supply live, correctly typed SDK records and valid terminated names.
-- Send-table traversal validates the complete property-array range and checks nested offsets before narrowing. Table traversal and nested array-size calculation are depth-bounded. Constructed temporary-entity metadata and its property array use own data properties rather than invoking inherited setters; normalized `Alias` values remain native lookup candidates, not renamed SDK fields.
-- Vector-component preparation accepts PascalCase input components and preserves native lowercase component names during lookup. Each resolved float write must fit the actual staging-buffer capacity; missing native components are skipped. Partial-vector inputs retain their existing zero defaults, and exceptions from JavaScript component getters are preserved.
-- Native temporary-entity enumeration checks SDK interface, class and optional send-table numeric ranges before access, rejects repeated class records, and reports native C++ failures instead of letting them escape the callback boundary. Valid records retain their native enumeration order.
-- Native property preparation bounds writes by the actual staging-buffer capacity and stops on failed array access or string conversion. Arrays are truncated to the native element count; an empty write count leaves storage unchanged. String values are converted to UTF-8, then copied through a C-string boundary with capacity-limited copying and null termination; embedded NUL truncates the stored text, and the byte limit can split a multibyte character. Earlier successful writes can remain when a later property fails; preparation is not a transactional update of the buffer.
-- Property keys retain their complete UTF-8 byte length. Keys containing NUL are rejected before reading their value or looking up/writing SDK storage; they are never shortened to another property's name. The named metadata lookup and property/preparation scopes preserve an original JavaScript exception when a C++ failure unwinds the same scope.
-- Native `CreateTempEntity()` captures the class index and staging extent before property getters. After property and recipient preparation, it revalidates numeric storage ranges, the send-table identity, the class index, and the current sender extent. A changed class/table or a layout that no longer fits the staging buffer causes an error before playback is requested. This recheck does not extend borrowed SDK-record lifetimes.
-- Precache calls reject empty or non-string paths and require the selected SDK's engine-server interface.
-- An exact `false` from a managed pre-create callback cancels the send and suppresses post-create callbacks. `TemporaryEntityTemplate.CreateTemporaryEntity()` is the low-level bypass and invokes neither managed hook phase.
-- Templates are cached by the loaded module's default collection; do not assume plugin-private hook arrays or extended native metadata lifetime. Unregister plugin-owned hooks during unload and check each removal result; retaining a handle is not automatic cleanup.
-- `CreateBeamEffect()` exposes its managed-creation result. Polygon, square, box, and ball helpers return `undefined` and ignore individual false results. All can throw; composites can stop after partial work. A post-create exception can occur after native playback was requested. Neither a true result nor a callback confirms client delivery.
-- Keep the geometry option keys `EntityName`, `TempEntity`, `Recipients`, `Delay`, and `Reliable` unchanged. Field extraction copies other own enumerable string-keyed properties. The explicit recipient argument is used, not `EffectOptions.Recipients`. Only `CreateBeamEffect()` reuses `EffectOptions.TempEntity`; when supplied, it does not copy other field options into that entity. The other helpers construct their own staging entity.
+### Native names and metadata
+
+- Pass primitive non-empty strings without NUL bytes. Native name lookup uses the full UTF-8 length, folds case, and discards non-alphanumeric characters. An ordinary lookup miss returns `null`. Invalid input, unavailable interfaces, and construction failures can throw.
+- Enumeration and named lookup check SDK class and send-table ranges and detect repeated class records. The engine must supply live typed records and terminated names. Enumeration preserves the native order.
+- Send-table traversal checks property-array ranges and nested offsets. Traversal and nested array-size calculations have depth limits. Temporary-entity metadata uses own data properties, and normalized `Alias` values are lookup candidates for the stored properties.
+
+### Native playback preparation
+
+- Keep property keys free of NUL bytes. The native sender checks the entire key and rejects NUL before reading the property value. Metadata lookup and property preparation preserve existing JavaScript exceptions when translating native failures.
+- Property writes are bounded by sender capacity. The native sender truncates arrays to the sendprop's element count. A zero count leaves the buffer unchanged. Strings are converted to UTF-8 and copied with a terminating NUL. Embedded NUL truncates the string, and a byte limit can split a multibyte character. A later property error leaves earlier preparation writes in the temporary buffer.
+- Vector inputs use PascalCase components. Lookup preserves native lowercase component names, skips absent native components, and bounds each resolved float write. Omitted input components default to zero. Exceptions from component getters propagate.
+- After reading property values and recipients, `CreateTempEntity()` rechecks the class index, send table, numeric ranges, and sender size before playback. A changed class or table, or a size that no longer fits, throws. The underlying SDK records remain borrowed.
+
+### Plugin lifecycle
+
+- Unregister each plugin-owned hook during unload and check the removal result. The default collection shares templates and their callbacks across users of the module instance.
+- Recheck native metadata and resources after server-state changes before reusing a template or staged entity. The native sender can reject a request after JavaScript resolves its fields.
 
 ## Related modules
 

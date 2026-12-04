@@ -319,10 +319,10 @@ function QuerySQL(hSOCIConnection, strSQLStatement, Parameters = {}) {
 }
 
 const g_NativePaths = {
-	AUTH_CONFIG_ROOT: "cfg/sourcejs/auth",
-	AUTH_PARENTS_FILE: "cfg/sourcejs/auth/parents.json",
-	AUTH_PLAYERS_FILE: "cfg/sourcejs/auth/players.json",
-	AUTH_SQL_FILE: "cfg/sourcejs/auth/permissions.sqlite3",
+	AUTH_CONFIG_ROOT: "addons/sourcejs/configs/auth",
+	AUTH_PARENTS_FILE: "addons/sourcejs/configs/auth/parents.json",
+	AUTH_PLAYERS_FILE: "addons/sourcejs/configs/auth/players.json",
+	AUTH_SQL_FILE: "addons/sourcejs/configs/auth/permissions.sqlite3",
 };
 
 const g_NativeAuthorization = CreateAuthorizationRuntime();

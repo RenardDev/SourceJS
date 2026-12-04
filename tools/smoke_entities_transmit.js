@@ -161,7 +161,24 @@ function CreateNativeModule(bMutable) {
 }
 
 function LoadTransmitPackage(NativeModule) {
-	globalThis.sourcejs = { "entities/transmit": NativeModule };
+	const strTransmitHookEvent = "EntityTransmitHook";
+	const setTransmitCallbacks = new Set();
+	const ListenersModule = {
+		AddListener(strEventName, Callback) {
+			g_Assert.equal(strEventName, strTransmitHookEvent);
+			g_Assert.equal(typeof Callback, "function");
+			setTransmitCallbacks.add(Callback);
+
+			return true;
+		},
+		RemoveListener(strEventName, Callback) {
+			g_Assert.equal(strEventName, strTransmitHookEvent);
+
+			return setTransmitCallbacks.delete(Callback);
+		},
+	};
+
+	globalThis.sourcejs = { "entities/transmit": NativeModule, listeners: ListenersModule };
 	delete require.cache[require.resolve(g_strTransmitPackagePath)];
 
 	return require(g_strTransmitPackagePath);
@@ -232,9 +249,9 @@ function VerifyCallbackRestorationDocumentation(vecDocumentationBlocks, Transmit
 	const nAdditionalEngineStateFlag = 0x01 << 7;
 	const strCallbackResult = "callback-result";
 	const vecHelperSpecifications = [
-		{ BlockIndex: 1, Name: "WithForcedEntityTransmission", Arguments: "Index" },
-		{ BlockIndex: 4, Name: "WithEntityTransmitState", Arguments: "Mode" },
-		{ BlockIndex: 7, Name: "WithEntityPVSCheck", Arguments: "Flags" },
+		{ Name: "WithForcedEntityTransmission", Arguments: "Index" },
+		{ Name: "WithEntityTransmitState", Arguments: "Mode" },
+		{ Name: "WithEntityPVSCheck", Arguments: "Flags" },
 	];
 	const vecScenarios = [
 		"Success",
@@ -302,11 +319,13 @@ function VerifyCallbackRestorationDocumentation(vecDocumentationBlocks, Transmit
 					return CommitFlags((State.nFlags & ~nTransmitMask) | nMode);
 				},
 			};
-			const strSource = vecDocumentationBlocks[Specification.BlockIndex];
-			const vecBindingMatch = new RegExp("const (\\w+) = function " + Specification.Name + "\\(").exec(strSource);
-			g_Assert.ok(vecBindingMatch, `Missing reviewed helper: ${Specification.Name}.`);
+			const BindingPattern = new RegExp(`^(?:const (\\w+) = )?function ${Specification.Name}\\(`, "m");
+			const strSource = vecDocumentationBlocks.find(strBlock => BindingPattern.test(strBlock));
+			g_Assert.notEqual(strSource, undefined, `Missing reviewed helper: ${Specification.Name}.`);
+			const vecBindingMatch = BindingPattern.exec(strSource);
+			const strHelperName = vecBindingMatch[1] ?? Specification.Name;
 
-			const Script = new g_VM.Script(`(function (require, console) {\n${strSource}\nreturn ${vecBindingMatch[1]};\n})`, { filename: `entities-transmit.md:${Specification.Name}` });
+			const Script = new g_VM.Script(`(function (require, console) {\n${strSource}\nreturn ${strHelperName};\n})`, { filename: `entities-transmit.md:${Specification.Name}` });
 			const Load = Script.runInNewContext({});
 			const DocumentationRequire = (strModuleName) => {
 				if (strModuleName === "entities/transmit") {
@@ -403,8 +422,8 @@ function VerifyStandaloneRestorationDocumentation(vecDocumentationBlocks, Transm
 	const nInitialFlags = TransmitModule.PVS_CHECK | g_unEngineOwnedFlag | g_unEdictChanged | g_unFullEdictChanged;
 	const nTransmitMask = TransmitModule.ALWAYS | TransmitModule.DONT_SEND | TransmitModule.PVS_CHECK;
 	const vecSpecifications = [
-		{ BlockIndex: 5, Name: "SuppressEntityDuringServerStateUpdate", SuccessWriteCount: 2 },
-		{ BlockIndex: 6, Name: "VerifyClearTransmitState", SuccessWriteCount: 3 },
+		{ Name: "SuppressEntityDuringServerStateUpdate", SuccessWriteCount: 2 },
+		{ Name: "VerifyClearTransmitState", SuccessWriteCount: 3 },
 	];
 	const vecScenarios = [
 		"Success",
@@ -416,6 +435,10 @@ function VerifyStandaloneRestorationDocumentation(vecDocumentationBlocks, Transm
 		"RestorationNotificationFailure",
 	];
 	for (const Specification of vecSpecifications) {
+		const BindingPattern = new RegExp(`^(?:const \\w+ = )?function ${Specification.Name}\\(`, "m");
+		const strSource = vecDocumentationBlocks.find(strBlock => BindingPattern.test(strBlock));
+		g_Assert.notEqual(strSource, undefined, `Missing reviewed example: ${Specification.Name}.`);
+
 		for (const strScenario of vecScenarios) {
 			const State = { bValid: true, unHandleValue: unOriginalHandleValue, unNetworkSerialNumber: unOriginalNetworkSerialNumber, nFlags: nInitialFlags, unWriteCount: 0, unMutationAttemptCount: 0 };
 			const EntityValue = {
@@ -508,7 +531,7 @@ function VerifyStandaloneRestorationDocumentation(vecDocumentationBlocks, Transm
 
 				throw new Error(`Unexpected documentation module: ${strModuleName}.`);
 			};
-			const Script = new g_VM.Script(`(function (require, console) {\n${vecDocumentationBlocks[Specification.BlockIndex]}\n})`, { filename: `entities-transmit.md:${Specification.Name}:${strScenario}` });
+			const Script = new g_VM.Script(`(function (require, console) {\n${strSource}\n})`, { filename: `entities-transmit.md:${Specification.Name}:${strScenario}` });
 			const Run = Script.runInNewContext({});
 			const DocumentationConsole = {
 				log() {
@@ -528,7 +551,7 @@ function VerifyStandaloneRestorationDocumentation(vecDocumentationBlocks, Transm
 			} else if (strScenario === "RestorationNotificationFailure") {
 				ExpectedError = RestorationNotificationError;
 
-			} else if ((strScenario === "RemovedEntity") && (Specification.BlockIndex === 6)) {
+			} else if ((strScenario === "RemovedEntity") && (Specification.Name === "VerifyClearTransmitState")) {
 				ExpectedError = InvalidEntityError;
 			}
 
@@ -552,7 +575,7 @@ function VerifyStandaloneRestorationDocumentation(vecDocumentationBlocks, Transm
 }
 
 function RunDocumentationBlocks(TransmitModule) {
-	const unExpectedDocumentationBlockCount = 8;
+	const unExpectedDocumentationBlockCount = 9;
 	const unFunctionsLogIndex = 0;
 	const unConstantsLogIndex = 1;
 	const unForcedEntityLogIndex = 2;
@@ -565,12 +588,11 @@ function RunDocumentationBlocks(TransmitModule) {
 	g_Assert.equal(vecBlocks.length, unExpectedDocumentationBlockCount);
 
 	const vecReviewedLogs = [];
-	let unCurrentBlockIndex = 0;
 	const DocumentationLoggers = {
 		LogInfo(strFormat, ...vecValues) {
 			g_Assert.equal(typeof strFormat, "string");
 			g_Assert.doesNotMatch(strFormat, /^\s*\[/, "The typed logger owns the severity marker.");
-			vecReviewedLogs.push({ BlockIndex: unCurrentBlockIndex, Format: strFormat, Values: vecValues, StateFlags: g_State.Flags, Rendered: g_Util.format(strFormat, ...vecValues) });
+			vecReviewedLogs.push({ Format: strFormat, Values: vecValues, StateFlags: g_State.Flags, Rendered: g_Util.format(strFormat, ...vecValues) });
 		},
 	};
 
@@ -596,16 +618,25 @@ function RunDocumentationBlocks(TransmitModule) {
 	};
 	g_Assert.throws(() => DocumentationConsole.log("must fail"), /Entity transmit documentation must use the typed logger\./);
 
+	let bPolicyVerified = false;
 	for (const [unBlockIndex, strBlock] of vecBlocks.entries()) {
-		unCurrentBlockIndex = unBlockIndex;
 		const nPreviousFlags = g_State.Flags;
-		const Script = new g_VM.Script(`(function (require, console) {\n${strBlock}\n})`, { filename: `${g_strDocumentationPath}#${unBlockIndex + 1}` });
+		const PluginModule = { exports: {} };
+		const Script = new g_VM.Script(`(function (require, console, module) {\n${strBlock}\n})`, { filename: `${g_strDocumentationPath}#${unBlockIndex + 1}` });
 		const RunBlock = Script.runInThisContext();
+		RunBlock(DocumentationRequire, DocumentationConsole, PluginModule);
 
-		RunBlock(DocumentationRequire, DocumentationConsole);
+		if (typeof PluginModule.exports.InstallTransmitPolicy === "function") {
+			const RemoveTransmitPolicy = PluginModule.exports.InstallTransmitPolicy();
+			g_Assert.equal(RemoveTransmitPolicy(), true);
+			g_Assert.equal(RemoveTransmitPolicy(), false);
+			bPolicyVerified = true;
+		}
+
 		g_Assert.equal(g_State.Flags, nPreviousFlags, `documentation block ${unBlockIndex + 1} did not restore edict flags`);
 	}
 
+	g_Assert.ok(bPolicyVerified, "The documented transmit policy must register and remove its subscription.");
 	g_Assert.deepEqual(vecReviewedLogs.map(Log => Log.Format), [
 		"ReportEntityTransmitFunctions Result=%j",
 		"ReportEntityTransmitConstants Result=%j",
@@ -616,7 +647,13 @@ function RunDocumentationBlocks(TransmitModule) {
 		"SuppressEntityDuringServerStateUpdate EntityIndex=%d",
 		"VerifyCompleteEntityStateFlagWrite Result=%j",
 	]);
-	g_Assert.deepEqual(JSON.parse(JSON.stringify(vecReviewedLogs[unFunctionsLogIndex].Values[0])), { ClearTransmitStateType: "function", GetTransmitStateFlagsType: "function", SetTransmitStateFlagsType: "function", SetTransmitStateType: "function" });
+	g_Assert.deepEqual(JSON.parse(JSON.stringify(vecReviewedLogs[unFunctionsLogIndex].Values[0])), {
+		GetTransmitStateFlagsType: "function",
+		SetTransmitStateType: "function",
+		SetTransmitStateFlagsType: "function",
+		ClearTransmitStateType: "function",
+		AddTransmitHookType: "function",
+	});
 	g_Assert.deepEqual(JSON.parse(JSON.stringify(vecReviewedLogs[unConstantsLogIndex].Values[0])), { AlwaysTransmitState: TransmitModule.ALWAYS, DoNotSendTransmitState: TransmitModule.DONT_SEND, FullCheckTransmitState: TransmitModule.FULL_CHECK, PVSTransmitState: TransmitModule.PVS_CHECK });
 	g_Assert.equal(vecReviewedLogs[unForcedEntityLogIndex].Values[0], g_EntityRecord.Index);
 
@@ -643,8 +680,12 @@ ResetState();
 const g_MaximumNativeModule = CreateNativeModule(true);
 const g_Transmit = LoadTransmitPackage(g_MaximumNativeModule);
 
-g_Assert.strictEqual(g_Transmit, g_MaximumNativeModule);
-g_Assert.deepEqual(Object.keys(g_Transmit).sort(), g_vecMaximumExports);
+g_Assert.deepEqual(Object.keys(g_Transmit).sort(), [...g_vecMaximumExports, "AddTransmitHook"].sort());
+g_Assert.equal(typeof g_Transmit.AddTransmitHook, "function");
+for (const strExportName of g_vecMaximumExports) {
+	g_Assert.strictEqual(g_Transmit[strExportName], g_MaximumNativeModule[strExportName]);
+}
+
 g_Assert.equal(g_Transmit.FULL_CHECK, 0x00);
 g_Assert.equal(g_Transmit.ALWAYS, 0x08);
 g_Assert.equal(g_Transmit.DONT_SEND, 0x10);
@@ -705,8 +746,12 @@ ResetState();
 const g_ReducedNativeModule = CreateNativeModule(false);
 const g_ReducedTransmit = LoadTransmitPackage(g_ReducedNativeModule);
 
-g_Assert.strictEqual(g_ReducedTransmit, g_ReducedNativeModule);
-g_Assert.deepEqual(Object.keys(g_ReducedTransmit).sort(), g_vecReducedExports, "The reduced profile must expose only available transmit operations.");
+g_Assert.deepEqual(Object.keys(g_ReducedTransmit).sort(), [...g_vecReducedExports, "AddTransmitHook"].sort(), "The reduced profile must expose only available transmit operations and the package helper.");
+g_Assert.equal(typeof g_ReducedTransmit.AddTransmitHook, "function");
+for (const strExportName of g_vecReducedExports) {
+	g_Assert.strictEqual(g_ReducedTransmit[strExportName], g_ReducedNativeModule[strExportName]);
+}
+
 g_Assert.equal(typeof g_ReducedTransmit.SetTransmitStateFlags, "undefined");
 g_Assert.equal(typeof g_ReducedTransmit.SetTransmitState, "undefined");
 g_Assert.equal(typeof g_ReducedTransmit.ClearTransmitState, "undefined");

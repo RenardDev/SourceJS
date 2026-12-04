@@ -1405,7 +1405,7 @@ function CreateDocumentationSnapshotFixture(strSource, bTyped) {
 				},
 			};
 		};
-		const strExports = bExposeHelpers ? "return { TemporarilySet: g_TemporarilySetEntityDataMapProperty };" : "return {};";
+		const strExports = bExposeHelpers ? "return { TemporarilySet: TemporarilySetEntityDataMapProperty };" : "return {};";
 		const Script = new g_VM.Script(`(function (require) {\n${strFixtureSource}\n${strExports}\n})`, { filename: "entities-datamaps.md:snapshot-fixture" });
 
 		return Script.runInNewContext({})(RequireFixture);
@@ -1441,7 +1441,7 @@ function VerifyDocumentationSnapshotGuards(strSource) {
 		g_Assert.equal(Fixture.State.Callbacks, 0);
 		g_Assert.equal(Fixture.State.RawByte, 0x80);
 	};
-	const strCaptureDeclaration = "const g_CaptureEntityDataMapPropertyValue = function CaptureEntityDataMapPropertyValue(strCodecName, ValueEntityDataMapProperty) {";
+	const strCaptureDeclaration = "const CaptureEntityDataMapPropertyValue = function CaptureEntityDataMapPropertyValue(strCodecName, ValueEntityDataMapProperty) {";
 	g_Assert.equal(strSource.split(strCaptureDeclaration).length, 2, "The current documentation capture helper must be present exactly once.");
 	// Negative control: bypass only the capture guards in memory, never rewrite documentation.
 	const strUnguardedSource = strSource.replace(strCaptureDeclaration, strCaptureDeclaration + "\nreturn ValueEntityDataMapProperty;");
@@ -1556,7 +1556,7 @@ function VerifyGenericDocumentationSnapshotGuards(strSource) {
 		g_Assert.equal(Fixture.State.Writes, 0, "Generic snapshot must be validated before a native write.");
 		g_Assert.equal(bThrew, true);
 	};
-	const strGuard = "if (!Number.isInteger(g_nPreviousHealth)) {";
+	const strGuard = "if (!Number.isInteger(nPreviousHealth)) {";
 	g_Assert.equal(strSource.split(strGuard).length, 2);
 	for (const Value of [undefined, null, Number.NaN, Infinity, 0.5, "83"]) {
 		Verify(strSource, Value);
@@ -1943,12 +1943,35 @@ g_Assert.throws(() => g_DataMaps.CreateEntityDataMapVariantFromAddress(Number(g_
 g_Assert.throws(() => g_DataMaps.SetEntityDataMapPropertyLongLong(g_Player, "m_i64", 1), /Expected a bigint/);
 g_Assert.throws(() => g_DataMaps.SetEntityDataMapPropertyUnsignedLongLong(g_Player, "m_u64", 1), /Expected a bigint/);
 
+const g_vecRequiredLiveViewContracts = [
+	{
+		Pattern: /The getters check address arithmetic and reject null storage\./,
+		Message: "Datamap documentation must state address-arithmetic and null-storage checks.",
+	},
+	{
+		Pattern: /Vector views\s+check component alignment for `float`, and interval views check alignment for\s+`interval_t`\./,
+		Message: "Datamap documentation must state live vector/interval alignment checks.",
+	},
+	{
+		Pattern: /The caller is responsible for keeping the entity and field storage live\./,
+		Message: "Datamap documentation must preserve live-view lifetime limits.",
+	},
+	{
+		Pattern: /Resolve the field, verify its type and storage extent, then pass\s+its `Path` string so `Vector2D` metadata remains available\./,
+		Message: "Datamap documentation must state live-view type, extent, and metadata requirements.",
+	},
+	{
+		Pattern: /A numeric selector or a field record selected by `Offset` supplies only a\s+byte offset\. The caller is responsible for allocation bounds\. Use a name or\s+path to retain reflected type metadata\./,
+		Message: "Datamap documentation must distinguish raw-offset selection from allocation bounds and named metadata.",
+	},
+];
+
 function VerifyLiveStructuredValueDocumentation(strDocumentation) {
-	g_Assert.ok(/The specialized getters check address arithmetic and reject null storage\./.test(strDocumentation), "Datamap documentation must state address-arithmetic and null-storage checks.");
-	g_Assert.ok(/Live vector and interval creation also checks float-component or `interval_t` alignment\./.test(strDocumentation), "Datamap documentation must state live vector/interval alignment checks.");
-	g_Assert.ok(/These checks do not prove the reflected field type, actual field size, entity allocation extent, or storage lifetime\./.test(strDocumentation), "Datamap documentation must preserve live-view type/extent/lifetime limitations.");
-	g_Assert.ok(/A numeric property offset or a field record with a valid integer `Offset` is consumed without reflected type metadata; address arithmetic checks do not prove entity-allocation bounds\./.test(strDocumentation), "Datamap documentation must distinguish raw-offset selection from allocation bounds and named metadata.");
-	g_Assert.ok(!/The specialized helpers resolve the selected address but do not validate its field type, size, alignment, or extent\./.test(strDocumentation), "Datamap documentation must reject the obsolete no-alignment-check claim.");
+	for (const Contract of g_vecRequiredLiveViewContracts) {
+		g_Assert.match(strDocumentation, Contract.Pattern, Contract.Message);
+	}
+
+	g_Assert.doesNotMatch(strDocumentation, /The specialized helpers resolve the selected address but do not validate its field type, size, alignment, or extent\./, "Datamap documentation must reject the obsolete no-alignment-check claim.");
 }
 
 const g_strDocumentation = g_FileSystem.readFileSync(g_strDataMapsDocumentationPath, "utf8");
@@ -1963,13 +1986,8 @@ g_Assert.doesNotMatch(g_strDocumentation, /make_object|get_object_pointer|addres
 
 VerifyLiveStructuredValueDocumentation(g_strDocumentation);
 
-for (const strRequiredSentence of [
-	"The specialized getters check address arithmetic and reject null storage.",
-	"Live vector and interval creation also checks float-component or `interval_t` alignment.",
-	"These checks do not prove the reflected field type, actual field size, entity allocation extent, or storage lifetime.",
-	"A numeric property offset or a field record with a valid integer `Offset` is consumed without reflected type metadata; address arithmetic checks do not prove entity-allocation bounds.",
-]) {
-	g_Assert.throws(() => VerifyLiveStructuredValueDocumentation(g_strDocumentation.replace(strRequiredSentence, "Invalid live-view contract.")), g_Assert.AssertionError);
+for (const Contract of g_vecRequiredLiveViewContracts) {
+	g_Assert.throws(() => VerifyLiveStructuredValueDocumentation(g_strDocumentation.replace(Contract.Pattern, "Invalid live-view contract.")), g_Assert.AssertionError);
 }
 
 g_Assert.throws(() => VerifyLiveStructuredValueDocumentation(g_strDocumentation + "\nThe specialized helpers resolve the selected address but do not validate its field type, size, alignment, or extent."), g_Assert.AssertionError);

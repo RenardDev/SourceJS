@@ -17,9 +17,9 @@ const g_strPluginManagerPath = g_Path.join(g_strRepositoryRootPath, "src", "sour
 const g_strV8RuntimePath = g_Path.join(g_strRepositoryRootPath, "src", "sourcejs", "V8Runtime.cpp");
 const g_strPluginRootPath = g_Path.join(g_strRepositoryRootPath, "runtime", "addons", "sourcejs", "plugins");
 const g_unMaximumPluginSelectorIndex = 4294967295;
-const g_unDocumentationBlockCount = 8;
+const g_unDocumentationBlockCount = 9;
 const g_unDocumentationTimeoutMilliseconds = 1000;
-const g_DocumentationBlocks = { Lifecycle: 0, Import: 1, Inspect: 2, Load: 3, Reload: 4, Enabled: 5, Loaded: 6, Restart: 7 };
+const g_DocumentationBlocks = { Lifecycle: 0, Import: 1, Inspect: 2, State: 3, Load: 4, Reload: 5, Enabled: 6, Loaded: 7, Restart: 8 };
 
 let g_LifecycleOwner = null;
 
@@ -68,13 +68,13 @@ function VerifyDocumentationLinks(strMarkdown) {
 function MakeRecord(strPluginName) {
 	const strDirectoryPath = g_Path.join(g_strPluginRootPath, strPluginName);
 
-	return { Directory: strDirectoryPath, Enabled: true, Entry: g_Path.join(strDirectoryPath, g_mapDiskPlugins.get(strPluginName)), Loaded: true, Name: strPluginName };
+	return { Directory: strDirectoryPath, Enabled: !g_setDisabledNames.has(strPluginName), Entry: g_Path.join(strDirectoryPath, g_mapDiskPlugins.get(strPluginName)), Loaded: true, Name: strPluginName };
 }
 
 function LoadFromDisk(strPluginName) {
 	g_vecDiskLoadAttempts.push(strPluginName);
 
-	if (/^\d+$/.test(strPluginName) || !g_mapDiskPlugins.has(strPluginName) || g_setDisabledNames.has(strPluginName) || g_setFailingPluginNames.has(strPluginName)) {
+	if (/^\d+$/.test(strPluginName) || !g_mapDiskPlugins.has(strPluginName) || g_setFailingPluginNames.has(strPluginName)) {
 		return false;
 	}
 
@@ -87,7 +87,7 @@ function LoadFromDisk(strPluginName) {
 
 function LoadAllFromDisk() {
 	for (const strPluginName of g_mapDiskPlugins.keys()) {
-		if (g_setAutoloadDisabledNames.has(strPluginName)) {
+		if (g_setDisabledNames.has(strPluginName) || g_setAutoloadDisabledNames.has(strPluginName)) {
 			continue;
 		}
 
@@ -170,6 +170,9 @@ const g_NativePlugins = {
 		}
 
 		g_setDisabledNames.delete(strPluginName);
+		if ((nLoadedPluginIndex >= 0) && (nLoadedPluginIndex < g_vecLoadedRecords.length)) {
+			g_vecLoadedRecords[nLoadedPluginIndex].Enabled = true;
+		}
 
 		return LoadFromDisk(strPluginName);
 	},
@@ -181,7 +184,7 @@ const g_NativePlugins = {
 			return ["No plugins loaded."];
 		}
 
-		return CopyLoadedPluginRecords().map((PluginRecord) => `${PluginRecord.Index}. ${PluginRecord.Name} [loaded, enabled] ${PluginRecord.Entry}`);
+		return CopyLoadedPluginRecords().map((PluginRecord) => `${PluginRecord.Index}. ${PluginRecord.Name} [.${g_Path.sep}${g_Path.relative(g_strPluginRootPath, PluginRecord.Entry)}]`);
 	},
 
 	LoadPlugin(strPluginName) {
@@ -194,6 +197,12 @@ const g_NativePlugins = {
 		g_vecNativeCalls.push(["GetPluginRecords"]);
 
 		return CopyLoadedPluginRecords();
+	},
+
+	ReadPluginState(strPluginName) {
+		g_vecNativeCalls.push(["ReadPluginState", strPluginName]);
+
+		return g_setDisabledNames.has(RequirePluginName(strPluginName)) ? { Disabled: true } : {};
 	},
 
 	ReloadPlugin(PluginSelector) {
@@ -328,6 +337,14 @@ function CheckPluginRestartPolicies(RestartModule) {
 		g_Assert.equal(ManualRestart.NamesAfter.includes("manualonly"), false, "Autoload false intentionally excludes a previously loaded plugin");
 		g_Assert.equal(g_vecDiskLoadAttempts.slice(unManualRestartStart).includes("manualonly"), false, "bulk rescan never attempts an Autoload-disabled plugin");
 
+		g_mapDiskPlugins.set("disabledonly", "nested/index.js");
+		g_Assert.equal(g_NativePlugins.DisablePlugin("disabledonly"), true);
+		g_Assert.equal(g_NativePlugins.LoadPlugin("disabledonly"), true, "explicit load also ignores the disabled-name list");
+		const DisabledRecord = g_NativePlugins.GetPluginRecords().find((PluginRecord) => PluginRecord.Name === "disabledonly");
+		g_Assert.equal(DisabledRecord.Enabled, false, "explicit load preserves the disabled-name list");
+		g_Assert.ok(g_NativePlugins.List().includes(`${DisabledRecord.Index}. disabledonly [.${g_Path.sep}${g_Path.join("disabledonly", "nested", "index.js")}]`));
+		g_Assert.equal(RestartModule.RestartAllPlugins().NamesAfter.includes("disabledonly"), false, "bulk rescan excludes the disabled name");
+
 		g_mapDiskPlugins.set("failingauto", "index.js");
 		g_setFailingPluginNames.add("failingauto");
 		g_Assert.equal(g_NativePlugins.LoadPlugin("failingauto"), false, "eligible plugin can fail to load");
@@ -339,8 +356,10 @@ function CheckPluginRestartPolicies(RestartModule) {
 		g_Assert.deepEqual(FailedLoadRestart.NamesAfter, ["hello", "metrics"], "independent successful plugin loads remain observable");
 	} finally {
 		g_mapDiskPlugins.delete("manualonly");
+		g_mapDiskPlugins.delete("disabledonly");
 		g_mapDiskPlugins.delete("failingauto");
 		g_setAutoloadDisabledNames.delete("manualonly");
+		g_setDisabledNames.delete("disabledonly");
 		g_setFailingPluginNames.delete("failingauto");
 		g_vecLoadedRecords.splice(0, g_vecLoadedRecords.length, ...vecLoadedRecordsBefore);
 		g_vecDiskLoadAttempts.length = unDiskLoadAttemptCountBefore;
@@ -403,6 +422,7 @@ try {
 		"GetPluginRecords",
 		"List",
 		"LoadPlugin",
+		"ReadPluginState",
 		"ReloadAllPlugins",
 		"ReloadPlugin",
 		"UnloadAllPlugins",
@@ -499,6 +519,11 @@ try {
 		g_Assert.equal(InspectedPlugins.Lines.length, 2, "documented console-ready plugin lines");
 		g_Assert.deepEqual(InspectedPlugins.Records.map((PluginRecord) => PluginRecord.Name), ["hello", "metrics"], "documented current plugin records");
 		g_Assert.equal(InspectedPlugins.Records[0].Directory, g_Path.join(g_strPluginRootPath, "hello"), "documented plugin directory");
+		const StateExample = vecDocumentationModules[g_DocumentationBlocks.State];
+		g_Assert.equal(StateExample.IsExampleDisabledForAutoload(), false, "documented missing persisted record");
+		g_setDisabledNames.add("example");
+		g_Assert.equal(StateExample.IsExampleDisabledForAutoload(), true, "documented disabled record for an unloaded plugin");
+		g_setDisabledNames.delete("example");
 		g_Assert.equal(vecDocumentationModules[g_DocumentationBlocks.Load].LoadPluginFromDisk("hello").Name, "hello", "documented name-only disk load");
 		g_Assert.equal(vecDocumentationModules[g_DocumentationBlocks.Reload].ReloadPluginAndVerify("1").Name, "hello", "documented numeric-string reload selector");
 		g_Assert.equal(vecDocumentationModules[g_DocumentationBlocks.Enabled].CyclePluginEnabledState("hello").Name, "hello", "documented disable/enable cycle");
@@ -537,8 +562,8 @@ try {
 	for (const strRequiredContract of [
 		"std::vector<std::string> const vecPluginNames = DiscoverNames();",
 		"Plugin load expects a plugin name, not an index",
-		"BuildRecord(strName, NewPluginRecord)",
-		"ExecutePluginFile(NewPluginRecord.m_PathEntry, NewPluginRecord.m_strName)",
+		"BuildRecord(strName, Selection->m_bDisabledDirectory, NewPluginRecord)",
+		"ExecutePluginFile(NewPluginRecord.m_PathEntry, NewPluginRecord.m_strName, NewPluginRecord.m_PathDirectory)",
 		"RemoveRecord(strName)",
 		'"PluginsState.json"',
 	]) {

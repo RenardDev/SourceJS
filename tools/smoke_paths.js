@@ -56,12 +56,14 @@ const g_vecPathExportNames = [
 function VerifyNativePathEncoding() {
 	// Structural wiring guards only; RuntimePathsContracts.cpp checks real path conversion.
 	const strBindings = g_FileSystem.readFileSync(g_Path.join(g_strRepositoryRootPath, "src", "sourcejs", "modules", "ModuleBindings.cpp"), "utf8");
+	g_Assert.match(strBindings, /return pRuntimePaths->GetAddonRootPath\(\) \/ "configs" \/ "auth";/);
+	g_Assert.match(strBindings, /return pRuntimePaths->GetAddonRootPath\(\) \/ kTranslationsDirectoryName;/);
 	const vecContracts = [
 		{ Expected: "v8::Local<v8::String> const LocalPathValue = MakeString(pIsolate, EncodePathAsUTF8(PathValue));", Regressed: "v8::Local<v8::String> const LocalPathValue = MakeString(pIsolate, PathValue.string());" },
-		{ Expected: "if (!SetString(pIsolate, LocalContext, LocalCoreSettingsModule, \"Root\", EncodePathAsUTF8(Paths.GetDataPath() / \"settings\"))) {", Regressed: "if (!SetString(pIsolate, LocalContext, LocalCoreSettingsModule, \"Root\", (Paths.GetDataPath() / \"settings\").string())) {" },
-		{ Expected: "if (!SetString(pIsolate, LocalContext, LocalCoreSettingsModule, \"ConfigurationRoot\", EncodePathAsUTF8(Paths.GetGameRootPath() / \"cfg\" / \"sourcejs\"))) {", Regressed: "if (!SetString(pIsolate, LocalContext, LocalCoreSettingsModule, \"ConfigurationRoot\", (Paths.GetGameRootPath() / \"cfg\" / \"sourcejs\").string())) {" },
-		{ Expected: "if (!SetString(pIsolate, LocalContext, LocalCoreDumpsModule, \"Root\", EncodePathAsUTF8(Paths.GetGameRootPath() / \"logs\" / \"sourcejs\"))) {", Regressed: "if (!SetString(pIsolate, LocalContext, LocalCoreDumpsModule, \"Root\", (Paths.GetGameRootPath() / \"logs\" / \"sourcejs\").string())) {" },
-		{ Expected: "if (!SetString(pIsolate, LocalContext, LocalConfigurationModule, \"Root\", EncodePathAsUTF8(Paths.GetGameRootPath() / \"cfg\" / \"sourcejs\"))) {", Regressed: "if (!SetString(pIsolate, LocalContext, LocalConfigurationModule, \"Root\", (Paths.GetGameRootPath() / \"cfg\" / \"sourcejs\").string())) {" },
+		{ Expected: "SetString(pIsolate, LocalContext, LocalCoreSettingsModule, \"Root\", EncodePathAsUTF8(Paths.GetDataPath() / \"settings\"))", Regressed: "SetString(pIsolate, LocalContext, LocalCoreSettingsModule, \"Root\", (Paths.GetDataPath() / \"settings\").string())" },
+		{ Expected: "SetString(pIsolate, LocalContext, LocalCoreSettingsModule, \"ConfigurationRoot\", EncodePathAsUTF8(Paths.GetAddonRootPath() / \"configs\"))", Regressed: "SetString(pIsolate, LocalContext, LocalCoreSettingsModule, \"ConfigurationRoot\", (Paths.GetAddonRootPath() / \"configs\").string())" },
+		{ Expected: "if (!SetString(pIsolate, LocalContext, LocalCoreDumpsModule, \"Root\", EncodePathAsUTF8(Paths.GetAddonRootPath() / \"logs\"))) {", Regressed: "if (!SetString(pIsolate, LocalContext, LocalCoreDumpsModule, \"Root\", (Paths.GetAddonRootPath() / \"logs\").string())) {" },
+		{ Expected: "if (!SetString(pIsolate, LocalContext, LocalConfigurationModule, \"Root\", EncodePathAsUTF8(Paths.GetAddonRootPath() / \"configs\"))) {", Regressed: "if (!SetString(pIsolate, LocalContext, LocalConfigurationModule, \"Root\", (Paths.GetAddonRootPath() / \"configs\").string())) {" },
 		{ Expected: "if (!SetString(pIsolate, LocalContext, LocalSettingsModule, \"Root\", EncodePathAsUTF8(Paths.GetDataPath() / \"settings\"))) {", Regressed: "if (!SetString(pIsolate, LocalContext, LocalSettingsModule, \"Root\", (Paths.GetDataPath() / \"settings\").string())) {" },
 	];
 

@@ -1,10 +1,16 @@
 # `require("players/constants")`
 
-> AI processing note: this page lists the maximum cross-SDK constant surface. Read the relevant domain table and test property presence before using a capability-conditioned member.
+> AI navigation: use the table for the relevant constant family. Check property
+> presence at runtime when a constant's availability depends on the SDK.
 
-The `players/constants` module exposes player-related values compiled from the selected HL2SDK branch. It is the exact native module object: SourceJS does not reconstruct Source constants in JavaScript and does not install values absent from the selected headers.
+`players/constants` returns the native module for the compiled HL2SDK branch.
+Its properties come from the selected SDK headers. The tables include values
+across SDK branches.
 
-The CommonJS entry point lives in [`packages/sourcejs/players/constants.js`](../../packages/sourcejs/players/constants.js). Related button transitions are documented in [`listeners`](listeners.md), while typed player-property access is documented in [`entities/props`](entities-props.md).
+The CommonJS entry point is in
+[`packages/sourcejs/players/constants.js`](../../packages/sourcejs/players/constants.js).
+See [`listeners`](listeners.md) for button transitions and
+[`entities/props`](entities-props.md) for typed player-property access.
 
 ## Contents
 
@@ -53,7 +59,9 @@ if ((g_Constants.INVALID_PLAYER_INDEX !== -1) || (g_Constants.INVALID_PLAYER_USE
 module.exports = { Constants: g_Constants };
 ```
 
-The whole-module import is intentional on this page: optional exports must be discovered on the selected SDK at runtime. Standalone constants use their exact HL2SDK `UPPER_CASE` spellings. Grouped domain objects use PascalCase member names such as `PlayerButtons.Attack` and `HitGroup.Head`.
+Keep the module object when testing which exports the compiled SDK provides.
+Standalone constants use `UPPER_CASE` export names. Grouped constants use
+PascalCase members such as `PlayerButtons.Attack` and `HitGroup.Head`.
 
 ## Indexes and capacity
 
@@ -68,25 +76,30 @@ The whole-module import is intentional on this page: optional exports must be di
 | `GetMaximumClients()` | Current live `CGlobalVars::maxClients`. |
 | `GetClientCount()` | Count of non-free player edicts with connected `IPlayerInfo` records in the current live slot range; includes humans and bots. |
 
-Use named imports from `players/constants`. Treat these values as SDK bounds, not counts of connected players or allocated edicts.
+`ABSOLUTE_PLAYER_LIMIT` and `MAX_EDICTS` are optional compile-time ceilings.
+Check their presence before comparing a live limit or index against them.
 
 | Use | Example |
 | --- | --- |
-| Compare the live client limit to the optional SDK ceiling. | `const bWithinSDKPlayerLimit = (typeof ABSOLUTE_PLAYER_LIMIT === "number") && (GetMaximumClients() <= ABSOLUTE_PLAYER_LIMIT);` |
-| Check a candidate edict index before looking up the entry. | `const bWithinSDKEdictRange = (typeof MAX_EDICTS === "number") && Number.isInteger(nEdictIndex) && (nEdictIndex >= 0) && (nEdictIndex < MAX_EDICTS);` |
+| Compare the live client limit to the SDK ceiling. | `const bWithinSDKPlayerLimit = (typeof ABSOLUTE_PLAYER_LIMIT === "number") && (GetMaximumClients() <= ABSOLUTE_PLAYER_LIMIT);` |
+| Check the candidate edict index `nEdictIndex` against the SDK range. | `const bWithinSDKEdictRange = (typeof MAX_EDICTS === "number") && Number.isInteger(nEdictIndex) && (nEdictIndex >= 0) && (nEdictIndex < MAX_EDICTS);` |
 
-Validate a player entity index against the live server limit, not only the compile-time maximum. This is a range check, not proof that the slot is occupied, connected, or still belongs to the same player. The two count calls are separate live reads, not an atomic roster snapshot; use them on the game thread while the server interfaces are available:
+Use the live slot range to validate a player entity index. Then check the
+slot's occupancy and identity when resolving the player. The two functions
+read live state separately. Call them on the game thread while the server
+interfaces are available.
 
 ```js
 const {
 	FIRST_PLAYER_INDEX,
 	INVALID_PLAYER_INDEX,
+	WORLD_INDEX,
 	GetClientCount,
 	GetMaximumClients,
 } = require("players/constants");
 
-function NormalizePlayerIndex(nValue) {
-	if (!Number.isSafeInteger(nValue)) {
+function NormalizePlayerIndex(nCandidatePlayerIndex) {
+	if (!Number.isSafeInteger(nCandidatePlayerIndex)) {
 		return INVALID_PLAYER_INDEX;
 	}
 
@@ -95,11 +108,12 @@ function NormalizePlayerIndex(nValue) {
 		throw new Error("GetMaximumClients() returned an invalid slot count.");
 	}
 
-	return ((nValue >= FIRST_PLAYER_INDEX) && (nValue <= unSlotCount)) ? nValue : INVALID_PLAYER_INDEX;
+	return ((nCandidatePlayerIndex >= FIRST_PLAYER_INDEX) && (nCandidatePlayerIndex <= unSlotCount)) ? nCandidatePlayerIndex : INVALID_PLAYER_INDEX;
 }
 
 const g_unSlotCount = GetMaximumClients();
 const g_unConnectedClientCount = GetClientCount();
+
 if (!Number.isSafeInteger(g_unSlotCount) || (g_unSlotCount < 0)) {
 	throw new Error("GetMaximumClients() returned an invalid slot count.");
 }
@@ -108,7 +122,7 @@ if (!Number.isSafeInteger(g_unConnectedClientCount) || (g_unConnectedClientCount
 	throw new Error("GetClientCount() returned an invalid connected-client count.");
 }
 
-if (NormalizePlayerIndex(0) !== INVALID_PLAYER_INDEX) {
+if (NormalizePlayerIndex(WORLD_INDEX) !== INVALID_PLAYER_INDEX) {
 	throw new Error("The world index must not normalize to a player index.");
 }
 
@@ -125,9 +139,11 @@ module.exports = {
 
 ## Input buttons
 
-`PlayerButtons` groups the selected SDK input bits. The matching flat `IN_*` export is installed only when that macro exists in the selected headers.
+`PlayerButtons` groups the input bits defined by the compiled SDK. Each
+available bit has a matching `IN_*` export.
 
-The native binding defines each available bit as an own data property on both the flat constant record and the `PlayerButtons` record. Inherited JavaScript setters do not intercept these definitions. The records remain ordinary mutable records; this does not freeze their values or create constants missing from the SDK.
+The native binding defines both forms as own, mutable data properties.
+Property definition bypasses inherited setters.
 
 Use a captured integer `nButtons` from a run-command callback; import the named flat constant from `players/constants`.
 
@@ -160,14 +176,13 @@ Use a captured integer `nButtons` from a run-command callback; import the named 
 | `Grenade2` | `IN_GRENADE2` | `(typeof IN_GRENADE2 === "number") && ((nButtons & IN_GRENADE2) !== 0)` |
 | `LookSpin` | `IN_LOOKSPIN` when provided by the SDK. | `(typeof IN_LOOKSPIN === "number") && ((nButtons & IN_LOOKSPIN) !== 0)` |
 
-Combine values with bitwise OR and evaluate transitions through `listeners`. The button-state listener is an explicit channel; an owning run-command subsystem must publish the event. Export cleanup through the runtime's case-sensitive `Unload` property:
+Combine flags with bitwise OR. Read the current mask from callbacks registered
+through `RegisterPlayerRunCommandListener` or
+`RegisterPlayerPostRunCommandListener`. The example releases its subscription
+through the plugin's `Unload` export.
 
 ```js
-const {
-	ButtonStatus,
-	GetButtonCombinationStatus,
-	RegisterButtonStateChangedListener,
-} = require("listeners");
+const { RegisterPlayerRunCommandListener } = require("listeners");
 const { PlayerButtons } = require("players/constants");
 
 if (!Object.hasOwn(PlayerButtons, "Jump") || !Object.hasOwn(PlayerButtons, "Attack")) {
@@ -176,14 +191,8 @@ if (!Object.hasOwn(PlayerButtons, "Jump") || !Object.hasOwn(PlayerButtons, "Atta
 
 const g_unJumpAttackButtonCombination = PlayerButtons.Jump | PlayerButtons.Attack;
 
-const g_ButtonSubscription = RegisterButtonStateChangedListener((Player, nPreviousButtons, nCurrentButtons) => {
-	const nButtonStatus = GetButtonCombinationStatus(nPreviousButtons, nCurrentButtons, g_unJumpAttackButtonCombination);
-	if ((nButtonStatus !== ButtonStatus.PRESSED) && (nButtonStatus !== ButtonStatus.RELEASED)) {
-		return;
-	}
-
-	const strMessage = (nButtonStatus === ButtonStatus.PRESSED) ? "Jump + attack pressed" : "Jump + attack released";
-	if (!Player.Say(strMessage)) {
+const g_ButtonSubscription = RegisterPlayerRunCommandListener((Player, UserCommand) => {
+	if (((UserCommand.Buttons & g_unJumpAttackButtonCombination) === g_unJumpAttackButtonCombination) && !Player.Say("Jump + attack active")) {
 		throw new Error("Unable to send the button-state message.");
 	}
 });
@@ -197,7 +206,8 @@ function Unload() {
 module.exports = { Unload };
 ```
 
-Check a capability-conditioned button before adding it to a portable mask:
+Build an action mask from the required `Attack` and `Use` bits. Add
+`Grenade1` when the selected SDK publishes it.
 
 ```js
 const g_Constants = require("players/constants");
@@ -221,7 +231,7 @@ module.exports = { ActionMask: g_unActionMask };
 
 ## Player and HUD flags
 
-`PlayerStates` contains available `FL_*` bitmasks:
+`PlayerStates` contains the following `FL_*` bits when the SDK defines them.
 
 | Member | SDK flag |
 | --- | --- |
@@ -236,9 +246,15 @@ module.exports = { ActionMask: g_unActionMask };
 | `FakeClient` | `FL_FAKECLIENT` |
 | `InWater` | `FL_INWATER` |
 
-`HideHUDFlags` contains available `HIDEHUD_*` bitmasks: `WeaponSelection`, `Flashlight`, `All`, `Health`, `PlayerDead`, `NeedSuit`, `MiscStatus`, `Chat`, `Crosshair`, `VehicleCrosshair`, `InVehicle`, `BonusProgress`, and `Radar`.
+`HideHUDFlags` contains the SDK's `HIDEHUD_*` bits. It can expose
+`WeaponSelection`, `Flashlight`, `All`, `Health`, `PlayerDead`, `NeedSuit`,
+`MiscStatus`, `Chat`, `Crosshair`, `VehicleCrosshair`, `InVehicle`,
+`BonusProgress`, and `Radar`.
 
-These helpers accept signed 32-bit bit fields and preserve unrelated bits within that representation. JavaScript bitwise operators coerce operands to signed 32-bit integers; do not pass arbitrary safe integers, `bigint` addresses, or 64-bit flags. The helpers expect unmodified selected-SDK masks; editing a constant record does not change the native SDK value:
+The example tests the ground bit and sets the crosshair bit in a HUD mask.
+Pass signed 32-bit integer masks. JavaScript bitwise operators work within
+that width, so the HUD operation preserves the other 32-bit flags. Use the
+SDK values from the constant records when interpreting engine data.
 
 ```js
 const { HideHUDFlags, PlayerStates } = require("players/constants");
@@ -293,13 +309,18 @@ if (((g_nHiddenFlags & HideHUDFlags.Crosshair) === 0) || (g_nRestoredFlags !== 0
 module.exports = { HasPlayerState, SetHUDFlag };
 ```
 
-When applying `SetHUDFlag()` to `m_iHideHUD`, read and write the exact selected-SDK send property through `entities/props`, and restore the previous integer during unload.
+To apply `SetHUDFlag()` to `m_iHideHUD`, read and write the SDK's send
+property through [`entities/props`](entities-props.md). Save its original
+integer and restore it during unload while the entity is still valid.
 
 ## Hit groups
 
-`HitGroup` contains the available engine damage locations: `Generic`, `Head`, `Chest`, `Stomach`, `LeftArm`, `RightArm`, `LeftLeg`, `RightLeg`, and `Gear`.
+`HitGroup` contains SDK damage-location values, including `Generic`, `Head`,
+`Chest`, `Stomach`, `LeftArm`, `RightArm`, `LeftLeg`, `RightLeg`, and `Gear`.
 
-Use these values to interpret the real `hitgroup` field from `player_hurt`. Export cleanup as `Unload` so the runtime invokes it:
+On branches where `player_hurt` carries `hitgroup`, the example records the
+affected player's user ID after a head hit. `GetLastHeadHitUserID()` returns
+`null` until the first matching event. `Unload` unregisters the callback.
 
 ```js
 const { RegisterEventListener, UnregisterEventListener } = require("events");
@@ -334,7 +355,9 @@ module.exports = {
 
 ## Life and observer state
 
-`LifeState` groups available `LIFE_*` values. Each value is defined as an own data property on the native group and under its exact flat macro name; both are omitted when that macro is unavailable. Inherited setters do not intercept either definition.
+`LifeState` groups the selected SDK's `LIFE_*` values. A defined macro is
+published as an own data property in the group and under its flat SDK name.
+Property definition bypasses inherited setters in both forms.
 
 Compare a current SDK life-state value `nLifeState` against a named import from `players/constants`.
 
@@ -346,9 +369,13 @@ Compare a current SDK life-state value `nLifeState` against a named import from 
 | `Respawnable` | `LIFE_RESPAWNABLE` | `(typeof LIFE_RESPAWNABLE === "number") && (nLifeState === LIFE_RESPAWNABLE)` |
 | `DiscardBody` | `LIFE_DISCARDBODY` | `(typeof LIFE_DISCARDBODY === "number") && (nLifeState === LIFE_DISCARDBODY)` |
 
-`ObserverMode` is present only when the selected SDK supplies shared player definitions. Its maximum members are `None`, `DeathCam`, `FreezeCam`, `Fixed`, `InEye`, `Chase`, and `Roaming`.
+`ObserverMode` is available when the selected SDK supplies shared player
+definitions. It can expose `None`, `DeathCam`, `FreezeCam`, `Fixed`, `InEye`,
+`Chase`, and `Roaming`.
 
-Build decoders from the values that actually exist on the selected branch:
+`NameForValue(Namespace, nValue)` looks up the first matching constant name
+in the supplied record. It returns `null` for an unknown value. The example
+also returns `null` for `ChaseModeName` when the selected SDK lacks that mode.
 
 ```js
 const { LifeState, ObserverMode } = require("players/constants");
@@ -385,11 +412,17 @@ module.exports = { ChaseModeName: g_strChaseModeName, NameForValue };
 
 ## Fix angles and animation
 
-`FixAngle` contains available `FIXANGLE_*` values: `None`, `Absolute`, and `Relative`.
+`FixAngle` groups the SDK's `FIXANGLE_*` values as `None`, `Absolute`, and
+`Relative` when available.
 
-`PlayerAnimation` is present only with shared player definitions. Its maximum members are `Idle`, `Walk`, `Jump`, `SuperJump`, `Die`, `Attack1`, `InVehicle`, `Reload`, `StartAiming`, and `LeaveAiming`.
+`PlayerAnimation` requires shared player definitions. It can expose `Idle`,
+`Walk`, `Jump`, `SuperJump`, `Die`, `Attack1`, `InVehicle`, `Reload`,
+`StartAiming`, and `LeaveAiming`.
 
-Use capability checks when building metadata for branch-specific bot or animation systems. This example only returns integer records; it does not submit a bot command or run an animation. Missing animation support leaves `Metadata` as `null`, and the exported builder throws rather than inventing missing values:
+The example's `CommandMetadata(strAnimationName, strAngleModeName)` builds a
+record with signed 32-bit `Animation` and `FixAngle` fields. It throws
+`RangeError` for a missing named constant and `TypeError` for an invalid value.
+The sample `Metadata` is `null` when the SDK lacks the animation group.
 
 ```js
 const { FixAngle, PlayerAnimation } = require("players/constants");
@@ -408,7 +441,10 @@ function BuildCommandMetadata(strAnimationName, strAngleModeName) {
 
 	const nAnimation = PlayerAnimation[strAnimationName];
 	const nFixAngle = FixAngle[strAngleModeName];
-	if (!Number.isInteger(nAnimation) || (nAnimation < g_nMinimumSDKValue) || (nAnimation > g_nMaximumSDKValue) || !Number.isInteger(nFixAngle) || (nFixAngle < g_nMinimumSDKValue) || (nFixAngle > g_nMaximumSDKValue)) {
+	if (
+		!Number.isInteger(nAnimation) || (nAnimation < g_nMinimumSDKValue) || (nAnimation > g_nMaximumSDKValue)
+		|| !Number.isInteger(nFixAngle) || (nFixAngle < g_nMinimumSDKValue) || (nFixAngle > g_nMaximumSDKValue)
+	) {
 		throw new TypeError("Animation metadata must contain signed 32-bit SDK values.");
 	}
 
@@ -424,6 +460,7 @@ if (!g_strAngleModeName) {
 }
 
 let g_Metadata = null;
+
 if (PlayerAnimation) {
 	const strAnimationName = Object.keys(PlayerAnimation)[0];
 	if (!strAnimationName) {
@@ -438,7 +475,8 @@ module.exports = { CommandMetadata: BuildCommandMetadata, Metadata: g_Metadata }
 
 ## Capability discovery
 
-The module surface changes with the selected SDK headers. Discover constants by own-property presence rather than by substituting guessed values:
+Use `Object.hasOwn()` to discover which constants the running build supplies.
+Each field in the example's `Capabilities` result is a boolean.
 
 ```js
 const g_Constants = require("players/constants");
@@ -450,37 +488,44 @@ const g_Capabilities = {
 	ObserverModes: Object.hasOwn(g_Constants, "ObserverMode"),
 	PlayerAnimation: Object.hasOwn(g_Constants, "PlayerAnimation"),
 };
-if (!Object.values(g_Capabilities).every((bValue) => typeof bValue === "boolean")) {
-	throw new Error("Capability discovery must produce booleans.");
-}
 
 module.exports = { Capabilities: g_Capabilities };
 ```
 
-Capability checks are local to the current SDK build. They do not imply that the same export exists in an artifact built for another branch.
+Run the check again when loading an artifact built for a different SDK.
 
 ## Errors
 
-- `require("players/constants")` throws when the native module is missing or is not a non-null, non-array object in the current plugin context.
-- `GetMaximumClients()` throws when `CGlobalVars` or the `IVEngineServer` edict interface is unavailable. Call it after SourceJS has connected engine interfaces.
-- `GetClientCount()` throws when `IPlayerInfoManager`, `CGlobalVars`, or the `IVEngineServer` edict interface is unavailable.
-- Accessing an absent optional property normally evaluates to `undefined`; require the capability explicitly and throw a domain-specific error before using it.
-- The examples throw `TypeError`, `RangeError`, or `Error` when runtime values do not satisfy the operation they demonstrate. These are example-level checks; the native module never substitutes missing values.
+- `require("players/constants")` throws if the plugin context lacks a native
+  module record or exposes `null`, an array, or a nonobject value.
+- `GetMaximumClients()` requires `CGlobalVars` and the `IVEngineServer` edict
+  interface. `GetClientCount()` also requires `IPlayerInfoManager`. Calls
+  throw when a required interface is unavailable.
+- Use an own-property check for optional constants. The examples throw
+  `RangeError` for a requested name that is absent and `TypeError` for an
+  invalid value where the example validates its input.
 
 ## Lifecycle
 
-The module object and its namespace objects belong to the current isolated plugin context. Requiring the module again in that context returns the same native object, while another plugin receives its own context-bound module object.
+The module and its constant records belong to the current plugin context.
+Repeated imports in that context return the same native module object. Treat
+its values as read-only so other comparisons in that context can rely on them.
 
-`GetMaximumClients()` and `GetClientCount()` are game-thread live calls. They do not cache a value in JavaScript and are not an atomic snapshot together. Re-evaluate them whenever the current server state matters; a count or in-range index does not own a player slot or prevent slot reuse.
+`GetMaximumClients()` and `GetClientCount()` perform separate game-thread
+reads. Read them again when current state matters. Resolve the current player
+before use because the engine can reuse slots after a disconnect.
 
-Do not mutate the module or namespace objects. Replacing a field would only corrupt later comparisons inside the current plugin context; it would not change the selected SDK or an engine constant.
-
-Use player operations and listener/event callbacks on the game thread. Do not retain a borrowed callback player/event object across disconnection, deferred work, or context teardown; copy only the needed primitive values and resolve the current player again before use. Listeners and event callbacks created by examples must be removed during plugin unload. The button example calls `DisposeListener()` on its `ListenerManagerDecorator`, and the hit-group example unregisters the exact callback passed to `RegisterEventListener()`.
+Use borrowed player and event values on the game thread within the callback.
+Copy any primitive data needed later. During plugin unload, call
+`DisposeListener()` on the button subscription and unregister the exact event
+callback passed to `RegisterEventListener()`.
 
 ## Related modules
 
 - [`players`](players.md) provides live player queries and operations that consume these values.
 - [`players/entity`](players-entity.md) wraps a current player entity and exposes typed behavior.
-- [`listeners`](listeners.md) reports input-button transitions and returns subscriptions with `DisposeListener()`.
+- [`listeners`](listeners.md) exposes button masks in run-command callbacks
+  and returns subscriptions with `DisposeListener()`.
 - [`events`](events.md) delivers game events such as `player_hurt`.
-- [`entities/props`](entities-props.md) reads and writes selected-SDK network and data-map properties that store these flags.
+- [`entities/props`](entities-props.md) reads and writes SDK send properties
+  and data-map fields that store these flags.

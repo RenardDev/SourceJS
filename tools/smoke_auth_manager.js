@@ -603,7 +603,7 @@ for (const strExportName of g_vecPermissionExportNames) {
 }
 
 const g_strPermissionDocumentation = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "docs", "api", "auth-permissions.md"), "utf8");
-const g_vecDetachedGraphExamples = [...g_strPermissionDocumentation.matchAll(/```js\r?\n([\s\S]*?)```/g)].filter(([, strExample]) => strExample.includes("g_mapTestManager"));
+const g_vecDetachedGraphExamples = [...g_strPermissionDocumentation.matchAll(/```js\r?\n([\s\S]*?)```/g)].filter(([, strExample]) => strExample.includes("const TestManager = new AuthManager();"));
 g_Assert.equal(g_vecDetachedGraphExamples.length, 1);
 g_VM.runInNewContext(g_vecDetachedGraphExamples[0][1], {
 	require(strModule) {

@@ -1,8 +1,12 @@
 # `require("events")`
 
-> Warning: this page documents live engine event objects. Read the lifecycle section before retaining an event object or mutating one in a callback.
+> AI navigation: start with Exports for the API inventory and Live `GameEvent` object for callback lifetime and mutation.
 
-The `events` module creates and fires Source game events through `IGameEventManager2` and subscribes the current plugin runtime as a real server-side `IGameEventListener2`. Use native operations on the game/server thread with a live plugin context. Engine-facing steps require the live game-event manager; importing the module and constructing descriptors do not query that interface.
+Use `events` to fire Source game events, subscribe server-side callbacks,
+and define custom event schemas. Firing and listener registration require
+a live `IGameEventManager2` on the game thread in a plugin context.
+During callbacks, copy any fields you need to keep after dispatch.
+[`events` package](../../packages/sourcejs/events.js)
 
 ## Contents
 
@@ -21,8 +25,6 @@ The `events` module creates and fires Source game events through `IGameEventMana
 
 ## Import
 
-Import the operations directly from the CommonJS module:
-
 ```js
 const {
 	CreateCustomEvent,
@@ -34,34 +36,37 @@ const {
 } = require("events");
 ```
 
-SourceJS does not install fallback functions. Importing requires the installed native `events` module and its immediately bound `CreateEventPayload`, `CreateEventResourceText`, and `FireEvent` functions. Other required native functions are checked when their wrappers resolve them. Live game-event-manager availability is checked by engine-facing operations, not by this import.
+Import binds `CreateEventPayload`, `CreateEventResourceText`, and `FireEvent`
+from the installed native module. The other wrappers resolve their native
+functions when called. Constructing descriptors can run before the engine
+event manager is available.
 
 ## Exports
 
 | Export | Signature | Result | Responsibility |
 | --- | --- | --- | --- |
-| [`CreateCustomEvent`](#createcustomevent) | `CreateCustomEvent(strName, Variables?)` | custom-event descriptor | Define a reusable event, its defaults and its `.res` text. |
+| [`CreateCustomEvent`](#createcustomevent) | `CreateCustomEvent(strName, Variables?)` | Custom event descriptor | Define a reusable event with payload defaults and `.res` text. |
 | [`CreateEventPayload`](#createeventpayload) | `CreateEventPayload(Variables?, Overrides?)` | object | Build a new payload from descriptor defaults and overrides. |
 | [`CreateEventResourceText`](#createeventresourcetext) | `CreateEventResourceText(strName, Variables?)` | `string` | Render one Source game-event resource block. |
-| [`FireEvent`](#fireevent) | `FireEvent(strName, Payload?, bDoNotBroadcast?)` | `boolean` | Create and fire a real `IGameEvent`. |
-| `RegisterEventListener` | `RegisterEventListener(strEventName, Callback)` | `boolean` | Register a callback through `IGameEventManager2::AddListener`. |
-| `UnregisterEventListener` | `UnregisterEventListener(strEventName, Callback)` | `boolean` | Remove the first matching callback owned by this plugin runtime. |
-
-These six operations are the complete root package surface; lowercase aliases are not exported. Typed variable helpers live in [`events/variable`](events-variable.md), resource-file ownership lives in [`events/resource`](events-resource.md), and pre-fire interception lives in [`memory/hooks/events`](memory-hooks-events.md).
+| [`FireEvent`](#fireevent) | `FireEvent(strName, Payload?, bDoNotBroadcast?)` | `boolean` | Return the engine's result of firing an `IGameEvent`. |
+| [`RegisterEventListener`](#registereventlistener-and-unregistereventlistener) | `RegisterEventListener(strEventName, Callback)` | `boolean` | Register a callback, attaching the native listener when the event gets its first subscription. |
+| [`UnregisterEventListener`](#registereventlistener-and-unregistereventlistener) | `UnregisterEventListener(strEventName, Callback)` | `boolean` | Remove the first matching callback owned by this plugin runtime. |
 
 ## Event values
 
-`FireEvent()` writes each own enumerable string-keyed payload property with the matching native `IGameEvent` setter. Inherited properties, non-enumerable properties, and symbol keys are ignored:
+`FireEvent()` reads own enumerable string-keyed properties from its payload.
+Each key must be non-empty and contain no embedded null characters. The
+field's JavaScript type and value select the native setter.
 
 | JavaScript value | Native operation | Notes |
 | --- | --- | --- |
-| `boolean` | `SetBool` | No truthy/falsy coercion. |
-| `number` recognized by V8 as signed `int32` | `SetInt` | Values outside `int32` are not silently narrowed. |
-| other finite `number` within the native `float` range | `SetFloat` | Includes negative zero, fractional numbers, and larger finite numbers; values are narrowed to native single precision. |
-| `string` | `SetString` | Empty strings are valid values; embedded NUL characters are rejected. |
-| unsigned 64-bit `bigint` | `SetUint64` | Must be in `[0n, 18446744073709551615n]`; present only on SDK branches whose `IGameEvent` provides UInt64 accessors. |
+| `boolean` | `SetBool` | Written as a boolean. |
+| `number` recognized by V8 as signed `int32` | `SetInt` | Written as a signed 32-bit integer. |
+| Other finite `number` within the native `float` range | `SetFloat` | Converted to single precision. This includes negative zero, fractions, and integers outside the signed 32-bit range. |
+| `string` | `SetString` | May be empty. Embedded null characters cause an error. |
+| Unsigned 64-bit `bigint` | `SetUint64` | Range is `0n` through `18_446_744_073_709_551_615n` on SDKs with this setter. |
 
-Objects, arrays, functions, symbols, `null`, `undefined`, non-finite numbers and unsupported `bigint` values are rejected. Payload property names must be non-empty strings without embedded NUL characters.
+Other field values cause an exception before the event is fired.
 
 ## `FireEvent`
 
@@ -69,20 +74,45 @@ Objects, arrays, functions, symbols, `null`, `undefined`, non-finite numbers and
 FireEvent(strName, Payload?, bDoNotBroadcast?) -> boolean
 ```
 
-`FireEvent()` requires a non-empty event name without embedded NUL characters and validates the complete payload before handing the event to the engine. The event schema must already be loaded; forced creation does not define an unknown event. It creates the event with forced creation enabled, applies the payload, and calls `IGameEventManager2::FireEvent`. SourceJS owns the created event until that call: failed property enumeration, getters, key/string encoding, validation or C++ unwinding during payload construction release it. A getter or proxy exception stops processing; later properties are not read. The public callback translates C++ exceptions to JavaScript errors without replacing an already pending JavaScript exception. This does not guarantee allocator/OOM recovery or safe use of expired native objects.
+`strName` must be a non-empty string without embedded null characters.
+Load the event schema before firing it. The native binding forces creation
+even when the event has no listener. Omit `Payload` or pass `undefined` to
+leave fields unset. To populate fields, pass a non-array, non-function
+object with the supported types above.
 
-Set `bDoNotBroadcast` to `true` for an event intended only for server-side listeners. Omitting it or passing `undefined` selects `false`; any other supplied value must be an actual boolean. The custom descriptor's `FireEvent()` method uses the same flag rule.
+SourceJS owns the event during payload conversion and frees it if
+enumeration, field access, encoding, or validation fails. A getter or
+proxy exception stops processing and propagates to the caller. The binding
+translates C++ exceptions to JavaScript errors and preserves any pending
+JavaScript exception. On success it hands ownership to the engine and
+returns the engine's boolean result.
 
-Run these resource-writing examples during plugin startup, on the game thread, and reuse loaded schemas. Writing and loading are synchronous; they are not appropriate work for every tick. Unregistering callbacks does not delete the written files or unload the engine schemas.
+Set `bDoNotBroadcast` to `true` for server-only delivery. An omitted or
+`undefined` flag defaults to `false`. Other supplied values must be
+booleans. A custom descriptor's `FireEvent()` method uses the same flag.
 
-This example records an administrative action without broadcasting it to clients:
+Write and load resources synchronously during plugin startup on the game
+thread. Reuse the loaded schemas for subsequent events. Resource files and
+loaded schemas have their own lifetime beyond listener registration.
+
+The example fires a server-only event for an administrative action.
 
 ```js
 const { FireEvent } = require("events");
 const { EventResourceFile } = require("events/resource");
 
-const g_FireAdministrativeActionEvent = () => {
-	const AdminActionResource = new EventResourceFile("sourcejs/documentation/events_admin_action", { EventName: "SourceJSAdminAction", EventVariables: { AdminUserID: "long", Action: "string", Elapsed: "float", Success: "bool" } });
+function FireAdministrativeActionEvent() {
+	const strEventName = "SourceJSAdminAction";
+	const bDoNotBroadcast = true;
+	const AdminActionResource = new EventResourceFile("sourcejs/documentation/events_admin_action", {
+		EventName: strEventName,
+		EventVariables: {
+			AdminUserID: "long",
+			Action: "string",
+			Elapsed: "float",
+			Success: "bool",
+		},
+	});
 	AdminActionResource.WriteEventResourceFile();
 
 	const nLoadedEventCount = AdminActionResource.LoadEventsFromFile();
@@ -90,16 +120,18 @@ const g_FireAdministrativeActionEvent = () => {
 		throw new Error("Could not load the administrative-action resource.");
 	}
 
-	const bAdminActionEventFired = FireEvent("SourceJSAdminAction", { AdminUserID: 7, Action: "reload_plugins", Elapsed: 0.125, Success: true }, true);
-	if (!bAdminActionEventFired) {
+	if (!FireEvent(strEventName, { AdminUserID: 7, Action: "reload_plugins", Elapsed: 0.125, Success: true }, bDoNotBroadcast)) {
 		throw new Error("The engine rejected SourceJSAdminAction.");
 	}
-};
+}
 
-g_FireAdministrativeActionEvent();
+FireAdministrativeActionEvent();
 ```
 
-Use an unsigned `bigint` only after establishing that the selected SDK exposes UInt64 event accessors. The example declares `Sequence` as `local` and always disables broadcast; this is server-only UInt64 data, not a promise that `.res` provides a portable networked UInt64 type. A live callback object exposes `GetEventUInt64` and `SetEventUInt64` when that capability exists:
+Check a live callback object for `GetEventUInt64()` and `SetEventUInt64()`
+before firing an event with an unsigned `bigint`. The example declares
+`Sequence` as `local` in the resource and disables broadcast so the
+UInt64 value stays server-side.
 
 ```js
 const {
@@ -110,16 +142,21 @@ const {
 
 const { EventResourceFile } = require("events/resource");
 
-let g_bUInt64EventAccessSupported = false;
+function VerifyUInt64EventAccess() {
+	const strProbeEventName = "SourceJSCapabilityProbe";
+	const strSequenceEventName = "SourceJSSequence";
+	const unSequence = 18_446_744_073_709_551_615n;
+	const bDoNotBroadcast = true;
+	let bUInt64EventAccessSupported = false;
 
-const g_InspectEventCapabilities = (EventValue) => {
-	g_bUInt64EventAccessSupported = (typeof EventValue.GetEventUInt64 === "function") && (typeof EventValue.SetEventUInt64 === "function");
-};
+	function InspectEventCapabilities(EventValue) {
+		bUInt64EventAccessSupported = (typeof EventValue.GetEventUInt64 === "function") && (typeof EventValue.SetEventUInt64 === "function");
+	}
 
-const g_VerifyUInt64EventAccess = () => {
-	g_bUInt64EventAccessSupported = false;
-
-	const CapabilityResource = new EventResourceFile("sourcejs/documentation/events_capabilities", { EventName: "SourceJSCapabilityProbe", EventVariables: {} }, { EventName: "SourceJSSequence", EventVariables: { Sequence: "local" } });
+	const CapabilityResource = new EventResourceFile(
+		"sourcejs/documentation/events_capabilities",
+		{ EventName: strProbeEventName, EventVariables: {} },
+		{ EventName: strSequenceEventName, EventVariables: { Sequence: "local" } });
 	CapabilityResource.WriteEventResourceFile();
 
 	const nLoadedEventCount = CapabilityResource.LoadEventsFromFile();
@@ -127,20 +164,20 @@ const g_VerifyUInt64EventAccess = () => {
 		throw new Error("Could not load the capability-probe resource.");
 	}
 
-	if (!RegisterEventListener("SourceJSCapabilityProbe", g_InspectEventCapabilities)) {
+	if (!RegisterEventListener(strProbeEventName, InspectEventCapabilities)) {
 		throw new Error("Could not register the capability probe.");
 	}
 
 	let OperationFailure = null;
 	try {
-		if (!FireEvent("SourceJSCapabilityProbe", {}, true)) {
+		if (!FireEvent(strProbeEventName, {}, bDoNotBroadcast)) {
 			throw new Error("Could not fire the capability probe.");
 		}
 	} catch (ErrorValue) {
 		OperationFailure = { Value: ErrorValue };
 	} finally {
 		try {
-			if (!UnregisterEventListener("SourceJSCapabilityProbe", g_InspectEventCapabilities)) {
+			if (!UnregisterEventListener(strProbeEventName, InspectEventCapabilities)) {
 				throw new Error("Could not remove the capability probe.");
 			}
 		} catch (CleanupError) {
@@ -156,16 +193,16 @@ const g_VerifyUInt64EventAccess = () => {
 		throw OperationFailure.Value;
 	}
 
-	if (!g_bUInt64EventAccessSupported) {
+	if (!bUInt64EventAccessSupported) {
 		throw new Error("The selected SDK does not expose UInt64 event values.");
 	}
 
-	if (!FireEvent("SourceJSSequence", { Sequence: 18446744073709551615n }, true)) {
+	if (!FireEvent(strSequenceEventName, { Sequence: unSequence }, bDoNotBroadcast)) {
 		throw new Error("The engine rejected the UInt64 event payload.");
 	}
-};
+}
 
-g_VerifyUInt64EventAccess();
+VerifyUInt64EventAccess();
 ```
 
 ## `RegisterEventListener` and `UnregisterEventListener`
@@ -175,15 +212,28 @@ RegisterEventListener(strEventName, Callback) -> boolean
 UnregisterEventListener(strEventName, Callback) -> boolean
 ```
 
-`RegisterEventListener()` adds a callback owned by the current plugin context. The first callback group for an event name requires the live manager and installs one native engine listener; additional callbacks share that listener without querying the manager again. Each registration creates a JavaScript wrapper passed to the native registration, so registering the same JavaScript function more than once creates separate registrations.
+`RegisterEventListener()` gives the current plugin context one subscription.
+The first subscription for an event name attaches to the native event manager.
+Additional callbacks share that engine listener. Every registration creates
+its own wrapper, so reusing a function creates separate subscriptions.
 
-`UnregisterEventListener()` requires the same function object passed to `RegisterEventListener()`. It removes the first matching registration and returns `false` when no matching registration exists; call it once per repeated registration. Successfully removing the last callback rebuilds the native listener set so the engine no longer dispatches that event to the runtime. A rejected rebuild returns `false`, while native C++ failures can throw; restoring engine delivery after a failed rebuild is best-effort, not a transactional guarantee.
+Pass the original function to `UnregisterEventListener()` once for each
+subscription you want to remove. It removes the first match and returns
+`false` if none exists. Removing the last callback rebuilds the native
+listener set. A rejected rebuild returns `false` and attempts to restore
+the previous subscriptions. Native exceptions can propagate.
 
-Both functions reject an event name containing an embedded NUL character with `Error` before native registration or removal. The engine consumes a null-terminated name; rejecting NUL prevents a truncated name from disagreeing with the runtime's listener key. Preserve exact engine names such as `player_death`; this validation does not rename them.
+Both functions require a non-empty event name. Use the engine's exact
+spelling, such as `player_death`. Embedded null characters raise `Error`
+before the name reaches the engine's null-terminated interface.
 
-If registration returns `false` or throws, its JavaScript wrapper is discarded without removing other successful registrations, including one created reentrantly during that call. Failed unregistration keeps the wrapper available for a retry. Successfully removing the final registration also releases the JavaScript bookkeeping for that event name. The JavaScript package wrappers do not catch or rewrite errors reported by the native calls.
+If registration returns `false` or throws, SourceJS discards that call's
+wrapper and retains other successful registrations, including reentrant
+ones. A failed removal retains the wrapper so you can retry it. Successful
+removal of the last registration clears the JavaScript bookkeeping.
 
-The following workflow validates and enriches a server-only custom event while it is live. Disabling client broadcast does not make it a private plugin message: other server-side engine listeners can still observe it.
+The example enriches a live custom event. Other server-side engine listeners
+can observe the event even when client broadcast is disabled.
 
 ```js
 const {
@@ -194,7 +244,9 @@ const {
 const { GetGlobalVariables } = require("globals");
 const { EventResourceFile } = require("events/resource");
 
-const g_VerifyRoundMetricEvent = () => {
+function VerifyRoundMetricEvent() {
+	const strEventName = "SourceJSRoundMetric";
+	const bDoNotBroadcast = true;
 	let ObservedRoundMetric = null;
 
 	const strActiveMapName = GetGlobalVariables().MapName;
@@ -202,13 +254,13 @@ const g_VerifyRoundMetricEvent = () => {
 		throw new Error("The event example requires an active map.");
 	}
 
-	const ValidateRoundMetricEvent = (EventValue) => {
-		if (EventValue.EventName !== "SourceJSRoundMetric") {
+	function ValidateRoundMetricEvent(EventValue) {
+		if (EventValue.EventName !== strEventName) {
 			throw new Error(`Received an unexpected event: ${EventValue.EventName}.`);
 		}
 
 		if ((typeof EventValue.Address !== "bigint") || (EventValue.Address <= 0n)) {
-			throw new Error("The engine event has no positive BigInt address.");
+			throw new Error("The engine event has no positive bigint address.");
 		}
 
 		const nRound = EventValue.GetEventInteger("Round", -1);
@@ -236,10 +288,24 @@ const g_VerifyRoundMetricEvent = () => {
 			throw new Error("Could not normalize the completed field.");
 		}
 
-		ObservedRoundMetric = { Empty: EventValue.IsEventEmpty(), Local: EventValue.Local, Reliable: EventValue.Reliable, Round: EventValue.GetEventInteger("Round"), MapName: EventValue.GetEventString("Map") };
-	};
+		ObservedRoundMetric = {
+			Empty: EventValue.IsEventEmpty(),
+			Local: EventValue.Local,
+			Reliable: EventValue.Reliable,
+			Round: EventValue.GetEventInteger("Round"),
+			MapName: EventValue.GetEventString("Map"),
+		};
+	}
 
-	const RoundMetricResource = new EventResourceFile("sourcejs/documentation/events_round_metric", { EventName: "SourceJSRoundMetric", EventVariables: { Completed: "bool", Duration: "float", Map: "string", Round: "long" } });
+	const RoundMetricResource = new EventResourceFile("sourcejs/documentation/events_round_metric", {
+		EventName: strEventName,
+		EventVariables: {
+			Completed: "bool",
+			Duration: "float",
+			Map: "string",
+			Round: "long",
+		},
+	});
 	RoundMetricResource.WriteEventResourceFile();
 
 	const nLoadedEventCount = RoundMetricResource.LoadEventsFromFile();
@@ -247,13 +313,13 @@ const g_VerifyRoundMetricEvent = () => {
 		throw new Error("Could not load the round-metric resource.");
 	}
 
-	if (!RegisterEventListener("SourceJSRoundMetric", ValidateRoundMetricEvent)) {
+	if (!RegisterEventListener(strEventName, ValidateRoundMetricEvent)) {
 		throw new Error("Could not register SourceJSRoundMetric.");
 	}
 
 	let OperationFailure = null;
 	try {
-		if (!FireEvent("SourceJSRoundMetric", { Completed: true, Duration: 83.75, Map: strActiveMapName, Round: 3 }, true)) {
+		if (!FireEvent(strEventName, { Completed: true, Duration: 83.75, Map: strActiveMapName, Round: 3 }, bDoNotBroadcast)) {
 			throw new Error("Could not fire SourceJSRoundMetric.");
 		}
 
@@ -264,7 +330,7 @@ const g_VerifyRoundMetricEvent = () => {
 		OperationFailure = { Value: ErrorValue };
 	} finally {
 		try {
-			if (!UnregisterEventListener("SourceJSRoundMetric", ValidateRoundMetricEvent)) {
+			if (!UnregisterEventListener(strEventName, ValidateRoundMetricEvent)) {
 				throw new Error("Could not remove SourceJSRoundMetric.");
 			}
 		} catch (CleanupError) {
@@ -279,49 +345,59 @@ const g_VerifyRoundMetricEvent = () => {
 	if (OperationFailure !== null) {
 		throw OperationFailure.Value;
 	}
-};
+}
 
-g_VerifyRoundMetricEvent();
+VerifyRoundMetricEvent();
 ```
 
 ## Live `GameEvent` object
 
-Each callback receives a live view over the same native `IGameEvent` currently being dispatched.
+SourceJS creates a view for each callback in the dispatch snapshot. All
+views refer to the same native `IGameEvent`, so later callbacks can observe
+writes made by earlier ones.
 
-View fields, installed methods and private callback metadata are created as checked own properties. Inherited setters and non-writable inherited properties do not intercept construction; this does not extend the native event's lifetime.
+SourceJS defines fields, methods, and callback metadata as own properties.
+This keeps view construction independent of inherited property descriptors.
 
 ### Fields
 
 | Field | Type | Behavior |
 | --- | --- | --- |
-| `EventName` | `string` | Event name captured for this callback object. |
-| `Reliable` | `boolean` | Result of `IGameEvent::IsReliable()`. |
-| `Local` | `boolean` | Result of `IGameEvent::IsLocal()`. |
-| `Address` | `bigint` | Borrowed native address as a lossless integer; it is metadata, not an ownership transfer. |
+| `EventName` | `string` | Name captured when the view is created. |
+| `Reliable` | `boolean` | Snapshot of `IGameEvent::IsReliable()`. |
+| `Local` | `boolean` | Snapshot of `IGameEvent::IsLocal()`. |
+| `Address` | `bigint` | Native address borrowed for this dispatch, represented as a lossless integer. |
 
-These captured metadata fields remain readable if the JavaScript object is retained. The saved `bigint` remains ordinary JavaScript data, but the view's native borrow ends with the runtime's dispatch. This is not a promise about when the engine destroys the event; never dereference that address later.
+The captured metadata remains readable on a retained JavaScript object.
+Use the borrowed address only during dispatch.
 
 ### Methods
 
 | Method | Signature | Result | Strict contract |
 | --- | --- | --- | --- |
-| `IsEventEmpty` | `IsEventEmpty(strKey?)` | `boolean` | With no key, query the event; with a key, require a non-empty string. |
+| `IsEventEmpty` | `IsEventEmpty(strKey?)` | `boolean` | Omit the key or pass `undefined` to query the whole event. |
 | `GetEventBoolean` | `GetEventBoolean(strKey, bDefaultValue?)` | `boolean` | `bDefaultValue` must be a boolean. |
 | `GetEventInteger` | `GetEventInteger(strKey, nDefaultValue?)` | `number` | `nDefaultValue` must be an `int32`. |
-| `GetEventUInt64` | `GetEventUInt64(strKey, unDefaultValue?)` | `bigint` | Omitted when the selected SDK has no UInt64 accessors; the optional default must be an unsigned 64-bit `bigint`. |
-| `GetEventFloat` | `GetEventFloat(strKey, dblDefaultValue?)` | `number` | Default must be finite and fit native `float`; the native result is returned without a finiteness check. |
+| `GetEventUInt64` | `GetEventUInt64(strKey, unDefaultValue?)` | `bigint` | Available when the SDK has both UInt64 accessors. The default must be an unsigned 64-bit `bigint`. |
+| `GetEventFloat` | `GetEventFloat(strKey, dblDefaultValue?)` | `number` | Default must be finite and fit native `float`. A native result may be non-finite. |
 | `GetEventString` | `GetEventString(strKey, strDefaultValue?)` | `string` | Default must be a string. |
 | `SetEventBoolean` | `SetEventBoolean(strKey, bValue)` | `true` | Require an exact boolean. |
 | `SetEventInteger` | `SetEventInteger(strKey, nValue)` | `true` | Require an `int32`. |
-| `SetEventUInt64` | `SetEventUInt64(strKey, unValue)` | `true` | Omitted with the UInt64 getter; require an unsigned 64-bit `bigint`. |
+| `SetEventUInt64` | `SetEventUInt64(strKey, unValue)` | `true` | Available with the UInt64 getter. Require an unsigned 64-bit `bigint`. |
 | `SetEventFloat` | `SetEventFloat(strKey, dblValue)` | `true` | Require a finite value in native `float` range. |
 | `SetEventString` | `SetEventString(strKey, strValue)` | `true` | Require a string. |
 
-Keys and string defaults/values must not contain embedded NUL (`\0`). The Source SDK consumes C strings, so these inputs are rejected rather than silently truncated; empty string values remain valid.
+Provide non-empty keys and omit embedded null characters (`\0`) from keys,
+string defaults, and string values. Empty string values and defaults are
+valid.
 
-Typed getter defaults use argument presence: omission selects `false`, `0`, `0n`, or `""` as appropriate, but explicit `undefined` is rejected. This differs from the broadcast flag and from `IsEventEmpty(undefined)`, which uses the no-key query. Float defaults are narrowed to native single precision.
+Omit a typed getter's default to use `false`, `0`, `0n`, or `""`, according
+to the field type. An explicit `undefined` raises an error. Float defaults
+are converted to native single precision.
 
-Read and mutate the view synchronously during dispatch. Its token remains active across the current runtime's callback snapshot and expires when that dispatch finishes, not immediately when the first callback returns. Calling a typed method after dispatch ends throws instead of dereferencing a stale native event:
+Read and mutate the view synchronously during dispatch. The token stays
+active across the current callback snapshot and expires at the end of
+dispatch. A method call after expiry throws.
 
 ```js
 const {
@@ -332,18 +408,22 @@ const {
 
 const { EventResourceFile } = require("events/resource");
 
-const g_VerifyGameEventLifecycle = () => {
+function VerifyGameEventLifecycle() {
+	const strEventName = "SourceJSLifecycleProbe";
+	const strPhaseKey = "Phase";
+	const strExpectedPhase = "live";
+	const bDoNotBroadcast = true;
 	let RetainedGameEvent = null;
 
-	const RetainGameEventForLifecycleCheck = (EventValue) => {
-		RetainedGameEvent = EventValue;
-
-		if (EventValue.GetEventString("Phase") !== "live") {
+	function RetainGameEventForLifecycleCheck(EventValue) {
+		if (EventValue.GetEventString(strPhaseKey) !== strExpectedPhase) {
 			throw new Error("Unexpected event phase.");
 		}
-	};
 
-	const LifecycleResource = new EventResourceFile("sourcejs/documentation/events_lifecycle", { EventName: "SourceJSLifecycleProbe", EventVariables: { Phase: "string" } });
+		RetainedGameEvent = EventValue;
+	}
+
+	const LifecycleResource = new EventResourceFile("sourcejs/documentation/events_lifecycle", { EventName: strEventName, EventVariables: { Phase: "string" } });
 	LifecycleResource.WriteEventResourceFile();
 
 	const nLoadedEventCount = LifecycleResource.LoadEventsFromFile();
@@ -351,20 +431,20 @@ const g_VerifyGameEventLifecycle = () => {
 		throw new Error("Could not load the lifecycle-probe resource.");
 	}
 
-	if (!RegisterEventListener("SourceJSLifecycleProbe", RetainGameEventForLifecycleCheck)) {
+	if (!RegisterEventListener(strEventName, RetainGameEventForLifecycleCheck)) {
 		throw new Error("Could not register the lifecycle probe.");
 	}
 
 	let OperationFailure = null;
 	try {
-		if (!FireEvent("SourceJSLifecycleProbe", { Phase: "live" }, true)) {
+		if (!FireEvent(strEventName, { Phase: strExpectedPhase }, bDoNotBroadcast)) {
 			throw new Error("Could not fire the lifecycle probe.");
 		}
 	} catch (ErrorValue) {
 		OperationFailure = { Value: ErrorValue };
 	} finally {
 		try {
-			if (!UnregisterEventListener("SourceJSLifecycleProbe", RetainGameEventForLifecycleCheck)) {
+			if (!UnregisterEventListener(strEventName, RetainGameEventForLifecycleCheck)) {
 				throw new Error("Could not remove the lifecycle probe.");
 			}
 		} catch (CleanupError) {
@@ -380,24 +460,31 @@ const g_VerifyGameEventLifecycle = () => {
 		throw OperationFailure.Value;
 	}
 
-	if ((RetainedGameEvent === null) || (RetainedGameEvent.EventName !== "SourceJSLifecycleProbe")) {
+	if ((RetainedGameEvent === null) || (RetainedGameEvent.EventName !== strEventName)) {
 		throw new Error("Detached metadata was not retained.");
 	}
 
 	try {
-		RetainedGameEvent.GetEventString("Phase");
-		throw new Error("A detached event unexpectedly remained callable.");
+		RetainedGameEvent.GetEventString(strPhaseKey);
 	} catch (ErrorValue) {
 		if (!String(ErrorValue.message).includes("after its callback has returned")) {
 			throw ErrorValue;
 		}
-	}
-};
 
-g_VerifyGameEventLifecycle();
+		return;
+	}
+
+	throw new Error("A detached event unexpectedly remained callable.");
+}
+
+VerifyGameEventLifecycle();
 ```
 
-Setter calls mutate the native event itself. Later SourceJS callbacks in the same dispatch observe those writes. Registration changes affect future dispatches, not the callback snapshot already being processed. Ordinary listener exceptions are logged by the runtime and do not become `FireEvent()` exceptions or prove engine failure; track an explicit observed result when callback success matters. Engine listeners outside SourceJS may run before or after SourceJS, so do not use cross-system listener ordering as a protocol.
+Registration changes take effect on future dispatches. SourceJS logs
+listener exceptions separately from the native firing result. Record an
+explicit observation when you need to verify callback success, as the
+example does after checking `Phase`. The engine determines when listeners
+outside SourceJS run.
 
 ## `CreateCustomEvent`
 
@@ -410,15 +497,28 @@ CreateCustomEvent(strName, Variables?) -> {
 }
 ```
 
-`CreateCustomEvent()` returns a reusable descriptor, not a native event allocation. It exposes `EventName`, `EventVariables`, `EventResourceText`, and `FireEvent`. `EventVariables` references the object supplied by the caller, and `EventResourceText` is initialized once when the descriptor is created. Calling `FireEvent()` builds a fresh payload from the current variable defaults, applies overrides, and delegates to the real native `FireEvent()` operation. Call it on the descriptor: it reads the receiver's current `EventName` and `EventVariables`, so an extracted standalone call is not equivalent. Replacing these fields changes later firing but does not regenerate the creation-time `EventResourceText`.
+`CreateCustomEvent()` builds a reusable descriptor. `Variables` is an
+object of field definitions and defaults to `{}` when omitted or
+`undefined`. `EventVariables` keeps the supplied object by reference.
+`EventResourceText` captures the schema at creation time.
 
-A variable definition can be:
+Call `FireEvent()` as a method of the descriptor. It reads the receiver's
+current `EventName` and `EventVariables`, builds a fresh payload with any
+overrides, and returns the native firing result as a boolean. Replacing
+descriptor fields changes subsequent firing. Regenerate the resource
+separately when you change the schema.
 
-- a type string such as `"long"` or `"string"`, which declares a resource type without a default;
-- an object with `Type` and optional `DefaultValue`;
-- a literal default value, whose type is inferred.
+The common field-definition forms are:
 
-This example keeps defaults live while treating the generated resource text as a creation-time snapshot:
+- A type string such as `"long"` declares a resource field without a payload
+  default.
+- An object with `Type` and optional `DefaultValue` sets the type explicitly.
+  Use this form for a string default.
+- A boolean or number can serve as a literal default. The resource type is
+  inferred. An object with only `DefaultValue` also uses type inference.
+
+The example updates a live default and verifies that the resource text
+still reflects the original schema.
 
 ```js
 const {
@@ -429,7 +529,8 @@ const {
 const { GetGlobalVariables } = require("globals");
 const { EventResourceFile } = require("events/resource");
 
-const g_VerifyCustomEventDefaults = () => {
+function VerifyCustomEventDefaults() {
+	const bDoNotBroadcast = true;
 	const RoundSummaryEventVariables = {
 		Active: { Type: "bool", DefaultValue: true },
 		Duration: { Type: "float", DefaultValue: 0.0 },
@@ -437,16 +538,17 @@ const g_VerifyCustomEventDefaults = () => {
 		UserID: { Type: "long", DefaultValue: 0 },
 	};
 	const RoundSummaryCustomEvent = CreateCustomEvent("SourceJSRoundSummary", RoundSummaryEventVariables);
-	const strOriginalRoundSummaryEventResourceText = RoundSummaryCustomEvent.EventResourceText;
+	const strOriginalResourceText = RoundSummaryCustomEvent.EventResourceText;
 	const strActiveMapName = GetGlobalVariables().MapName;
-	let strReceivedMapName = null;
 	if (!strActiveMapName) {
 		throw new Error("The custom-event example requires an active map.");
 	}
 
-	const ReceiveRoundSummaryEvent = (EventValue) => {
+	let strReceivedMapName = null;
+
+	function ReceiveRoundSummaryEvent(EventValue) {
 		strReceivedMapName = EventValue.GetEventString("Map");
-	};
+	}
 
 	const RoundSummaryResource = new EventResourceFile("sourcejs/documentation/events_round_summary", RoundSummaryCustomEvent);
 	RoundSummaryResource.WriteEventResourceFile();
@@ -463,7 +565,7 @@ const g_VerifyCustomEventDefaults = () => {
 	let OperationFailure = null;
 	try {
 		RoundSummaryEventVariables.Map.DefaultValue = strActiveMapName;
-		if (!RoundSummaryCustomEvent.FireEvent({ Duration: 91.5, UserID: 12 }, true)) {
+		if (!RoundSummaryCustomEvent.FireEvent({ Duration: 91.5, UserID: 12 }, bDoNotBroadcast)) {
 			throw new Error("Could not fire the custom round summary.");
 		}
 	} catch (ErrorValue) {
@@ -490,12 +592,13 @@ const g_VerifyCustomEventDefaults = () => {
 		throw new Error("The current variable default was not used.");
 	}
 
-	if (RoundSummaryCustomEvent.EventResourceText !== strOriginalRoundSummaryEventResourceText) {
+	RoundSummaryEventVariables.Revision = "long";
+	if (RoundSummaryCustomEvent.EventResourceText !== strOriginalResourceText) {
 		throw new Error("EventResourceText unexpectedly changed after creation.");
 	}
-};
+}
 
-g_VerifyCustomEventDefaults();
+VerifyCustomEventDefaults();
 ```
 
 ## `CreateEventPayload`
@@ -504,37 +607,55 @@ g_VerifyCustomEventDefaults();
 CreateEventPayload(Variables?, Overrides?) -> object
 ```
 
-`CreateEventPayload()` creates a new plain object. It reads each descriptor object's `DefaultValue` through ordinary property lookup, including inherited properties, copies a non-`undefined` default or a literal default, skips type-only string definitions, and then applies overrides. Only own enumerable string-keyed entries in `Variables` and `Overrides` are processed; non-enumerable and symbol-keyed entries are ignored. Indexed keys are preserved as string property names.
+`CreateEventPayload()` builds a plain object. Omitted or `undefined`
+`Variables` and `Overrides` default to `{}`. The function reads own
+enumerable string-keyed entries from both input objects and represents
+array-index keys as strings.
 
-Copied values become own writable, enumerable, configurable data properties. A key such as `__proto__` does not change the payload's prototype, and inherited setters are not invoked. If property enumeration or a getter throws, the original exception propagates immediately: later entries are not read and no partial payload is returned.
+For each object definition, it looks up `DefaultValue` using ordinary
+property access, including inherited values, and copies it when defined.
+Non-object, non-string definitions supply literal defaults. A type-only
+string adds no field. Overrides are applied last.
 
-The private default-reading helper also retains an existing JavaScript exception during C++ unwinding. The public `CreateEventPayload` callback translates C++ exceptions to JavaScript errors and does not publish a partial payload. This is not an allocator/OOM recovery guarantee.
+Copied values create own writable, enumerable, configurable data properties,
+including keys like `__proto__`. This preserves the new object's prototype.
+An exception during enumeration or property lookup aborts assembly and
+propagates before the payload is returned. The native binding translates
+C++ exceptions while preserving a pending JavaScript exception.
 
-Use it when several operations need the exact payload that a custom descriptor would fire:
+Use it to assemble the same payload a custom descriptor would pass to
+`FireEvent()`.
 
 ```js
 const { CreateEventPayload } = require("events");
 
-const g_VerifyEventPayloadAssembly = () => {
+function VerifyEventPayloadAssembly() {
+	const strExpectedReason = "round_end";
+	const unExpectedScore = 4;
+	const nExpectedTeam = 2;
 	const WinningTeamEventVariables = {
-		Reason: { Type: "string", DefaultValue: "round_end" },
+		Reason: { Type: "string", DefaultValue: strExpectedReason },
 		Score: { Type: "long", DefaultValue: 0 },
 		Team: "long",
 	};
-	const WinningTeamEventPayload = CreateEventPayload(WinningTeamEventVariables, { Score: 4, Team: 2 });
-	if ((WinningTeamEventPayload.Reason !== "round_end") || (WinningTeamEventPayload.Score !== 4) || (WinningTeamEventPayload.Team !== 2)) {
+
+	const DefaultEventPayload = CreateEventPayload(WinningTeamEventVariables);
+	if (Object.hasOwn(DefaultEventPayload, "Team")) {
+		throw new Error("The type-only team definition unexpectedly supplied a default.");
+	}
+
+	const WinningTeamEventPayload = CreateEventPayload(WinningTeamEventVariables, { Score: unExpectedScore, Team: nExpectedTeam });
+	if ((WinningTeamEventPayload.Reason !== strExpectedReason) || (WinningTeamEventPayload.Score !== unExpectedScore) || !Object.hasOwn(WinningTeamEventPayload, "Team") || (WinningTeamEventPayload.Team !== nExpectedTeam)) {
 		throw new Error("The event payload was not assembled correctly.");
 	}
+}
 
-	if (Object.hasOwn(WinningTeamEventVariables, "Team") && !Object.hasOwn(WinningTeamEventPayload, "Team")) {
-		throw new Error("The explicit team override was lost.");
-	}
-};
-
-g_VerifyEventPayloadAssembly();
+VerifyEventPayloadAssembly();
 ```
 
-The result has independent top-level bindings. Later assignments to it do not rewrite descriptor defaults, but object-valued defaults and overrides retain their references rather than being deep-cloned. A payload can contain values that `FireEvent()` subsequently rejects; assembly is not native event validation.
+The result has independent top-level properties and shares object-valued
+defaults and overrides by reference. `FireEvent()` validates native field
+types when it consumes the assembled payload.
 
 ## `CreateEventResourceText`
 
@@ -542,73 +663,96 @@ The result has independent top-level bindings. Later assignments to it do not re
 CreateEventResourceText(strName, Variables?) -> string
 ```
 
-`CreateEventResourceText()` renders one Valve game-event resource block. It preserves own enumerable string-key property order, excludes inherited and non-enumerable properties and symbol keys, escapes quotes and backslashes, and requires exact supported event-variable types. It is not a full resource-grammar or event-name sanitizer: use trusted engine-valid names without NUL characters or line breaks. The function does not write or load a file; [`events/resource`](events-resource.md) owns those operations.
+`CreateEventResourceText()` renders a single Valve game-event resource
+block. Supply a non-empty event name and an optional `Variables` object.
+The output uses the order of its own enumerable string keys and escapes
+quotes and backslashes. Use engine-valid event and field names without
+embedded null characters or line breaks.
+
+Supported resource types are `bool`, `byte`, `short`, `long`, `float`,
+`string`, `local`, and `wstring`. Use the helpers in
+[`events/resource`](events-resource.md) to write and load resource files.
 
 ```js
 const { CreateEventResourceText } = require("events");
 
-const g_VerifyEventResourceText = () => {
-	const strObjectiveEventResourceText = CreateEventResourceText("SourceJSObjective", {
+function VerifyEventResourceText() {
+	const strEventName = "SourceJSObjective";
+	const strResourceText = CreateEventResourceText(strEventName, {
 		Completed: { Type: "bool", DefaultValue: false },
 		Label: { Type: "string", DefaultValue: "objective" },
 		Progress: { Type: "float", DefaultValue: 0.0 },
 	});
-	if (!strObjectiveEventResourceText.includes('"SourceJSObjective"') || !strObjectiveEventResourceText.includes('"Completed"\t"bool"') || !strObjectiveEventResourceText.includes('"Progress"\t"float"')) {
+	if (!strResourceText.includes(`"${strEventName}"`)
+		|| !strResourceText.includes('"Completed"\t"bool"')
+		|| !strResourceText.includes('"Label"\t"string"')
+		|| !strResourceText.includes('"Progress"\t"float"')) {
 		throw new Error("The generated game-event resource is incomplete.");
 	}
-};
+}
 
-g_VerifyEventResourceText();
+VerifyEventResourceText();
 ```
 
 ## Plugin lifecycle
 
-For long-lived registrations, keep callback identities at module scope and explicitly unregister them. Short-lived operations can use local callbacks with `try`/`finally`, as above. The runtime calls the case-sensitive SourceJS-owned lifecycle export `Unload`; no lowercase alias is installed, and `UnloadPlugin` is not a recognized replacement. SourceJS removes remaining game-event callbacks when a plugin context is destroyed, but explicit cleanup makes reload behavior deterministic and lets failures surface immediately.
+Keep long-lived callback functions at module scope so the `Unload` export
+can unregister the same objects. Use that exact export spelling. SourceJS
+also removes remaining game-event callbacks when it destroys the plugin
+context. Use local callbacks with `try`/`finally` for operations that end
+before plugin unload.
 
 ```js
 const { RegisterEventListener, UnregisterEventListener } = require("events");
 const { LogInfo } = require("loggers");
 
-const g_LogPlayerDisconnectEvent = (EventValue) => {
+const g_strDisconnectEventName = "player_disconnect";
+
+function LogPlayerDisconnectEvent(EventValue) {
 	const strPlayerName = EventValue.GetEventString("name", "unknown");
 	const strDisconnectReason = EventValue.GetEventString("reason", "no reason supplied");
 	LogInfo(`PlayerDisconnect PlayerName=${JSON.stringify(strPlayerName)} Reason=${JSON.stringify(strDisconnectReason)}`);
-};
+}
 
-if (!RegisterEventListener("player_disconnect", g_LogPlayerDisconnectEvent)) {
+function UnloadPlugin() {
+	if (!UnregisterEventListener(g_strDisconnectEventName, LogPlayerDisconnectEvent)) {
+		throw new Error("Could not unregister player_disconnect.");
+	}
+}
+
+if (!RegisterEventListener(g_strDisconnectEventName, LogPlayerDisconnectEvent)) {
 	throw new Error("Could not register player_disconnect.");
 }
 
-const g_UnloadPlugin = () => {
-	if (!UnregisterEventListener("player_disconnect", g_LogPlayerDisconnectEvent)) {
-		throw new Error("Could not unregister player_disconnect.");
-	}
-};
-
-module.exports = { Unload: g_UnloadPlugin };
+module.exports = { Unload: UnloadPlugin };
 ```
 
-Each plugin has its own V8 context and owns its callback registrations. Ownership is isolated, but engine event dispatch is shared: callbacks in other plugins can observe the same event. Use the serialized internal channel from [`plugins/bus`](plugins-bus.md) for explicit cross-plugin messages rather than treating an engine event as private delivery.
+Registrations belong to each plugin's V8 context. Callbacks in several
+plugins can observe the same engine event. Use [`plugins/bus`](plugins-bus.md)
+for explicit cross-plugin messages.
 
-The examples retain any event-operation failure until listener cleanup has been attempted. If both fail, they throw `AggregateError` with the original operation failure followed by the cleanup failure. A cleanup failure does not mean the registration was removed; report it and resolve the remaining ownership before reusing that plugin state.
+The short-lived examples attempt cleanup after an event-operation failure.
+If cleanup also fails, `AggregateError` lists the original failure first
+and the cleanup failure second. A failed cleanup can leave the subscription
+active, so resolve it before reusing the plugin state.
 
 ## Errors and common mistakes
 
-- Native event names, typed getter/setter keys, and payload keys passed to `FireEvent` must be non-empty strings. SourceJS does not call `String(value)` for these inputs; payload assembly itself is not event validation.
-- Non-`undefined` `Payload`, `Variables`, and `Overrides` arguments must be non-array, non-function objects. `null`, arrays, and functions are rejected.
-- `UnregisterEventListener()` compares callback identity. A new function with the same source text is a different callback and will not unregister the original.
-- `RegisterEventListener()` and `UnregisterEventListener()` return native lifecycle success. Check the result instead of assuming the engine listener was installed or rebuilt.
-- Do not call a retained `GameEvent` method after synchronous dispatch finishes. Copy only the scalar values needed later.
-- Do not convert `Address` to `number` or pass a formatted string as a native address, and do not dereference it after dispatch finishes. It exposes a borrowed native address as `bigint`; the engine owns the event.
-- Do not assume UInt64 methods exist on every SDK. Test the method itself and keep `bigint` payloads behind the same capability check.
-- `bDoNotBroadcast` does not cancel an event. It prevents client broadcast while server-side listener dispatch still occurs.
-- `events` observes events after the engine starts dispatching them. Use [`memory/hooks/events`](memory-hooks-events.md) when the original `FireEvent` call must be blocked, its arguments replaced, or its Detours trampoline invoked.
+- Provide actual strings for event names and typed event keys. These
+  arguments require string values even if a number could be formatted as one.
+- Pass plain field records for `Variables` and `Overrides`. The binding
+  accepts `undefined` for omission and rejects `null`, arrays, and functions.
+- Keep a borrowed `Address` as a `bigint` when passing it to a native-address
+  API during dispatch. Converting it to `number` can lose precision.
 
 ## Related modules
 
-- [`events/custom`](events-custom.md): provides custom-event operations without listener functions; unlike the root wrapper, it also initializes `Name`, `Variables`, `ResourceText`, and `Fire` convenience fields on each custom descriptor. They are initial value/function-reference copies, not synchronized accessors.
-- [`events/listener`](events-listener.md): exposes only `FireEvent`, `RegisterEventListener`, and `UnregisterEventListener` for listener-focused code.
-- [`events/manager`](events-manager.md): adds managed callback ownership and JSON dispatch helpers.
-- [`events/resource`](events-resource.md): owns ordered resource descriptors, file writes, and engine resource loading.
-- [`events/variable`](events-variable.md): owns typed variable descriptors and coercion helpers.
-- [`memory/hooks/events`](memory-hooks-events.md): owns pre-fire Detours interception and raw native event addresses.
+- Use [`events/custom`](events-custom.md) for descriptor and payload helpers.
+  Custom descriptors from that module also copy the initial values of
+  `EventName`, `EventVariables`, `EventResourceText`, and `FireEvent` into
+  `Name`, `Variables`, `ResourceText`, and `Fire`.
+- Use [`events/listener`](events-listener.md) for firing and listener operations.
+- Use [`events/manager`](events-manager.md) for managed subscriptions and local JSON dispatch.
+- Use [`events/resource`](events-resource.md) to compose and load ordered resource files.
+- Use [`events/variable`](events-variable.md) for typed descriptors and coercion.
+- Use [`memory/hooks/events`](memory-hooks-events.md) for pre-fire interception.

@@ -1,15 +1,13 @@
 # `require("translations")`
 
-> Warning: this page documents the complete low-level translation module, including process-wide state and
-> filesystem side effects. Use the table of contents to review the relevant contract before calling it from a plugin.
+Use the contents to find language lookup, phrase selection or file
+operations. The native module parses the runtime language registry and
+SourceJS phrase files. It also exposes the server-wide default language
+and operations that can create files.
 
-`translations` parses the runtime language registry and SourceJS phrase files directly in native code. Use it for
-one-shot language resolution, raw file inspection, phrase selection, and token formatting when the higher-level
-translation classes are unnecessary.
-
-The package file is `packages/sourcejs/translations.js`. It returns the plugin context's native
-`sourcejs.translations` object by identity. It does not aggregate `translations/manager` or `translations/strings`,
-cache parsed files in JavaScript, provide aliases, or install a fallback implementation.
+`packages/sourcejs/translations.js` exports the plugin context's native
+`sourcejs.translations` object directly. Use it for one-shot lookups, file
+inspection and token formatting.
 
 ## Contents
 
@@ -43,38 +41,42 @@ const {
 } = require("translations");
 ```
 
-Valid language and file lookups parse current filesystem state on each call. `FormatText()` is the only export that performs
-no language-file or phrase-file access.
+Language and file lookups parse current files on each call. Loading the
+module alone leaves the language registry unread. `FormatText()` performs
+no language or phrase file access of its own.
 
-These calls are synchronous on the JavaScript caller/game thread, not worker requests. They take no request `Options` or
-`Callback`; filesystem work and token-value getters/conversions can delay that thread. Requiring the facade alone does not
-read the language registry.
+Calls run synchronously on the JavaScript caller thread, normally the game
+thread. Filesystem work and token getters or conversions can block that
+thread.
 
 ## Exports
 
 | Export | Result |
 | --- | --- |
 | `GetLanguages()` | Fresh language-registry record. |
-| `GetLanguage(strLanguageAlias)` | Registered normalized short name or `null`. |
+| `GetLanguage(strLanguageAlias)` | Registered short code or `null` for an unresolved alias. |
 | `GetDefaultLanguage()` | Current process-wide default short name. |
-| `SetDefaultLanguage(strLanguageAlias)` | Installs a process-wide default override and returns `true`. |
-| `GetFallbackLanguage()` | Fallback short name, currently always `en`. |
+| `SetDefaultLanguage(strLanguageAlias)` | Sets a process-wide override and returns `true`. Throws if the alias cannot be resolved. |
+| `GetFallbackLanguage()` | Fallback short code, `en`. |
 | `LoadFile(strTranslationFilePath)` | Fresh parsed translation-file record. |
 | `GetPhraseKeys(strTranslationFilePath)` | Fresh sorted phrase-key array. |
 | `GetPhrase(strTranslationFilePath, strPhraseKey)` | Fresh phrase record or `null`. |
-| `HasPhrase(strTranslationFilePath, strPhraseKey, strRequestedLanguageAlias?)` | Phrase membership; with a language string, exact resolved-language membership. |
-| `GetText(strTranslationFilePath, strPhraseKey, strRequestedLanguageAlias?, ReplacementTokens?)` | Selected phrase text after token replacement. |
+| `HasPhrase(strTranslationFilePath, strPhraseKey, strRequestedLanguageAlias?)` | Tests whether a phrase exists. With a language string, checks the resolved language without falling back. |
+| `GetText(strTranslationFilePath, strPhraseKey, strRequestedLanguageAlias?, ReplacementTokens?)` | Returns the selected text after token replacement. Throws when no phrase text can be selected. |
 | `FormatText(strMessageTemplate, ReplacementValues?)` | Arbitrary text after replacing own enumerable string `{Token}` names. |
 
-There is no `default` export, reset operation, cached file object, or higher-level class on this module.
+See [Default Language](#default-language) for the override lifetime and
+[Translation Files](#translation-files) for file side effects.
 
 ## Language Registry
 
-The registry lives at `<game>/addons/sourcejs/data/languages.ini`. When the file is absent, SourceJS attempts to
-create a default registry with the 31 Steam platform language names and short aliases. It does not rewrite an
-existing registry. If creation or reading fails, the built-in `english` and `en` mappings still exist.
+The registry lives at `<DATA_ROOT>/languages.ini`, by default
+`<game>/addons/sourcejs/data/languages.ini`. If it is absent, SourceJS attempts
+to create it with its bundled Steam language names and short codes. Existing
+registry files are preserved. If creation or reading fails, the built-in
+`english` and `en` mappings remain available.
 
-`GetLanguages()` returns a new owning record on every call:
+`GetLanguages()` returns a new JavaScript record on every call.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -82,8 +84,9 @@ existing registry. If creation or reading fails, the built-in `english` and `en`
 | `FallbackLanguage` | `string` | Normalized fallback short name, `en`. |
 | `Languages` | `object` | Lowercase full names and aliases mapped to normalized short names. |
 
-`GetLanguage(strLanguageAlias)` trims the input, compares it case-insensitively, and returns `null` when no configured name or
-alias matches. The following example cross-checks the fresh registry against the individual current-value accessors:
+`GetLanguage(strLanguageAlias)` trims the input and compares aliases
+case-insensitively using C byte-wise case conversion. Empty, whitespace-only
+and unresolved aliases return `null`.
 
 ```js
 const {
@@ -96,37 +99,37 @@ const {
 function InspectLanguageRegistry(strLanguageAlias) {
 	const Registry = GetLanguages();
 	const strResolvedLanguage = GetLanguage(strLanguageAlias);
+	const strDefaultLanguage = GetDefaultLanguage();
+	const strFallbackLanguage = GetFallbackLanguage();
 
 	return {
-		DefaultMatchesRegistry: Registry.DefaultLanguage === GetDefaultLanguage(),
-		FallbackMatchesRegistry: Registry.FallbackLanguage === GetFallbackLanguage(),
+		DefaultMatchesRegistry: Registry.DefaultLanguage === strDefaultLanguage,
+		FallbackMatchesRegistry: Registry.FallbackLanguage === strFallbackLanguage,
 		Registered: strResolvedLanguage !== null,
 		Registry,
-		DefaultLanguage: GetDefaultLanguage(),
-		FallbackLanguage: GetFallbackLanguage(),
+		DefaultLanguage: strDefaultLanguage,
+		FallbackLanguage: strFallbackLanguage,
 		ResolvedLanguage: strResolvedLanguage,
 	};
 }
 ```
 
-For example, `InspectLanguageRegistry(" Russian ")` resolves to `ru` when the default registry is installed. Mutating
-the returned owning JavaScript record does not change native state; call `GetLanguages()` again to parse current disk and
-process state.
-
-The inspection workflow combines separate reads, not an atomic snapshot. Configuration edits between calls can make its
-comparison fields `false`. Language aliases and short codes retain their resource spelling; they are not PascalCase API
-properties. Empty or whitespace-only aliases return `null`.
-Case normalization applies C character conversion to individual bytes, not Unicode case folding.
+`InspectLanguageRegistry(" Russian ")` resolves to `ru` with the bundled
+registry. The returned record is an independent copy. Call `GetLanguages()`
+again to read current files and the process default. The example uses separate
+reads, so changes between calls can make the comparison fields `false`.
+Language aliases and short codes retain their resource spelling.
 
 ## Default Language
 
-`SetDefaultLanguage(strLanguageAlias)` resolves a registered full name or short alias and stores the normalized short name in
-process-wide native state. Every plugin context and later translation call observes the override.
+`SetDefaultLanguage(strLanguageAlias)` resolves a registered alias and stores
+its short code in shared native state. Subsequent native translation calls
+and all plugin contexts observe that override.
 
-The override is native module state shared across JavaScript plugins, not persistent configuration. It survives JavaScript
-plugin unload, but is not guaranteed across native module reloads or process restarts. Calling `SetDefaultLanguage()` with
-the previous short code restores the same visible value, but it does not restore control to `DEFAULT_LANGUAGE` in
-`languages.ini`. This module has no clear or reset API. Use the setter only for a deliberate server-wide configuration decision:
+Use the setter for a deliberate server-wide change. It survives a JavaScript
+plugin unload and is held in memory by the native module. Setting the previous
+code uses that code as the new override. The API does not expose a way to
+resume using `DEFAULT_LANGUAGE` from `languages.ini` once an override is set.
 
 ```js
 const {
@@ -144,30 +147,38 @@ function ConfigureDefaultLanguage(strLanguageAlias) {
 	const strPreviousLanguage = GetDefaultLanguage();
 	SetDefaultLanguage(strResolvedLanguage);
 
-	return { Changed: strPreviousLanguage !== strResolvedLanguage, CurrentLanguage: GetDefaultLanguage(), PreviousLanguage: strPreviousLanguage };
+	return {
+		Changed: strPreviousLanguage !== strResolvedLanguage,
+		CurrentLanguage: GetDefaultLanguage(),
+		PreviousLanguage: strPreviousLanguage,
+	};
 }
 ```
 
-`ConfigureDefaultLanguage("russian")` returns the current and previous short codes and leaves `ru` active process-wide.
-A plugin must not treat unload as an automatic rollback point because the native override is not owned by that plugin.
-The setter does not save the selected language to disk. A successful override remains the default even if a later file
-edit removes its alias; other language lookups still parse the current registry.
+With the bundled registry, `ConfigureDefaultLanguage("russian")` returns the
+current and previous codes and leaves `ru` active process-wide. The override
+remains active even if a file edit removes its alias. Other language lookups
+continue to use the current registry.
 
 ## Translation Files
 
-Relative file names resolve below `<game>/resource/sourcejs/translations`. Backslashes are converted to slashes, a
-missing extension receives `.ini`, and the lexical path is normalized. Absolute paths are accepted. Relative `..`
-components can leave the translation root, so pass only trusted plugin-owned paths.
+Relative file names resolve from `TRANSLATION_ROOT`, which defaults to
+`<game>/addons/sourcejs/translations`. The loader accepts absolute paths,
+converts backslashes to slashes, adds `.ini` when the extension is missing
+and normalizes the path. Pass trusted plugin-owned paths. The translation
+root is a base for relative resolution. [`TRANSLATION_ROOT`](paths.md#resources)
 
-The main file is merged with a sibling `<stem>_server<extension>` file. Server phrases and language entries parsed
-later replace matching main-file entries. For a non-core name, any operation that loads the file attempts to create the
-server file when it is absent, even if the operation appears read-only.
+The loader merges a sibling `<stem>_server<extension>` file after the main
+file. Server entries replace matching main-file entries. Loading a non-core
+file can create the sibling when it is absent, including during inspection.
 
-File creation is best-effort. A missing or unreadable main file does not itself make `LoadFile()` throw: the result still
-contains metadata and any parsed server overrides. Files whose normalized names start with `_core/` skip missing-server-file
-creation, but an existing core server override is still parsed. No native call writes or repairs the main phrase file.
+If the main file is missing or unreadable, `LoadFile()` still returns
+resolved metadata and any parsed server overrides. Sibling creation is
+best-effort. For names starting with `_core/`, the loader parses an existing
+sibling and skips creation. The main phrase file is read-only.
 
-`LoadFile(strTranslationFilePath)` requires a non-empty string and returns a fresh record:
+`LoadFile(strTranslationFilePath)` requires a non-empty string and returns a
+new JavaScript record.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -177,11 +188,11 @@ creation, but an existing core server override is still parsed. No native call w
 | `DefaultLanguage` | `string` | File default, or the current global default when the file defines none. |
 | `Strings` | `object` | Exact phrase names mapped to fresh phrase records. |
 
-A phrase record contains `Name`, `DefaultLanguage`, and `Languages`. The `Languages` object maps normalized short names
-to parsed text. `GetPhraseKeys(strTranslationFilePath)` returns exact phrase names in sorted native-map order, and
-`GetPhrase(strTranslationFilePath, strPhraseKey)` returns `null` when the exact case-sensitive key is absent.
-
-This workflow exercises every raw inspection operation and keeps the returned owning records together:
+A phrase record contains `Name`, `DefaultLanguage` and `Languages`.
+`Languages` maps normalized short codes to parsed text.
+`GetPhraseKeys(strTranslationFilePath)` returns case-sensitive keys in sorted
+native-map order. `GetPhrase(strTranslationFilePath, strPhraseKey)` returns
+`null` when the key is absent.
 
 ```js
 const {
@@ -206,12 +217,11 @@ function InspectTranslationFile(strTranslationFilePath, strPhraseKey, strRequest
 }
 ```
 
-Call `InspectTranslationFile("plugin_translations", "RoundStart", "russian")` with a plugin-owned file name. Every
-returned object and array owns ordinary JavaScript data; edit it locally if useful, but call the native API again to
-observe later disk changes.
-
-These operations parse separately; the inspection record is retained owning data, not an atomic file snapshot. Phrase names,
-language codes, and replacement-token names are resource-defined keys and must match their intended spelling.
+Call `InspectTranslationFile("plugin_translations", "RoundStart", "russian")`
+with a plugin-owned file. Each operation parses separately. Returned objects
+and arrays hold independent copies, so later disk changes require another
+read. Use the spelling defined in the resource for phrase, language and
+token keys.
 
 `GetPhrase(strTranslationFilePath, strPhraseKey)`, `GetPhraseKeys(strTranslationFilePath)`,
 `HasPhrase(strTranslationFilePath, strPhraseKey, strRequestedLanguageAlias?)`, and
@@ -220,19 +230,19 @@ language codes, and replacement-token names are resource-defined keys and must m
 
 ## Phrase Selection
 
-`GetText(strTranslationFilePath, strPhraseKey, strRequestedLanguageAlias?, ReplacementTokens?)` reparses the language registry and both translation files, then selects text in this order:
+`GetText(strTranslationFilePath, strPhraseKey, strRequestedLanguageAlias?, ReplacementTokens?)`
+loads the language registry and translation files, then uses the first of
+the following languages with text for the phrase.
 
 1. The requested language, when it resolves and the phrase has that exact short name.
 2. The current process-wide default language.
 3. The phrase record's default language.
 4. The `en` fallback language.
 
-An unknown requested language does not throw by itself; selection continues through the defaults. In contrast,
-`HasPhrase(strTranslationFilePath, strPhraseKey)` returns phrase membership. When a language alias is supplied as a
-string, it returns `false` unless that alias resolves and the phrase has text for its exact short language; an omitted
-or explicit `undefined` alias behaves like the two-argument call.
-
-Use `HasPhrase(strTranslationFilePath, strPhraseKey)` to distinguish an absent key before requesting formatted text:
+An unresolved requested alias leaves selection to the defaults. Use
+`HasPhrase(strTranslationFilePath, strPhraseKey)` to check whether the key
+exists. With a string alias, it requires text for that exact resolved
+language. Omission or `undefined` selects the two-argument membership check.
 
 ```js
 const { GetText, HasPhrase } = require("translations");
@@ -249,19 +259,23 @@ function GetRequiredTranslation(strTranslationFilePath, strPhraseKey, strRequest
 For a phrase named `RoundStart` with English text `"Round {Round} has started."`, calling
 `GetRequiredTranslation(strTranslationFilePath, "RoundStart", "english", { Round: 3 })` returns `"Round 3 has started."`.
 
-The replacement-token argument must be a non-null V8 object when supplied; arrays and callable objects qualify, but
-explicitly passing `undefined` is invalid. Pass `undefined` in the language slot when supplying tokens without a requested
-language: `GetText(strTranslationFilePath, strPhraseKey, undefined, ReplacementTokens)`.
+When supplied, `ReplacementTokens` must be a non-null object. Arrays and
+callable objects qualify. Omit the argument when you have no tokens. To use
+the default language with tokens, call
+`GetText(strTranslationFilePath, strPhraseKey, undefined, ReplacementTokens)`.
 
-SourceJS enumerates the supplied object's own enumerable string property names, converts each key and value to text, and replaces every exact
-`{Token}` occurrence. Non-enumerable properties, symbol keys, and inherited properties are not replacement names. Missing placeholders remain unchanged;
-getters and value conversions run synchronously, not as awaited callbacks. Later replacement names can also match tokens
-introduced by an earlier replacement, so do not assume simultaneous substitution.
+SourceJS uses own enumerable string property names. For each key, it converts
+the value to text and replaces every exact `{Token}` occurrence.
+Non-enumerable properties, symbol keys, and inherited properties are not replacement names.
+Getters and conversions run synchronously. A later key can match a
+placeholder introduced by an earlier replacement. Placeholders without a
+replacement remain visible.
 
 ## Arbitrary Formatting
 
-`FormatText(strMessageTemplate, ReplacementValues?)` uses the same token replacement algorithm without reading translation files. It is useful
-when the message template comes from a cvar, database, or another trusted runtime source:
+`FormatText(strMessageTemplate, ReplacementValues?)` applies token replacement
+to a supplied template without reading translation files. Use it with a
+trusted template supplied by a cvar, database or other runtime source.
 
 ```js
 const { FormatText } = require("translations");
@@ -271,15 +285,15 @@ function FormatCaptureNotice(strPlayerName, strItemName, nScore) {
 }
 ```
 
-`FormatCaptureNotice("Ren", "the checkpoint", 5)` returns `"Ren captured the checkpoint; Ren scored 5."`. Repeated
-placeholders are all replaced; a placeholder with no matching own property remains in the returned string.
-Omitting the value map returns the template unchanged. Supplying `null` or `undefined` instead throws; the same object and
-sequential-replacement rules as `GetText()` apply.
+`FormatCaptureNotice("Ren", "the checkpoint", 5)` returns
+`"Ren captured the checkpoint; Ren scored 5."`. Omit `ReplacementValues` to get
+the unchanged template. Explicit `null` and `undefined` throw. An object uses
+the same sequential replacement rules as `GetText()`.
 
 ## INI Format
 
-Language files use top-level key/value entries. Translation files may define a top-level default and use one section
-per exact phrase name:
+Language registries use top-level key/value entries. A translation file can
+set a top-level default and uses one section per phrase name.
 
 ```ini
 DEFAULT_LANGUAGE = en
@@ -289,43 +303,42 @@ en = "Round {Round} has started."
 es = "La ronda {Round} ha comenzado."
 ```
 
-Both `=` and `:` separators are accepted; the first occurrence separates key and value. Blank lines and lines beginning
-with `#` or `;` are ignored. Values are trimmed, matching outer single/double quotes are removed, and escapes are decoded
-even for unquoted values. Escapes support `\n`, `\r`, `\t`, `\\`, escaped single/double quotes, and valid `\xNN` bytes.
-Unknown language keys and lines without a non-empty key and separator are ignored. Inline comment markers are ordinary
-value text; unmatched quotes and unknown escapes are not validation errors. An unknown escape removes its backslash,
-whereas a final lone backslash remains literal.
-An empty section with no recognized language entry does not create a phrase record. Duplicate accepted language entries
-replace earlier text; file defaults are normalized through the current language registry.
+- The first `=` or `:` separates key and value. The parser ignores blank
+  lines, lines starting with `#` or `;`, lines without a non-empty key and
+  separator, and unrecognized language keys. Inline markers are value text.
+- The parser trims values and removes matching outer quotes. Escapes are
+  decoded with or without quotes. Supported escapes include `\n`, `\r`,
+  `\t`, `\\`, escaped quotes and valid `\xNN` bytes.
+- Unmatched quotes remain in the value. Unknown escapes drop the backslash.
+  A final lone backslash remains literal.
+- A section creates a phrase only when it has a recognized language entry.
+  Later entries replace earlier text for the same language. File defaults
+  resolve through the current language registry.
 
 ## Errors and Side Effects
 
-- Requiring the package without the SourceJS native runtime throws; there is no JavaScript fallback.
-- Functions with required string arguments validate their presence and type and throw native V8 `Error` objects, not
-  guaranteed JavaScript `TypeError` instances. When supplied, language arguments accept only a string or `undefined`.
-  `HasPhrase()` returns `false` for a missing phrase before validating its optional language argument; do not rely on it as
-  an argument validator.
-- `LoadFile()` rejects an empty string; other phrase-file operations use the core file for an empty path.
-- Embedded NUL bytes make path normalization return an empty path. The parsed file then has no phrases and empty name/path
-  fields, but retains the current default language; this is not a thrown path-validation error.
-- `SetDefaultLanguage()` throws when the supplied language alias does not resolve.
-- `GetText()` throws for a missing key, an unselectable language, missing text for that language, or a non-object replacement-token argument.
-- `FormatText()` throws for a non-string message or a supplied non-object value map.
-- Language lookup can create `languages.ini`; non-core phrase lookup can create a server override file.
-- A failed best-effort creation or file read does not itself throw. Built-in English registry defaults and any readable
-  server overrides remain available; absent phrases still produce the documented `null`/`false`/text-error outcomes.
-- File records own the data parsed by that call. Process default-language state is current and shared across plugins.
-- Absolute and traversal-containing relative paths are not confined to the translation root. Do not expose file
-  arguments directly to players or untrusted network input.
+- The module requires the SourceJS native runtime. Argument validation
+  raises a native V8 `Error`. A supplied language argument must be a string
+  or `undefined`. `HasPhrase()` can return `false` for a missing key before
+  checking the optional language.
+- A path containing an embedded NUL yields an empty parsed record with the
+  current default language. This differs from an empty string, which
+  `LoadFile()` rejects and the phrase operations map to the core file.
+- Failed best-effort file creation or reads can leave only the bundled
+  English registry mappings and any readable overrides. Missing phrases
+  follow each function's documented return or exception contract.
+- File arguments should come from trusted plugin configuration. Resolution
+  supports paths outside the translation root, and lookups can create the
+  registry or a non-core sibling file.
 
 ## Common Mistakes
 
-- Do not set a temporary default language expecting plugin unload or resetting the previous short code with `SetDefaultLanguage()` to clear the native override.
-- Do not use `HasPhrase(strTranslationFilePath, strPhraseKey, strRequestedLanguageAlias)` to predict fallback behavior; a supplied string checks exact language membership rather than `GetText()` selection.
-- Do not mutate a `GetLanguages()`, `LoadFile()`, or `GetPhrase()` result expecting native state or disk to change.
-- Do not assume read-named phrase operations are filesystem-pure for a non-core file.
-- Do not reuse an earlier file record when the server override can change at runtime.
-- Do not pass player-controlled absolute or traversal paths to any file operation.
+- Request a language through `GetText()` for a single message. Use
+  `SetDefaultLanguage()` only when the change should apply server-wide.
+- Use `HasPhrase(strTranslationFilePath, strPhraseKey, strRequestedLanguageAlias)`
+  to check for exact-language text. Use `GetText()` for fallback selection.
+- Reload the file when you need current overrides. Editing a returned record
+  changes only that copy.
 
 ## Related Modules
 

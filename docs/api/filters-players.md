@@ -1,18 +1,18 @@
 # `require("filters/players")`
 
-> AI navigation: use the contents to locate scans, snapshot fields, iterator contracts, expression grammar, ownership, and errors. This hand-maintained reference follows `packages/sourcejs/filters/players.js` and the selected native bindings; navigation does not replace a full review when required.
+> AI navigation: use the contents to locate scans, live player fields, iterator contracts, expression grammar, ownership, and errors.
 
 Module index: [SourceJS API Reference](README.md)
 
-`filters/players` scans the currently connected clients and adds reusable named filters and expression parsing. It returns compact JavaScript Player snapshots of native records; use them immediately and re-scan after disconnects, index reuse, or map changes.
+`filters/players` scans the currently connected clients and adds reusable named filters and expression parsing. It returns native Player objects with live properties. Re-scan after disconnects, slot reuse, or map changes.
 
-Engine-backed scans and compact-record action methods run synchronously and must stay on the server/game thread. Iterator and expression helpers do not enqueue backend IO requests or accept `Blocking` options; native scans invoked by those helpers run before the call returns.
+Engine-backed scans and Player methods run synchronously on the server/game thread.
 
 ## Contents
 
 - [Import](#import)
 - [Native scans](#native-scans)
-- [Compact Player records](#compact-player-records)
+- [Live Player objects](#live-player-objects)
 - [PlayerIterator](#playeriterator)
 - [Default filters](#default-filters)
 - [Filter expressions](#filter-expressions)
@@ -34,7 +34,7 @@ const {
 } = require("filters/players");
 ```
 
-The module exposes eight public names: five scan operations obtain current compact records from the selected-SDK runtime, while the iterator, default-filter, and expression helpers extend the same module object.
+Five scan operations obtain native Player objects from the selected SDK. The iterator, default-filter, and expression helpers extend the same module object.
 
 ## Native scans
 
@@ -43,7 +43,7 @@ The module exposes eight public names: five scan operations obtain current compa
 | `GetAllPlayers()` | New array of all connected humans and bots, ordered by entity index. |
 | `GetHumanPlayers()` | New array containing connected non-fake clients. |
 | `GetBotPlayers()` | New array containing connected fake clients. |
-| `GetConnectedPlayers()` | New `GetAllPlayers()` snapshot array filtered by each record's captured `Connected` value. |
+| `GetConnectedPlayers()` | Filters a fresh `GetAllPlayers()` array by each player's current `Connected` value. |
 | `GetPlayersByTeam(TeamValue?)` | New array containing connected humans and bots selected by numeric or named team, or an unrestricted scan for an absent or unrecognized string selector; see lookup rules below. |
 
 `GetPlayersByTeam()` has no bot-selection argument and includes both client kinds. Omit the selector, or pass `null`/`undefined`, to scan all teams. Numeric selectors must pass the native signed 32-bit integer check; the scan applies a restriction only when the resolved number is non-negative, so a negative number selects all teams.
@@ -84,9 +84,9 @@ const g_ListTeamPlayers = () => {
 g_ListTeamPlayers();
 ```
 
-## Compact Player records
+## Live Player objects
 
-Every scan returns newly created compact Player objects with captured fields and a separate `Origin` object. These are shallow JavaScript snapshots, not live accessors or retained native-client ownership:
+Each scan returns a fresh collection of native [Player objects](players-entity.md). A getter reads the current state at the player's index. Retaining the object keeps the JavaScript handle, and the engine can reuse its index after a disconnect.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -95,30 +95,28 @@ Every scan returns newly created compact Player objects with captured fields and
 | `UserID` | number | Current engine user ID. |
 | `NetworkID` | string | Engine network identifier, such as a Steam2 ID or `BOT`. |
 | `RemoteAddress` | string | Human network endpoint; empty for bots or unavailable network state. |
-| `TeamNumber` | number | Team index. |
+| `Team` | number | Team index. |
 | `Frags`, `Deaths` | number | Scoreboard values. |
 | `Health`, `MaximumHealth` | number | Current health values. |
 | `Connected`, `FakeClient`, `Dead`, `Free` | boolean | Connection, bot, life, and edict state. |
 | `Language` | string | Human `cl_language`; empty for bots or unavailable clients. |
-| `Origin` | object | Captured absolute origin with `X`, `Y`, and `Z` components, not a live memory view. |
-| `WeaponName`, `ModelName` | string | Current weapon and model names. |
+| `Origin` | object | Absolute origin as `X`, `Y`, and `Z` values. |
+| `Weapon`, `Model` | string | Current weapon and model names. |
 
-Methods retain the native record as their receiver and resolve its `Index` when called. Assigning a captured field does not change native state or retarget these methods. The package keeps its public action names while binding the corresponding native methods:
+Call methods through the Player object so that it supplies the receiver and its `Index`.
 
 | Method | Behavior |
 | --- | --- |
-| `SlayPlayer()` | Kills the current player at the index. |
+| `Slay()` | Kills the current player at the index. |
 | `ExecuteClientCommand(strCommand, bServerSide?)` | Sends a client command; the optional boolean selects server-side execution. |
-| `SetPlayerName(strPlayerName)` | Changes the player name. |
-| `SayPlayerMessage(strPlayerMessage)`, `SayPlayerTeamMessage(strPlayerMessage)` | Executes public or team chat as the player. |
-| `KickPlayer(strKickReason?)` | Kicks with only the supplied reason text. |
-| `BanPlayer(nBanDuration?, bKickPlayer?, bWriteBanList?)` | Forwards to native `Ban`; omitted arguments default to `0`, `true`, and `true`. A supplied duration must be a primitive finite integer from `0` through `2147483647`; supplied flags must be primitive booleans. |
-| `ChangePlayerTeam(TeamReference)` | Forwards to native `ChangeTeam`: accepts a non-negative signed 32-bit team index or a selected-profile team name. Name lookup uses ASCII case/underscore/hyphen/space normalization; unknown names and nullish/negative selectors fail instead of selecting all teams. |
-| `GivePlayerNamedItem(strItem, nSubtype?, bRemoveIfNotCarried?)` | Binds the native record's `GiveNamedItem` method when present; otherwise this field is `undefined`. Native installation requires `SOURCEJS_HAS_BASE_ENTITY`. Check callability before use; the call still validates the current player and item arguments. The final option exists only on the CS:GO-style overload. |
+| `SetName(strPlayerName)` | Changes the player name. |
+| `Say(strPlayerMessage)`, `SayTeam(strPlayerMessage)` | Executes public or team chat as the player. |
+| `Kick(strKickReason?)` | Kicks with the supplied reason text. |
+| `Ban(nBanDuration?, bKickPlayer?, bWriteBanList?)` | Omitted arguments default to `0`, `true`, and `true`. A supplied duration must be a primitive number and a finite integer from `0` through `2147483647`. Supplied flags must be primitive booleans. |
+| `ChangeTeam(TeamReference)` | Accepts a non-negative signed 32-bit team index or a team name from the selected profile. Name lookup normalizes ASCII case, underscores, hyphens, and spaces. |
+| `GiveNamedItem(strItem, nSubtype?, bRemoveIfNotCarried?)` | Requires `SOURCEJS_HAS_BASE_ENTITY`. The final option is available on the CS:GO-style overload. Check callability before use. |
 
-`BanPlayer` uses the native `Ban` duration contract: a supplied duration must be a primitive number containing a finite integer from `0` through `2147483647`; numeric `-0` is treated as `0`. Fractions, non-finite or out-of-range values, strings, booleans, boxed numbers, other objects, `bigint` and symbols are rejected before reading the receiver's `Index` or issuing native commands. No `valueOf()`, `toString()` or `Symbol.toPrimitive` conversion is attempted. Only omission selects the native duration default: explicitly supplied `undefined` or `null` is rejected, as are non-boolean kick/write flags. Omit trailing arguments to use defaults. A successful command dispatch does not by itself prove that the engine applied or persisted a ban.
-
-Use a compact record for an immediate one-step operation, and prefer the directly imported `Player(unPlayerIndex)` factory from `players/entity` for a longer live workflow:
+Use the [native Ban contract](players-entity.md) for argument and dispatch details. Capture and recheck `UserID` before acting on a player retained across callbacks.
 
 ```js
 const { GetHumanPlayers } = require("filters/players");
@@ -247,7 +245,7 @@ Returns a new null-prototype object whose values are independently resolved Sets
 - `Connected`;
 - every exact team-name key loaded from the selected SDK profile when this plugin context imports the module.
 
-Each Set is resolved independently, so do not compare compact record identity across different entries or treat the entire result as one atomic world snapshot. Removing a built-in name removes it from later results too. Team entries are registered on import; reload the plugin after changing team-profile files so the class registry is rebuilt.
+Each Set is resolved by a separate scan. Compare player indexes across sets. Team entries are registered on import. Reload the plugin after changing team-profile files so the class registry is rebuilt.
 
 ```js
 const { GetDefaultPlayerFilters } = require("filters/players");
@@ -286,7 +284,7 @@ primary    := unUserID | strFilterName | "(" expression ")"
 
 `+` unions by player index, `-` subtracts by player index, and both operators have equal precedence and evaluate left to right. Parentheses change grouping. Union keeps the right-hand record when an index occurs on both sides, without moving that index's existing insertion position. Subtraction keeps left-hand records whose indexes are absent on the right. A missing user ID or unknown name throws.
 
-Each numeric token performs a separate current native `GetAllPlayers()` search and creates a fresh compact snapshot, even when a custom `AvailableFilters` object is supplied. It does not search those custom collections. Default-filter and numeric scans can therefore observe different world states; the result is not an atomic client snapshot.
+Each numeric token searches a fresh native `GetAllPlayers()` collection, including when a custom `AvailableFilters` object is supplied. Different scans can observe different world states.
 
 Use an administrator-supplied expression immediately against the current client set:
 
@@ -338,7 +336,7 @@ const g_InspectCustomPlayerFilters = () => {
 		throw new Error("Custom player-filter example requires a connected player.");
 	}
 
-	const IsSameTeamPlayer = (Player) => Player.TeamNumber === vecCurrentPlayers[0].TeamNumber;
+	const IsSameTeamPlayer = (Player) => Player.Team === vecCurrentPlayers[0].Team;
 	const IsWoundedPlayer = (Player) => !Player.Dead && (Player.Health < Player.MaximumHealth);
 	const GetPlayerName = (Player) => Player.Name;
 	const setSelectedPlayers = ParsePlayerFilterExpression("Wounded + SameTeam", { SameTeam: vecCurrentPlayers.filter(IsSameTeamPlayer), Wounded: vecCurrentPlayers.filter(IsWoundedPlayer) });
@@ -350,9 +348,9 @@ g_InspectCustomPlayerFilters();
 
 ## Resolution and ownership
 
-- Native scan arrays, expression Sets, default-filter Sets, compact fields, and `Origin` objects are point-in-time JavaScript values.
+- Scan arrays and filter Sets capture membership when resolved. The Player objects they contain expose live properties.
 - `PlayerIterator` is lazy. With its installed source unchanged, each terminal operation materializes a separate current scan. An overridden `IteratorItems` field follows the replacement source's contract instead.
-- Methods on compact records act through the native receiver's `Index`; retaining one across disconnect/index reuse can target a different client. Captured JavaScript fields are snapshots, not setters for that receiver.
+- Player methods act through the receiver's `Index`. Recheck identity after disconnects or slot reuse.
 - Before later mutations, compare captured identity with a freshly resolved current player, not merely the same entity index. Use `UserID` and an appropriate `NetworkID`; `BOT` or an empty network ID is not a unique client identity. Do not treat a factory result as a client-lifetime guarantee.
 - Module filter registries belong to one isolated plugin context and are not shared with another plugin.
 

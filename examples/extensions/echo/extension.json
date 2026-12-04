@@ -1,5 +1,6 @@
 {
 	"Name": "echo",
 	"Autoload": false,
+	"Author": "RenardDev",
 	"Description": "Example SourceJS native extension manifest."
 }

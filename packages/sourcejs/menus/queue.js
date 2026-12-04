@@ -1,12 +1,11 @@
 "use strict";
 
 const { CONTINUE, HANDLED } = require("commands");
-const g_ClientCommands = require("commands/client");
+const { RegisterCommand } = require("commands/client");
 const { GetModule } = require("internal/runtime");
 
-const { RegisterCommand } = g_ClientCommands;
-
 const g_MenusRuntime = GetModule("menus");
+
 const g_mapMenuQueues = new Map();
 let g_bMenuSelectCommandRegistered = false;
 
@@ -37,6 +36,7 @@ function RequireSafeInteger(nIntegerValue, strValueName, nMinimumValue = 0) {
 function ResolvePlayerIndex(PlayerReference) {
 	if ((PlayerReference !== null) && (typeof PlayerReference === "object") && !Array.isArray(PlayerReference)) {
 		const unPlayerReferenceIndex = PlayerReference.Index;
+
 		return RequireSafeInteger(unPlayerReferenceIndex, "menus PlayerReference.Index", 1);
 	}
 
@@ -62,9 +62,11 @@ function RequireMenuQueueMenu(MenuObject) {
 
 	const SendToPlayer = MenuObject.SendMenuToPlayer;
 	const CloseForPlayer = MenuObject.CloseMenuForPlayer;
-	const Select = MenuObject.SelectMenuOption;
+	const SelectOption = MenuObject.SelectMenuOption;
 	const ShouldCloseAfterSelection = MenuObject.ShouldCloseMenuAfterSelection;
-	if ((typeof SendToPlayer !== "function") || (typeof CloseForPlayer !== "function") || (typeof Select !== "function") || (typeof ShouldCloseAfterSelection !== "function")) {
+
+	if ((typeof SendToPlayer !== "function") || (typeof CloseForPlayer !== "function")
+		|| (typeof SelectOption !== "function") || (typeof ShouldCloseAfterSelection !== "function")) {
 		throw new TypeError("queue entries must expose SendMenuToPlayer, CloseMenuForPlayer, SelectMenuOption, and ShouldCloseMenuAfterSelection methods.");
 	}
 
@@ -72,12 +74,17 @@ function RequireMenuQueueMenu(MenuObject) {
 }
 
 function CreateMenuQueueEntry(MenuObject, unPageIndex = 0, TokenRecord = {}) {
-	return { Menu: RequireMenuQueueMenu(MenuObject), PageIndex: RequireSafeInteger(unPageIndex, "menus queue PageIndex"), PlayerTokenRecord: RequireTokenRecord(TokenRecord) };
+	return {
+		Menu: RequireMenuQueueMenu(MenuObject),
+		PageIndex: RequireSafeInteger(unPageIndex, "menus queue PageIndex"),
+		PlayerTokenRecord: RequireTokenRecord(TokenRecord),
+	};
 }
 
 function FindMatchingMenuQueueEntryIndexes(vecMenuQueueEntries, RequestedMenu) {
 	const vecMatchingQueueEntryIndexes = [];
 	const unQueueEntryCount = vecMenuQueueEntries.length;
+
 	for (let unQueueEntryIndex = 0; unQueueEntryIndex < unQueueEntryCount; unQueueEntryIndex += 1) {
 		const CurrentQueueEntry = RequireObjectRecord(vecMenuQueueEntries[unQueueEntryIndex], "MenuQueue queue entry");
 		const CurrentMenu = RequireMenuQueueMenu(CurrentQueueEntry.Menu);
@@ -93,13 +100,15 @@ function FindMatchingMenuQueueEntryIndexes(vecMenuQueueEntries, RequestedMenu) {
 }
 
 function ParseMenuSelectChoice(CommandPayload) {
+	const strInvalidPayloadErrorMessage = "menuselect callback requires a command with arguments.";
+
 	if ((CommandPayload === null) || (typeof CommandPayload !== "object")) {
-		throw new TypeError("menuselect callback requires a command with arguments.");
+		throw new TypeError(strInvalidPayloadErrorMessage);
 	}
 
 	const vecCommandArguments = CommandPayload.Arguments;
 	if (!Array.isArray(vecCommandArguments)) {
-		throw new TypeError("menuselect callback requires a command with arguments.");
+		throw new TypeError(strInvalidPayloadErrorMessage);
 	}
 
 	const strChoiceText = vecCommandArguments[1];
@@ -155,6 +164,49 @@ function RegisterMenuSelectCommand() {
 	return bMenuSelectRegistrationSucceeded;
 }
 
+function CloseOwnedMenuAndSendNext(Queue, ActiveMenu, unPlayerIndex, strErrorMessage) {
+	const vecCleanupErrors = [];
+	let bHideMenu = false;
+
+	Queue.ActiveMenu = null;
+	Queue.ActivePageIndex = 0;
+	Queue.ActivePlayerTokenRecord = {};
+
+	try {
+		ActiveMenu.CloseMenuForPlayer(unPlayerIndex);
+	} catch (CaughtError) {
+		vecCleanupErrors.push(CaughtError);
+	}
+
+	if (Queue.ActiveMenu === null) {
+		try {
+			const bNextMenuSendResult = Queue.SendNextMenu();
+			const bNextMenuSendSucceeded = RequireBoolean(bNextMenuSendResult, "MenuQueue SendNextMenu result");
+			bHideMenu = !bNextMenuSendSucceeded;
+		} catch (CaughtError) {
+			vecCleanupErrors.push(CaughtError);
+			bHideMenu = true;
+		}
+	}
+
+	if (bHideMenu && (Queue.ActiveMenu === null) && (ActiveMenu.UseTextDialogFallback !== false)) {
+		try {
+			// Preserve the operation result on false and leave a new active menu visible.
+			HideMenuForPlayer(unPlayerIndex);
+		} catch (CaughtError) {
+			vecCleanupErrors.push(CaughtError);
+		}
+	}
+
+	if (vecCleanupErrors.length === 1) {
+		throw vecCleanupErrors[0];
+	}
+
+	if (vecCleanupErrors.length > 1) {
+		throw new AggregateError(vecCleanupErrors, strErrorMessage);
+	}
+}
+
 class MenuQueue {
 	constructor(PlayerReference) {
 		const unPlayerIndex = ResolvePlayerIndex(PlayerReference);
@@ -168,6 +220,7 @@ class MenuQueue {
 		this.ActiveMenu = null;
 		this.ActivePageIndex = 0;
 		this.ActivePlayerTokenRecord = {};
+
 		g_mapMenuQueues.set(unPlayerIndex, this);
 	}
 
@@ -219,6 +272,7 @@ class MenuQueue {
 		const vecStagedQueueEntries = [];
 		const setStagedMenuObjects = new Set();
 		const unMenuObjectCount = vecMenuObjects.length;
+
 		for (let unMenuObjectIndex = 0; unMenuObjectIndex < unMenuObjectCount; unMenuObjectIndex += 1) {
 			const QueueEntry = CreateMenuQueueEntry(vecMenuObjects[unMenuObjectIndex], unPageIndex, TokenRecord);
 			const bMenuAlreadyQueued = RequireBoolean(this.HasMenu(QueueEntry.Menu), "MenuQueue HasMenu result");
@@ -250,6 +304,7 @@ class MenuQueue {
 		const vecStagedQueueEntries = [];
 		const setStagedMenuObjects = new Set();
 		const unMenuObjectCount = vecMenuObjects.length;
+
 		for (let nMenuObjectIndex = unMenuObjectCount - 1; nMenuObjectIndex >= 0; nMenuObjectIndex -= 1) {
 			const QueueEntry = CreateMenuQueueEntry(vecMenuObjects[nMenuObjectIndex], unPageIndex, TokenRecord);
 			const bMenuAlreadyQueued = RequireBoolean(this.HasMenu(QueueEntry.Menu), "MenuQueue HasMenu result");
@@ -276,10 +331,12 @@ class MenuQueue {
 		const QueueEntry = CreateMenuQueueEntry(MenuObject, unPageIndex, TokenRecord);
 		const ActiveMenu = RequireNullableMenuQueueMenu(this.ActiveMenu);
 		const vecMenuQueueEntries = RequireMenuQueueEntryArray(this.PendingMenuEntries);
+
 		if ((unQueuePositionIndex === 0) && (ActiveMenu !== null)) {
 			if (ActiveMenu === QueueEntry.Menu) {
 				this.ActivePageIndex = QueueEntry.PageIndex;
 				this.ActivePlayerTokenRecord = QueueEntry.PlayerTokenRecord;
+
 				const bMenuRefreshResult = this.RefreshActiveMenu();
 				return RequireBoolean(bMenuRefreshResult, "MenuQueue RefreshActiveMenu result");
 			}
@@ -294,6 +351,7 @@ class MenuQueue {
 			this.ActiveMenu = QueueEntry.Menu;
 			this.ActivePageIndex = QueueEntry.PageIndex;
 			this.ActivePlayerTokenRecord = QueueEntry.PlayerTokenRecord;
+
 			const bMenuRefreshResult = this.RefreshActiveMenu();
 			return RequireBoolean(bMenuRefreshResult, "MenuQueue RefreshActiveMenu result");
 		}
@@ -323,6 +381,7 @@ class MenuQueue {
 		const vecMenuQueueEntries = RequireMenuQueueEntryArray(this.PendingMenuEntries);
 		const unPlayerIndex = ResolvePlayerIndex(this.PlayerIndex);
 		const vecQueueEntryRemovalIndexes = FindMatchingMenuQueueEntryIndexes(vecMenuQueueEntries, QueueEntry.Menu);
+
 		const bMenuSelectRegistrationResult = RegisterMenuSelectCommand();
 		const bMenuSelectRegistrationSucceeded = RequireBoolean(bMenuSelectRegistrationResult, "menuselect registration result");
 		if (!bMenuSelectRegistrationSucceeded) {
@@ -340,6 +399,7 @@ class MenuQueue {
 		this.ActiveMenu = QueueEntry.Menu;
 		this.ActivePageIndex = QueueEntry.PageIndex;
 		this.ActivePlayerTokenRecord = QueueEntry.PlayerTokenRecord;
+
 		const bMenuSendResult = QueueEntry.Menu.SendMenuToPlayer(unPlayerIndex, QueueEntry.PageIndex, QueueEntry.PlayerTokenRecord);
 
 		return RequireBoolean(bMenuSendResult, "MenuQueue SendMenuToPlayer result");
@@ -388,53 +448,18 @@ class MenuQueue {
 		const unPageIndex = RequireSafeInteger(this.ActivePageIndex, "MenuQueue ActivePageIndex");
 		const bMenuSelectionResult = ActiveMenu.SelectMenuOption(unPlayerIndex, unSelectedChoiceIndex, unPageIndex);
 		const bMenuSelectionHandled = RequireBoolean(bMenuSelectionResult, "MenuQueue SelectMenuOption result");
-		if (bMenuSelectionHandled) {
-			const bShouldCloseAfterSelection = RequireBoolean(ActiveMenu.ShouldCloseMenuAfterSelection(unSelectedChoiceIndex, unPageIndex), "MenuQueue ShouldCloseMenuAfterSelection result");
-			if (bShouldCloseAfterSelection && (this.ActiveMenu === ActiveMenu)) {
-				const vecErrors = [];
-				let bHideMenu = false;
-
-				this.ActiveMenu = null;
-				this.ActivePageIndex = 0;
-				this.ActivePlayerTokenRecord = {};
-
-				try {
-					ActiveMenu.CloseMenuForPlayer(unPlayerIndex);
-				} catch (CaughtError) {
-					vecErrors.push(CaughtError);
-				}
-
-				if (this.ActiveMenu === null) {
-					try {
-						const bNextMenuSendResult = this.SendNextMenu();
-						const bNextMenuSendSucceeded = RequireBoolean(bNextMenuSendResult, "MenuQueue SendNextMenu result");
-						bHideMenu = !bNextMenuSendSucceeded;
-					} catch (CaughtError) {
-						vecErrors.push(CaughtError);
-						bHideMenu = true;
-					}
-				}
-
-				if (bHideMenu && (this.ActiveMenu === null) && (ActiveMenu.UseTextDialogFallback !== false)) {
-					try {
-						// Preserve the selection result on false; never hide a new active owner.
-						HideMenuForPlayer(unPlayerIndex);
-					} catch (CaughtError) {
-						vecErrors.push(CaughtError);
-					}
-				}
-
-				if (vecErrors.length === 1) {
-					throw vecErrors[0];
-				}
-
-				if (vecErrors.length > 1) {
-					throw new AggregateError(vecErrors, "MenuQueue.SelectMenuOption close, transition, or hide failed.");
-				}
-			}
+		if (!bMenuSelectionHandled) {
+			return false;
 		}
 
-		return bMenuSelectionHandled;
+		const bShouldCloseAfterSelection = RequireBoolean(ActiveMenu.ShouldCloseMenuAfterSelection(unSelectedChoiceIndex, unPageIndex), "MenuQueue ShouldCloseMenuAfterSelection result");
+		if (!bShouldCloseAfterSelection || (this.ActiveMenu !== ActiveMenu)) {
+			return true;
+		}
+
+		CloseOwnedMenuAndSendNext(this, ActiveMenu, unPlayerIndex, "MenuQueue.SelectMenuOption close, transition, or hide failed.");
+
+		return true;
 	}
 
 	HasMenu(MenuObject) {
@@ -446,6 +471,7 @@ class MenuQueue {
 
 		const vecMenuQueueEntries = RequireMenuQueueEntryArray(this.PendingMenuEntries);
 		const unQueueEntryCount = vecMenuQueueEntries.length;
+
 		for (let unQueueEntryIndex = 0; unQueueEntryIndex < unQueueEntryCount; unQueueEntryIndex += 1) {
 			const QueueEntry = RequireObjectRecord(vecMenuQueueEntries[unQueueEntryIndex], "MenuQueue queue entry");
 			const QueuedMenu = RequireMenuQueueMenu(QueueEntry.Menu);
@@ -462,6 +488,7 @@ class MenuQueue {
 		const ActiveMenu = RequireNullableMenuQueueMenu(this.ActiveMenu);
 		const vecMenuQueueEntries = RequireMenuQueueEntryArray(this.PendingMenuEntries);
 		const vecQueueEntryRemovalIndexes = FindMatchingMenuQueueEntryIndexes(vecMenuQueueEntries, RequestedMenu);
+
 		for (let nRemovalIndexPosition = vecQueueEntryRemovalIndexes.length - 1; nRemovalIndexPosition >= 0; nRemovalIndexPosition -= 1) {
 			vecMenuQueueEntries.splice(vecQueueEntryRemovalIndexes[nRemovalIndexPosition], 1);
 		}
@@ -471,46 +498,7 @@ class MenuQueue {
 		}
 
 		const unPlayerIndex = ResolvePlayerIndex(this.PlayerIndex);
-		const vecErrors = [];
-		let bHideMenu = false;
-
-		this.ActiveMenu = null;
-		this.ActivePageIndex = 0;
-		this.ActivePlayerTokenRecord = {};
-
-		try {
-			RequestedMenu.CloseMenuForPlayer(unPlayerIndex);
-		} catch (CaughtError) {
-			vecErrors.push(CaughtError);
-		}
-
-		if (this.ActiveMenu === null) {
-			try {
-				const bNextMenuSendResult = this.SendNextMenu();
-				const bNextMenuSendSucceeded = RequireBoolean(bNextMenuSendResult, "MenuQueue SendNextMenu result");
-				bHideMenu = !bNextMenuSendSucceeded;
-			} catch (CaughtError) {
-				vecErrors.push(CaughtError);
-				bHideMenu = true;
-			}
-		}
-
-		if (bHideMenu && (this.ActiveMenu === null) && (RequestedMenu.UseTextDialogFallback !== false)) {
-			try {
-				// Hiding is best-effort after ownership is gone; preserve the queue-removal result on false.
-				HideMenuForPlayer(unPlayerIndex);
-			} catch (CaughtError) {
-				vecErrors.push(CaughtError);
-			}
-		}
-
-		if (vecErrors.length === 1) {
-			throw vecErrors[0];
-		}
-
-		if (vecErrors.length > 1) {
-			throw new AggregateError(vecErrors, "MenuQueue.RemoveMenu close, transition, or hide failed.");
-		}
+		CloseOwnedMenuAndSendNext(this, RequestedMenu, unPlayerIndex, "MenuQueue.RemoveMenu close, transition, or hide failed.");
 
 		return true;
 	}
@@ -522,46 +510,7 @@ class MenuQueue {
 		}
 
 		const unPlayerIndex = ResolvePlayerIndex(this.PlayerIndex);
-		const vecErrors = [];
-		let bHideMenu = false;
-
-		this.ActiveMenu = null;
-		this.ActivePageIndex = 0;
-		this.ActivePlayerTokenRecord = {};
-
-		try {
-			ActiveMenu.CloseMenuForPlayer(unPlayerIndex);
-		} catch (CaughtError) {
-			vecErrors.push(CaughtError);
-		}
-
-		if (this.ActiveMenu === null) {
-			try {
-				const bNextMenuSendResult = this.SendNextMenu();
-				const bNextMenuSendSucceeded = RequireBoolean(bNextMenuSendResult, "MenuQueue SendNextMenu result");
-				bHideMenu = !bNextMenuSendSucceeded;
-			} catch (CaughtError) {
-				vecErrors.push(CaughtError);
-				bHideMenu = true;
-			}
-		}
-
-		if (bHideMenu && (this.ActiveMenu === null) && (ActiveMenu.UseTextDialogFallback !== false)) {
-			try {
-				// Preserve the close result on false; never hide a new active owner.
-				HideMenuForPlayer(unPlayerIndex);
-			} catch (CaughtError) {
-				vecErrors.push(CaughtError);
-			}
-		}
-
-		if (vecErrors.length === 1) {
-			throw vecErrors[0];
-		}
-
-		if (vecErrors.length > 1) {
-			throw new AggregateError(vecErrors, "MenuQueue.CloseActiveMenu close, transition, or hide failed.");
-		}
+		CloseOwnedMenuAndSendNext(this, ActiveMenu, unPlayerIndex, "MenuQueue.CloseActiveMenu close, transition, or hide failed.");
 
 		return true;
 	}
@@ -574,32 +523,34 @@ class MenuQueue {
 		this.ActivePageIndex = 0;
 		this.ActivePlayerTokenRecord = {};
 
-		if (ActiveMenu !== null) {
-			const unPlayerIndex = ResolvePlayerIndex(this.PlayerIndex);
-			const vecErrors = [];
+		if (ActiveMenu === null) {
+			return;
+		}
 
+		const unPlayerIndex = ResolvePlayerIndex(this.PlayerIndex);
+		const vecCleanupErrors = [];
+
+		try {
+			ActiveMenu.CloseMenuForPlayer(unPlayerIndex);
+		} catch (CaughtError) {
+			vecCleanupErrors.push(CaughtError);
+		}
+
+		if ((this.ActiveMenu === null) && (ActiveMenu.UseTextDialogFallback !== false)) {
 			try {
-				ActiveMenu.CloseMenuForPlayer(unPlayerIndex);
+				// Keep the void result on false; hiding is best-effort after ownership is released.
+				HideMenuForPlayer(unPlayerIndex);
 			} catch (CaughtError) {
-				vecErrors.push(CaughtError);
+				vecCleanupErrors.push(CaughtError);
 			}
+		}
 
-			if ((this.ActiveMenu === null) && (ActiveMenu.UseTextDialogFallback !== false)) {
-				try {
-					// Keep the void result on false; hiding is best-effort after ownership is released.
-					HideMenuForPlayer(unPlayerIndex);
-				} catch (CaughtError) {
-					vecErrors.push(CaughtError);
-				}
-			}
+		if (vecCleanupErrors.length === 1) {
+			throw vecCleanupErrors[0];
+		}
 
-			if (vecErrors.length === 1) {
-				throw vecErrors[0];
-			}
-
-			if (vecErrors.length > 1) {
-				throw new AggregateError(vecErrors, "MenuQueue.ClearMenuQueue close or hide failed.");
-			}
+		if (vecCleanupErrors.length > 1) {
+			throw new AggregateError(vecCleanupErrors, "MenuQueue.ClearMenuQueue close or hide failed.");
 		}
 	}
 
@@ -632,15 +583,15 @@ function CloseActivePlayerMenu(PlayerReference) {
 }
 
 function ClearMenuQueue(PlayerReference) {
-	const MenuQueue = GetPlayerMenuQueue(PlayerReference);
-	MenuQueue.ClearMenuQueue();
+	const Queue = GetPlayerMenuQueue(PlayerReference);
+	Queue.ClearMenuQueue();
 }
 
 module.exports = {
-	MenuQueue: MenuQueue,
-	ClearMenuQueue: ClearMenuQueue,
-	CloseActivePlayerMenu: CloseActivePlayerMenu,
-	GetPlayerMenuQueue: GetPlayerMenuQueue,
-	ListPlayerMenuQueues: ListPlayerMenuQueues,
-	RegisterMenuSelectCommand: RegisterMenuSelectCommand,
+	MenuQueue,
+	ClearMenuQueue,
+	CloseActivePlayerMenu,
+	GetPlayerMenuQueue,
+	ListPlayerMenuQueues,
+	RegisterMenuSelectCommand,
 };

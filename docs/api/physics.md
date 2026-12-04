@@ -1,12 +1,16 @@
 # `require("physics")`
 
-> AI navigation: read the API tables for accepted values and lifetimes, then the relevant checked example. These are borrowed native views, not memory-safety or physical-validity checks.
+> Start with [Module API](#module-api) for inputs and results, then use the example for the operation you need.
 
-The `physics` module provides JavaScript facades over the selected Source SDK's VPhysics interfaces. Use it to inspect active physics environments, change world gravity and air density, resolve an entity's `IPhysicsObject`, and mutate object state without cached JavaScript copies.
+`physics` wraps the VPhysics interfaces from the selected Source SDK. Use
+it to inspect active environments, adjust gravity or air density, and work
+with an entity's `IPhysicsObject`. Keep the native interface, environment,
+or object alive while its JavaScript wrapper is in use.
 
-The JavaScript facade lives in [`packages/sourcejs/physics.js`](../../packages/sourcejs/physics.js), while the V8 callbacks bind the selected HL2SDK's `vphysics_interface.h` directly. Related live entity and vector types are documented in [`entities/entity`](entities-entity.md) and [`mathlib`](mathlib.md).
+The V8 callbacks bind the SDK's `vphysics_interface.h` directly. The
+JavaScript facade adapts the native names and wrapper types. [physics.js](../../packages/sourcejs/physics.js)
 
-The facade preserves descriptive public exports while delegating to the compact native runtime API:
+The public names map to these native exports.
 
 | Public facade | Native runtime |
 | --- | --- |
@@ -20,7 +24,8 @@ The facade preserves descriptive public exports while delegating to the compact 
 | `GetEntityPhysicsObject()` | `ObjectByEntity()` |
 | `GetEntityPhysicsObjects()` | `ObjectsByEntity()` |
 
-The module is available only when the selected SDK provides VPhysics. Methods that do not exist in that SDK are omitted instead of being replaced by fallback functions.
+The runtime installs the module when the selected SDK provides the VPhysics
+header. The exposed methods depend on that SDK's declarations.
 
 ## Contents
 
@@ -71,75 +76,105 @@ const g_vecPhysicsFunctions = [
 	GetServerGravityConVarValue,
 	ResolvePhysicsObject,
 ];
-const g_bHasInvalidPhysicsClass = g_vecPhysicsClasses.some((PhysicsClass) => typeof PhysicsClass !== "function");
-const g_bHasInvalidPhysicsFunction = g_vecPhysicsFunctions.some((PhysicsFunction) => typeof PhysicsFunction !== "function");
+const g_bHasInvalidPhysicsClass = g_vecPhysicsClasses.some(PhysicsClass => typeof PhysicsClass !== "function");
+const g_bHasInvalidPhysicsFunction = g_vecPhysicsFunctions.some(PhysicsFunction => typeof PhysicsFunction !== "function");
 if (g_bHasInvalidPhysicsClass || g_bHasInvalidPhysicsFunction) {
 	throw new Error("The physics module did not expose its complete public API.");
 }
 
-const g_bHasPhysicsInterfaceObject = (PHYSICS_INTERFACE !== null) && (typeof PHYSICS_INTERFACE === "object");
-const g_bHasValidPhysicsInterfaceAddress = g_bHasPhysicsInterfaceObject && (typeof PHYSICS_INTERFACE.Address === "bigint") && (PHYSICS_INTERFACE.Address > 0n);
-if (!g_bHasValidPhysicsInterfaceAddress) {
+if ((PHYSICS_INTERFACE === null) || (typeof PHYSICS_INTERFACE !== "object")) {
+	throw new Error("PHYSICS_INTERFACE did not expose a live IPhysics wrapper.");
+}
+
+const g_unPhysicsInterfaceAddress = PHYSICS_INTERFACE.Address;
+if ((typeof g_unPhysicsInterfaceAddress !== "bigint") || (g_unPhysicsInterfaceAddress <= 0n)) {
 	throw new Error("PHYSICS_INTERFACE did not expose a valid live IPhysics address.");
 }
 ```
 
-The module exports a JavaScript facade over the native runtime. Its class and function properties are writable and configurable; `PHYSICS_INTERFACE` is an enumerable, configurable getter with no setter. Address-backed wrappers are borrowed live views whose `Address` fields are positive JavaScript `bigint` values. Vector inputs require finite native-`float` components; results expose numeric `X`, `Y`, and `Z` components with liveness described per member. Native results are not automatically sanitized.
+Class and function exports are writable and configurable. `PHYSICS_INTERFACE`
+is an enumerable, configurable property with a read-only getter. Each
+borrowed wrapper has a positive `bigint` `Address`.
 
-Call these interfaces on the game thread while their native owners remain alive. A positive, aligned, native-width BigInt is only an address representation check: it does not prove allocation, object type, a valid vtable, or lifetime. Stale or arbitrary addresses can crash the native process; wrappers do not own, pin, or synchronize native storage. No unit conversion is performed by these wrappers. In the bundled L4D2 SDK, coordinates are inches, angles are degrees, mass is kilograms, volume is cubic inches, acceleration is inches/s², linear velocity is inches/s, and density is kg/m³; use the selected SDK's native conventions.
+Use the wrappers on the game thread within the lifetime of the native object.
+For `CreateFromAddress` helpers, pass an aligned address that fits the native
+address width and identifies a live object of the requested type.
+
+Vector arguments require finite components in the native `float` range.
+Read `X`, `Y`, and `Z` from vector results. The wrapper returns native
+values in the selected SDK's units. In the bundled L4D2 SDK, coordinates
+are inches, angles are degrees, mass is kilograms, volume is cubic inches,
+acceleration is inches/s², linear velocity is inches/s, and density is kg/m³.
 
 ## Module API
 
 | Export | Result | Purpose |
 | --- | --- | --- |
-| `PHYSICS_INTERFACE` | `PhysicsInterface` | Every read returns a fresh borrowed live `IPhysics` wrapper. The property is read-only and throws natively when the live VPhysics interface is unavailable; the wrapper remains usable only while the interface stays connected. |
-| `GetServerGravityConVarValue()` | `number` | Returns the current native float value of `sv_gravity`. It throws when the CVar interface or `sv_gravity` is unavailable; this is not the environment gravity vector. |
-| `GetActivePhysicsEnvironmentByIndex(unEnvironmentIndex = 0, bRequired = false)` | `PhysicsEnvironment \| null` | Requires a non-negative signed-32-bit integer index and a boolean required flag. Resolves one active VPhysics environment; with `bRequired = true`, a missing environment throws instead of returning `null`. |
-| `CreatePhysicsInterfaceFromAddress(unAddress)` | `PhysicsInterface` | Requires a non-zero, correctly aligned BigInt `IPhysics*` address, then returns a borrowed wrapper that remains usable only while the native interface lives. |
-| `CreatePhysicsEnvironmentFromAddress(unAddress, nEnvironmentIndex = -1)` | `PhysicsEnvironment` | Requires a non-zero, correctly aligned BigInt `IPhysicsEnvironment*` address and a signed-32-bit integer index, then returns a borrowed live wrapper. It throws when the physics interface or either argument is invalid. |
-| `ResolvePhysicsObject(PhysicsObject, bRequired = false)` | `PhysicsObject \| null` | Requires the physics interface and a value to resolve. A wrapper with a BigInt `Address`, or a direct BigInt, is treated as an aligned native `IPhysicsObject*` address; other values use entity lookup. Do not pass an entity wrapper with a BigInt `Address` here: use `GetEntityPhysicsObject()` instead. Returns `null` when no object resolves, including a supplied `null`/`undefined`; with boolean `bRequired = true`, it throws instead. A returned wrapper is borrowed and remains usable only while the native object lives. |
-| `CreatePhysicsObjectFromAddress(unAddress)` | `PhysicsObject` | Requires the physics interface and a non-zero, correctly aligned BigInt `IPhysicsObject*` address, then returns a borrowed wrapper that remains usable only while the native object lives. |
-| `GetEntityPhysicsObject(Entity, unPhysicsObjectListIndex = 0)` | `PhysicsObject \| null` | Requires the physics interface, a valid entity, and a non-negative signed-32-bit integer list index. Returns `null` when that zero-based entry is absent from the active-object scan described below; otherwise returns a borrowed wrapper that remains usable only while the native object lives. The list index is not a stable object identifier. |
-| `GetEntityPhysicsObjects(Entity)` | `PhysicsObject[]` | Requires the physics interface and a valid entity, then returns a fresh array of borrowed wrappers from the active-object scan described below, not a complete entity-ownership registry. It rejects a collected list that exceeds the native JavaScript array limit and checks each entry for null before wrapping it; each wrapper remains usable only while its native object lives. |
+| `PHYSICS_INTERFACE` | `PhysicsInterface` | Returns a fresh borrowed `IPhysics` wrapper on each read. Throws when the live interface is unavailable. |
+| `GetServerGravityConVarValue()` | `number` | Returns the scalar `sv_gravity` float. Throws when the CVar interface or variable is unavailable. |
+| `GetActivePhysicsEnvironmentByIndex(unEnvironmentIndex = 0, bRequired = false)` | `PhysicsEnvironment \| null` | Pass a nonnegative index in the signed 32-bit range and a boolean `bRequired`. A missing environment returns `null` when optional and throws when required. |
+| `CreatePhysicsInterfaceFromAddress(unAddress)` | `PhysicsInterface` | Wraps a nonzero, aligned `bigint` address of a live `IPhysics`. |
+| `CreatePhysicsEnvironmentFromAddress(unAddress, nEnvironmentIndex = -1)` | `PhysicsEnvironment` | Requires the physics interface and a nonzero, aligned `bigint` address of a live `IPhysicsEnvironment`. A signed 32-bit `nEnvironmentIndex` supplies the wrapper's index metadata. |
+| `ResolvePhysicsObject(PhysicsObject, bRequired = false)` | `PhysicsObject \| null` | Requires the physics interface and a boolean `bRequired`. A direct `bigint` or a wrapper's `bigint` `Address` is treated as a native `IPhysicsObject` address. Other entity references use the first match from the scan below. A missing object, including a supplied `null` or `undefined`, returns `null` when optional and throws when required. |
+| `CreatePhysicsObjectFromAddress(unAddress)` | `PhysicsObject` | Requires the physics interface and a nonzero, aligned `bigint` address of a live `IPhysicsObject`. |
+| `GetEntityPhysicsObject(Entity, unPhysicsObjectListIndex = 0)` | `PhysicsObject \| null` | Requires the physics interface, a valid entity, and a nonnegative index in the signed 32-bit range. Returns the zero-based match from the scan below or `null` when that entry is absent. |
+| `GetEntityPhysicsObjects(Entity)` | `PhysicsObject[]` | Requires the physics interface and a valid entity. Returns a fresh array of borrowed wrappers from the current scan. Throws if the result exceeds the native JavaScript array limit. |
 | `PhysicsInterface` | class | Constructor facade for `PHYSICS_INTERFACE`; also provides `PhysicsInterface.CreatePhysicsInterfaceFromAddress(unAddress)`. |
 | `PhysicsEnvironment` | class | Constructor facade for `GetActivePhysicsEnvironmentByIndex()`; also provides `PhysicsEnvironment.CreatePhysicsEnvironmentFromAddress(unAddress)`. |
 | `PhysicsObject` | class | Constructor facade for `ResolvePhysicsObject()`; also provides `PhysicsObject.CreatePhysicsObjectFromAddress(unAddress)`. |
 
-All three constructors implement `CreateFromAddress(unAddress)` for the factory protocol called by `memory.MakeObject()`. It delegates to the corresponding class-specific address factory, preserving its argument checks and borrowed lifetime. Application code uses the class-specific `CreatePhysics*FromAddress()` methods.
+All three constructors provide `CreateFromAddress(unAddress)` for the
+`memory.MakeObject()` factory protocol. It delegates to the class-specific
+address factory with the same checks and lifetime.
 
-Use `GetEntityPhysicsObject()` for entity wrappers, especially when an entity owns multiple objects and the list index matters. Entity lookup scans active environment indices `0` through `15`, collecting non-null active objects whose `GetGameData()` equals the native entity address; non-positive active-object counts are skipped. Objects outside those snapshots are not discovered, and list indices follow the current scan order. `ResolvePhysicsObject(PhysicsObject)` reads an object's `Address` before attempting entity lookup; a BigInt there is interpreted as a physics-object address, not a base-entity address. Its entity fallback selects the first object from that scan. The same address-first behavior applies to `new PhysicsObject(PhysicsObject)`; neither path distinguishes native object types from a numeric address.
+Use the entity lookup functions for entity wrappers, which can carry their
+own `bigint` `Address`. `ResolvePhysicsObject()` and `new PhysicsObject()`
+interpret that field as a physics-object address before considering entity
+lookup.
 
-The direct lookup functions remain nullable because an entity or environment index can legitimately have no physics object. Synchronous getters and setters propagate JavaScript accessor errors; successful setters report completion of the native call, not a validated or accepted physical configuration. `new PhysicsEnvironment(unEnvironmentIndex)` and `new PhysicsObject(PhysicsObject)` require the corresponding native object and propagate a V8 error when resolution fails; they do not manufacture an empty JavaScript wrapper.
+The scan visits active environment indices `0` through `15`. It skips empty
+or unavailable lists and collects non-null objects whose `GetGameData()`
+matches the native entity address. The SDK lists include sleeping objects.
+Returned indices follow the current scan order.
+
+`new PhysicsEnvironment(unEnvironmentIndex)` and `new PhysicsObject(PhysicsObject)`
+require a live native result and throw if resolution fails. Getter and setter
+calls propagate JavaScript accessor errors. A successful setter status
+reports completion of the native call.
 
 ## Physics interface
 
-`physics.PHYSICS_INTERFACE`, `new PhysicsInterface()`, and `PhysicsInterface.CreatePhysicsInterfaceFromAddress(unAddress)` return an object with:
+`physics.PHYSICS_INTERFACE`, `new PhysicsInterface()`, and
+`PhysicsInterface.CreatePhysicsInterfaceFromAddress(unAddress)` return a
+borrowed interface wrapper.
 
 | Member | Type or signature |
 | --- | --- |
-| `Address` | BigInt containing the borrowed `IPhysics*` address; the value and wrapper remain usable only while the live physics interface stays connected. |
-| `GetActivePhysicsEnvironmentByIndex(unEnvironmentIndex = 0)` | Returns `PhysicsEnvironment \| null`; unlike the module-level lookup, this facade method does not accept `bRequired`. |
+| `Address` | `bigint` containing the address of the live `IPhysics`. |
+| `GetActivePhysicsEnvironmentByIndex(unEnvironmentIndex = 0)` | Uses the runtime's connected `IPhysics` to look up an environment. Pass a nonnegative index in the signed 32-bit range. Returns a `PhysicsEnvironment` or `null` when the index is absent. |
 
 ## Physics environment
 
-`GetActivePhysicsEnvironmentByIndex()`, `new PhysicsEnvironment()`, and `CreatePhysicsEnvironmentFromAddress()` return a live environment object.
+`GetActivePhysicsEnvironmentByIndex()`, `new PhysicsEnvironment()`, and
+`CreatePhysicsEnvironmentFromAddress()` provide borrowed environment
+wrappers. The optional lookup can return `null`.
 
-Native environment methods resolve the receiver through its public `Address` property, not by interpreting the
-JavaScript object itself as an address. The value must be a nonzero, aligned, native-width BigInt. An `Address`
-getter failure is preserved and stops resolution; it is not replaced by the ordinary invalid-handle diagnostic.
+Native environment methods read the receiver's public `Address`. The value
+must be a nonzero, aligned `bigint` in the native address range. If an
+`Address` getter throws, the call propagates that failure before native access.
 
 | Member | Type or signature |
 | --- | --- |
-| `Index` | Signed-32-bit environment index; address factories default to `-1` when no index was supplied and do not verify that a supplied index matches the environment. |
-| `Address` | BigInt containing the borrowed `IPhysicsEnvironment*` address; the value and wrapper remain usable only while the native environment lives. |
+| `Index` | Signed 32-bit index metadata. Address factories default to `-1`. Supply the actual index when consumers rely on it. |
+| `Address` | `bigint` containing the borrowed `IPhysicsEnvironment*` address. |
 | `Gravity` | Live writable `{ X, Y, Z }` view. Reads fetch the current native gravity; assigning one component requires a finite number in the native `float` range, preserves the other components, and calls `IPhysicsEnvironment::SetGravity()`. |
-| `GetGravity()` | Returns a fresh live writable gravity wrapper whose reads and finite native-`float` component writes target the borrowed environment; the wrapper remains usable only while that environment lives. |
+| `GetGravity()` | Returns a fresh writable view of the same live gravity. Keep the environment alive while using it. |
 | `SetGravity(PhysicsEnvironmentGravityVector)` | Requires finite native-`float` `X`, `Y`, and `Z` fields, replaces all native gravity components, and returns `true` after the native call. |
 | `GetAirDensity()` | Returns the current native air density as a JavaScript `number`. |
 | `SetAirDensity(flPhysicsEnvironmentAirDensity)` | Requires a finite number in the native `float` range, writes the native air density, and returns `true` after the native call. |
 | `GetActiveObjectCount()` | Returns the current native active-object count as an integer-valued JavaScript `number`. |
-| `ActiveObjects()` | Returns a fresh array of borrowed wrappers for the current native active objects. It throws for a negative SDK count or null SDK entry; each wrapper remains usable only while its native object lives. |
-| `GetActiveObjectByEntity(PhysicsEntityOrIndex)` | Requires a non-negative signed-32-bit entity index or entity object. Returns `null` when no active object matches; otherwise returns a fresh borrowed wrapper that remains usable only while the native physics object lives. |
+| `ActiveObjects()` | Returns a fresh array of borrowed wrappers for the current active objects. Throws for a negative SDK count or a null SDK entry. |
+| `GetActiveObjectByEntity(PhysicsEntityOrIndex)` | Pass a nonnegative entity index in the signed 32-bit range or an entity object. Returns a borrowed wrapper for the active match or `null` when absent. |
 | `IsInSimulation()` | Returns whether the native environment is currently simulating. |
 | `GetSimulationTime()` | Returns the native accumulated simulation-time value as a JavaScript `number`. |
 | `GetSimulationTimestep()` | Returns the native simulation-timestep value as a JavaScript `number`. |
@@ -147,7 +182,8 @@ getter failure is preserved and stops resolution; it is not replaced by the ordi
 
 ## Physics object
 
-Every JavaScript physics-object wrapper exposes these native-backed fields. The wrapper owns no native storage and remains usable only while its underlying `IPhysicsObject` lives:
+Each wrapper exposes live fields on a borrowed `IPhysicsObject`. Keep the
+native object alive while using the fields or any nested views.
 
 | Member | Type and behavior |
 | --- | --- |
@@ -158,9 +194,10 @@ Every JavaScript physics-object wrapper exposes these native-backed fields. The 
 | `Velocity.AngularVelocity` | Live writable `{ X, Y, Z }` angular velocity. |
 | `Inertia` | Live writable `{ X, Y, Z }` inertia. |
 | `InverseInertia` | Live read-only `{ X, Y, Z }` inverse inertia. |
-| `MassCenterLocalSpace` | Live read-only `{ X, Y, Z }` mass center. |
+| `MassCenterLocalSpace` | Live read-only `{ X, Y, Z }` mass center in object-local coordinates. |
 
-The methods below call the selected SDK's `IPhysicsObject` directly.
+The methods call the selected SDK's `IPhysicsObject` directly. The collision,
+gravity, drag, and motion state queries depend on SDK support.
 
 | Method | Result or effect |
 | --- | --- |
@@ -169,10 +206,10 @@ The methods below call the selected SDK's `IPhysicsObject` directly.
 | `IsTrigger()` | Returns whether the object is a trigger. |
 | `IsFluid()` | Returns whether the object is a fluid controller. |
 | `IsHinged()` | Returns whether the object is hinged. |
-| `IsCollisionEnabled()` | Returns collision state when provided by the selected SDK. |
-| `IsGravityEnabled()` | Returns gravity state when provided by the selected SDK. |
-| `IsDragEnabled()` | Returns drag state when provided by the selected SDK. |
-| `IsMotionEnabled()` | Returns motion state when provided by the selected SDK. |
+| `IsCollisionEnabled()` | Returns whether collisions are enabled. |
+| `IsGravityEnabled()` | Returns whether gravity is enabled. |
+| `IsDragEnabled()` | Returns whether drag is enabled. |
+| `IsMotionEnabled()` | Returns whether motion is enabled. |
 | `IsMoveable()` | Returns whether the object can move. |
 | `IsAttachedToConstraint(bPhysicsConstraintExternalOnly = false)` | Returns whether the object is attached to a constraint; `true` restricts the native check to external constraints. The optional argument must be a boolean. |
 | `GetName()` | Returns a JavaScript string copied from the native SDK object name. |
@@ -181,26 +218,28 @@ The methods below call the selected SDK's `IPhysicsObject` directly.
 | `EnableDrag(bPhysicsObjectBooleanSetterEnabled = true)` | Enables or disables drag and returns `true`; the optional argument must be a boolean. |
 | `EnableMotion(bPhysicsObjectBooleanSetterEnabled = true)` | Enables or disables motion and returns `true`; the optional argument must be a boolean. |
 | `SetAsleep(bPhysicsObjectBooleanSetterEnabled = true)` | Sleeps the object, or wakes it when `false`, and returns `true`; the optional argument must be a boolean. |
-| `GetGameData()` / `SetGameData(unPhysicsObjectGameDataAddress)` | The getter returns the borrowed game-data address as a JavaScript `bigint` (`0n` for null). The setter requires a non-negative `bigint` that fits `uintptr_t` (`0n` sets null), passes the borrowed address to the native object, and returns `true`. No ownership is transferred; the address is usable only while its native storage remains valid. |
-| `GetGameFlags()` / `SetGameFlags(unPhysicsObjectGameFlags)` | Reads game flags; the setter requires an unsigned 16-bit integer, writes it, and returns `true`. |
-| `GetGameIndex()` / `SetGameIndex(unPhysicsObjectGameIndex)` | Reads the game index; the setter requires an unsigned 16-bit integer, writes it, and returns `true`. |
-| `GetCallbackFlags()` / `SetCallbackFlags(unPhysicsObjectCallbackFlags)` | Reads callback flags; the setter requires an unsigned 16-bit integer, writes it, and returns `true`. |
-| `GetMass()` / `SetMass(flPhysicsObjectMass)` | Reads mass; the setter requires a finite number in the native `float` range, writes it, and returns `true`. |
+| `GetGameData()` / `SetGameData(unPhysicsObjectGameDataAddress)` | Reads or sets the borrowed game-data address as a `bigint` in the `uintptr_t` range. Use `0n` for null. The setter returns `true`. Keep the referenced storage alive while the SDK uses it. |
+| `GetGameFlags()` / `SetGameFlags(unPhysicsObjectGameFlags)` | Reads or sets game flags. The setter requires an unsigned 16-bit integer and returns `true`. |
+| `GetGameIndex()` / `SetGameIndex(unPhysicsObjectGameIndex)` | Reads or sets the game index. The setter requires an unsigned 16-bit integer and returns `true`. |
+| `GetCallbackFlags()` / `SetCallbackFlags(unPhysicsObjectCallbackFlags)` | Reads or sets callback flags. The setter requires an unsigned 16-bit integer and returns `true`. |
+| `GetMass()` / `SetMass(flPhysicsObjectMass)` | Reads or sets mass. The setter requires a finite number in the native `float` range and returns `true`. |
 | `GetInverseMass()` | Returns the native inverse mass as a JavaScript `number`. |
-| `GetMaterialIndex()` / `SetMaterialIndex(nPhysicsObjectMaterialIndex)` | Reads the material index; the setter requires a signed 32-bit integer, writes it, and returns `true`. |
-| `GetContents()` / `SetContents(unPhysicsObjectContents)` | Reads the contents mask; the setter requires an unsigned 32-bit integer, writes it, and returns `true`. |
+| `GetMaterialIndex()` / `SetMaterialIndex(nPhysicsObjectMaterialIndex)` | Reads or sets the material index. The setter requires a signed 32-bit integer and returns `true`. |
+| `GetContents()` / `SetContents(unPhysicsObjectContents)` | Reads or sets the contents mask. The setter requires an unsigned 32-bit integer and returns `true`. |
+| `SetAngularDamping(flAngularDamping)` | Sets rotational damping. Pass a finite nonnegative value in the native `float` range. Use `0` to disable rotational damping. Returns `true`. |
+| `SetAngularDrag(flAngularDrag)` | Sets the rotational coefficient used when drag is enabled. Pass a finite nonnegative value in the native `float` range. Use `0` to disable rotational drag. Returns `true`. |
 | `GetSphereRadius()` | Returns the collision sphere radius. |
 | `SetSphereRadius(flPhysicsObjectSphereRadius)` | When provided by the selected SDK, requires one finite number in the native `float` range, sets the sphere radius, and returns `true`. |
 | `GetEnergy()` | Returns the current native kinetic-energy value as a JavaScript `number`. |
-| `GetInertia()` / `SetInertia(InertiaVector)` | The getter returns a fresh live inertia wrapper whose component reads and finite native-`float` writes target the borrowed native object; the wrapper remains usable only while that object lives. The bulk setter requires finite native-`float` `X`, `Y`, and `Z` fields, replaces the vector, and returns `true` after the native call. |
+| `GetInertia()` / `SetInertia(InertiaVector)` | The getter returns a fresh live view. The setter replaces all three components from finite native-`float` `X`, `Y`, and `Z` values and returns `true`. |
 | `GetInverseInertia()` | Returns a live read-only inverse-inertia vector. |
 | `GetMassCenterLocalSpace()` | Returns a live read-only local mass center. |
-| `GetPosition()` | Returns a fresh `{ Position, Angles }` wrapper whose component reads and finite native-`float` writes target the borrowed native object; the wrapper remains usable only while that object lives. |
-| `SetPosition(PhysicsObjectPositionVector, PhysicsObjectAngleValue?, bPhysicsObjectTeleport = false)` | Requires finite native-`float` `X`, `Y`, and `Z` position fields. Optional angles require finite `Pitch`, `Yaw`, and `Roll` fields and otherwise preserve the current angles; teleport must be boolean and defaults to `false`. An options object with `Position`, `Angles`, and `Teleport` is also accepted. Named fields are read and checked first, even when overridden later; a non-nullish second argument overrides named angles, and a supplied third argument overrides named teleport but must be boolean. Returns `true` after the native call. |
-| `GetVelocity()` | Returns a fresh `{ LinearVelocity, AngularVelocity }` wrapper whose component reads and finite native-`float` writes target the borrowed native object; the wrapper remains usable only while that object lives. |
-| `SetVelocity(PhysicsLinearVelocityValue?, PhysicsAngularVelocityValue?)` | Requires at least one non-nullish vector whose `X`, `Y`, and `Z` fields are finite native-`float` values. An object with `LinearVelocity` and `AngularVelocity` fields is also accepted; named vectors are read and checked first, even when overridden later, and only a non-nullish second positional argument replaces the named angular value. Returns `true` after the native call. |
-| `SetVelocityInstantaneous(PhysicsLinearVelocityValue?, PhysicsAngularVelocityValue?)` | Immediately replaces one or both velocities. Uses the same non-nullish, finite native-`float`, options-object, and positional-precedence contract as `SetVelocity()`, then returns `true` after the native call. |
-| `AddVelocity(PhysicsLinearVelocityValue?, PhysicsAngularVelocityValue?)` | Adds one or both velocities. Uses the same non-nullish, finite native-`float`, options-object, and positional-precedence contract as `SetVelocity()`, then returns `true` after the native call. |
+| `GetPosition()` | Returns a fresh `{ Position, Angles }` view with live components. |
+| `SetPosition(PhysicsObjectPositionVector, PhysicsObjectAngleValue?, bPhysicsObjectTeleport = false)` | Sets position with optional angles and teleport. The accepted argument forms are described below. Returns `true`. |
+| `GetVelocity()` | Returns a fresh `{ LinearVelocity, AngularVelocity }` view with live components. |
+| `SetVelocity(PhysicsLinearVelocityValue?, PhysicsAngularVelocityValue?)` | Sets one or both velocities. The accepted argument forms are described below. Returns `true`. |
+| `SetVelocityInstantaneous(PhysicsLinearVelocityValue?, PhysicsAngularVelocityValue?)` | Immediately sets one or both velocities with the same arguments as `SetVelocity()`. Returns `true`. |
+| `AddVelocity(PhysicsLinearVelocityValue?, PhysicsAngularVelocityValue?)` | Adds one or both velocities with the same arguments as `SetVelocity()`. Returns `true`. |
 | `ApplyForceCenter(PhysicsForceVector)` | Requires finite native-`float` `X`, `Y`, and `Z` fields, applies the world-space linear impulse at the center of mass, and returns `true` after the native call. |
 | `ApplyForceOffset(PhysicsForceVector, PhysicsWorldPositionVector)` | Requires two vectors with finite native-`float` `X`, `Y`, and `Z` fields, applies the linear impulse at the supplied world-space point, and returns `true` after the native call. |
 | `ApplyTorqueCenter(PhysicsTorqueImpulse)` | Requires finite native-`float` `X`, `Y`, and `Z` fields, applies the angular impulse at the center, and returns `true` after the native call. |
@@ -210,22 +249,39 @@ The methods below call the selected SDK's `IPhysicsObject` directly.
 | `WorldToLocalVector(PhysicsObjectVectorTransformInput)` | Requires finite native-`float` `X`, `Y`, and `Z` fields and returns a fresh detached local-space direction without translation. |
 | `RecheckCollisionFilter()` | Re-evaluates the native collision filter and returns `true` after the native call. |
 | `RecheckContactPoints()` | Rechecks the native contact points and returns `true` after the native call. |
-| `GetContactPoint()` | Returns a fresh `{ Hit, Point, Object }` result. `Point` is detached; `Object` is `null` when there is no hit or the SDK supplies no contacted object; otherwise it is a borrowed physics-object wrapper usable only while the contacted native object lives. |
-| `GetCollide()` | Returns the borrowed `CPhysCollide*` address as a non-negative JavaScript `bigint`, or `0n` for `nullptr`. It transfers no ownership and remains valid only while the native collide/object lifetime permits. |
+| `GetContactPoint()` | Returns a fresh `{ Hit, Point, Object }`. `Point` is detached. `Object` is a borrowed wrapper if the SDK supplies a contacted object on a hit, and `null` otherwise. |
+| `GetCollide()` | Returns the borrowed `CPhysCollide*` address as a nonnegative `bigint` or `0n` for null. Its lifetime follows the native collide object. |
 | `SetTrigger(bPhysicsObjectTriggerEnabled = true)` | Requires a boolean when supplied, adds or removes native trigger behavior, and returns `true` after the native call. |
-| `SetHinged(PhysicsObjectHingedAxisOrEnabledArgument = 0)` | Requires a signed-32-bit integer axis or boolean when supplied; `false` removes the native hinge, while `true` or omission hinges on axis `0`, and a successful native call returns `true`. |
+| `SetHinged(PhysicsObjectHingedAxisOrEnabledArgument = 0)` | Accepts a signed 32-bit axis or a boolean. `false` removes the hinge. `true` or omission hinges on axis `0`. Returns `true`. |
 | `OutputDebugInfo()` | Writes native SDK physics diagnostics to the engine console and returns `true` after the native call. |
+
+For `SetPosition()`, pass `X`, `Y`, and `Z` position components and optional
+`Pitch`, `Yaw`, and `Roll` angle components as finite native-`float` values.
+You can pass a record with `Position`, `Angles`, and `Teleport` as the first
+argument. The method reads and validates the named fields before applying
+positional overrides. A non-nullish second argument overrides named angles.
+A supplied third argument must be boolean and overrides named teleport.
+Omitting angles preserves the current angles. Teleport defaults to `false`.
+
+For `SetVelocity()` and its variants, pass at least one non-nullish vector
+with finite native-`float` `X`, `Y`, and `Z` components. You can pass a
+record with `LinearVelocity` and `AngularVelocity`. The method reads and
+validates both named fields before applying a non-nullish positional angular
+override.
 
 ## Environment gravity
 
-`GetServerGravityConVarValue()` reads `sv_gravity`. `PhysicsEnvironment.SetGravity()` changes the vector used by VPhysics. They are related engine settings, but they are not the same API or value shape.
+`GetServerGravityConVarValue()` reads the scalar `sv_gravity` setting.
+`PhysicsEnvironment.GetGravity()` reads the live VPhysics vector, and
+`SetGravity()` changes that vector. The example returns a snapshot of both
+values for inspection.
 
 ```js
 const { GetActivePhysicsEnvironmentByIndex, GetServerGravityConVarValue } = require("physics");
 
 function ReadPhysicsGravityState() {
-	const PhysicsEnvironment = GetActivePhysicsEnvironmentByIndex(0, true);
-	const WorldGravityVector = PhysicsEnvironment.GetGravity();
+	const Environment = GetActivePhysicsEnvironmentByIndex(0, true);
+	const WorldGravityVector = Environment.GetGravity();
 	const GravityState = {
 		ServerGravityConVarValue: GetServerGravityConVarValue(),
 		VPhysicsGravityVector: {
@@ -240,7 +296,7 @@ function ReadPhysicsGravityState() {
 		GravityState.VPhysicsGravityVector.Y,
 		GravityState.VPhysicsGravityVector.Z,
 	];
-	const bHasInvalidPhysicsGravityValue = vecPhysicsGravityValues.some((flPhysicsGravityValue) => !Number.isFinite(flPhysicsGravityValue));
+	const bHasInvalidPhysicsGravityValue = vecPhysicsGravityValues.some(flPhysicsGravityValue => !Number.isFinite(flPhysicsGravityValue));
 	if (bHasInvalidPhysicsGravityValue) {
 		throw new Error("The engine returned an invalid gravity value.");
 	}
@@ -253,160 +309,226 @@ ReadPhysicsGravityState();
 module.exports = { ReadPhysicsGravityState };
 ```
 
-Run the mutation examples only while the environment remains alive and exclusively under your control. They save and restore state but do not coordinate with other writers. This plugin lowers gravity while loaded and restores the exact previous vector through `UnloadPlugin()`, exported under the runtime's exact `Unload` key; a failed rollback preserves both errors rather than hiding the initialization failure:
+Run the mutation examples with a live environment under your exclusive
+control. This plugin lowers gravity while loaded. Its `Unload` callback
+restores the saved vector. If initialization fails, the plugin attempts
+restoration and preserves both failures if restoration also fails.
 
 ```js
 const { GetActivePhysicsEnvironmentByIndex } = require("physics");
 
-const g_PhysicsEnvironment = GetActivePhysicsEnvironmentByIndex(0, true);
-const g_PreviousPhysicsGravityVector = {
-	X: g_PhysicsEnvironment.Gravity.X,
-	Y: g_PhysicsEnvironment.Gravity.Y,
-	Z: g_PhysicsEnvironment.Gravity.Z,
+const g_Environment = GetActivePhysicsEnvironmentByIndex(0, true);
+const g_Gravity = g_Environment.Gravity;
+const g_PreviousGravity = {
+	X: g_Gravity.X,
+	Y: g_Gravity.Y,
+	Z: g_Gravity.Z,
 };
+if (Object.values(g_PreviousGravity).some(flComponent => !Number.isFinite(flComponent))) {
+	throw new Error("The original gravity vector must be finite before changing gravity.");
+}
 
-try {
-	if (!g_PhysicsEnvironment.SetGravity({ X: 0, Y: 0, Z: -300 }) || (g_PhysicsEnvironment.Gravity.Z !== -300)) {
-		throw new Error("The low-gravity setting was not applied.");
+function SetAndVerifyGravity(GravityVector, strFailureMessage) {
+	if ((g_Environment.SetGravity(GravityVector) !== true) || (g_Gravity.X !== GravityVector.X) || (g_Gravity.Y !== GravityVector.Y) || (g_Gravity.Z !== GravityVector.Z)) {
+		throw new Error(strFailureMessage);
 	}
-} catch (PhysicsInitializationError) {
-	try {
-		if (!g_PhysicsEnvironment.SetGravity(g_PreviousPhysicsGravityVector)) {
-			throw new Error("The original gravity vector could not be restored after initialization failed.");
-		}
-	} catch (PhysicsRestorationError) {
-		throw new AggregateError([PhysicsInitializationError, PhysicsRestorationError], "Gravity initialization and restoration both failed.");
-	}
-
-	throw PhysicsInitializationError;
 }
 
 function UnloadPlugin() {
-	if (!g_PhysicsEnvironment.SetGravity(g_PreviousPhysicsGravityVector)) {
-		throw new Error("The original gravity vector could not be restored.");
+	SetAndVerifyGravity(g_PreviousGravity, "The original gravity vector could not be restored.");
+}
+
+try {
+	SetAndVerifyGravity({ X: 0, Y: 0, Z: -300 }, "The low-gravity setting was not applied.");
+} catch (InitializationError) {
+	try {
+		SetAndVerifyGravity(g_PreviousGravity, "The original gravity vector could not be restored after initialization failed.");
+	} catch (RestorationError) {
+		throw new AggregateError([InitializationError, RestorationError], "Gravity initialization and restoration both failed.");
 	}
+
+	throw InitializationError;
 }
 
 module.exports = { Unload: UnloadPlugin };
 ```
 
-Each gravity component is also a live write-through property. Cleanup errors are retained alongside the original operation error, even when JavaScript throws `null`:
+Assigning a gravity component writes to the native environment. The example
+reads back the new value and restores the saved `Z` component in `finally`.
 
 ```js
 const { PhysicsEnvironment } = require("physics");
 
-const g_PhysicsEnvironmentValue = new PhysicsEnvironment(0);
-const g_flPreviousPhysicsGravityZ = g_PhysicsEnvironmentValue.Gravity.Z;
-let g_bGravityOperationFailed = false;
-let g_GravityOperationErrorValue = null;
+const g_Environment = new PhysicsEnvironment(0);
+const g_Gravity = g_Environment.Gravity;
+const g_flPreviousGravityZ = g_Gravity.Z;
+const g_flTemporaryGravityZ = -200;
+const g_vecErrors = [];
+if (!Number.isFinite(g_flPreviousGravityZ)) {
+	throw new Error("The original gravity component must be finite before changing it.");
+}
 
 try {
-	g_PhysicsEnvironmentValue.Gravity.Z = -200;
+	g_Gravity.Z = g_flTemporaryGravityZ;
 
-	if (g_PhysicsEnvironmentValue.GetGravity().Z !== -200) {
+	if (g_Environment.GetGravity().Z !== g_flTemporaryGravityZ) {
 		throw new Error("The live gravity property did not write through to VPhysics.");
 	}
-} catch (PhysicsOperationError) {
-	g_bGravityOperationFailed = true;
-	g_GravityOperationErrorValue = PhysicsOperationError;
-	throw PhysicsOperationError;
+} catch (OperationError) {
+	g_vecErrors.push(OperationError);
 } finally {
 	try {
-		g_PhysicsEnvironmentValue.Gravity.Z = g_flPreviousPhysicsGravityZ;
-	} catch (PhysicsRestorationError) {
-		if (g_bGravityOperationFailed) {
-			throw new AggregateError([g_GravityOperationErrorValue, PhysicsRestorationError], "Gravity operation and restoration both failed.");
-		}
+		g_Gravity.Z = g_flPreviousGravityZ;
 
-		throw PhysicsRestorationError;
+		if (g_Environment.GetGravity().Z !== g_flPreviousGravityZ) {
+			throw new Error("The original gravity component could not be restored.");
+		}
+	} catch (RestorationError) {
+		g_vecErrors.push(RestorationError);
 	}
+}
+
+if (g_vecErrors.length === 1) {
+	throw g_vecErrors[0];
+}
+
+if (g_vecErrors.length > 1) {
+	throw new AggregateError(g_vecErrors, "Gravity operation and restoration both failed.");
 }
 ```
 
 ## Air density and simulation
 
-Air density is stored as native `float`. Round the requested temporary value with `Math.fround()` before comparing readback, including subnormal values; no physical-validity or concurrent-writer guarantee follows from a successful setter.
+Air density is stored as a native `float`. Use `Math.fround()` to compute
+the expected readback, including when a subnormal value rounds to zero.
+The example inspects the active objects and simulation clock before
+restoring the saved density.
 
 ```js
 const { GetActivePhysicsEnvironmentByIndex } = require("physics");
 
-const g_PhysicsEnvironment = GetActivePhysicsEnvironmentByIndex(0, true);
-const g_flPreviousPhysicsAirDensity = g_PhysicsEnvironment.GetAirDensity();
-const g_flTemporaryPhysicsAirDensity = Math.fround(g_flPreviousPhysicsAirDensity * 0.5);
-let g_bAirDensityOperationFailed = false;
-let g_AirDensityOperationErrorValue = null;
+const g_Environment = GetActivePhysicsEnvironmentByIndex(0, true);
+const g_flPreviousAirDensity = g_Environment.GetAirDensity();
+if (!Number.isFinite(g_flPreviousAirDensity)) {
+	throw new Error("The original air density must be finite before changing it.");
+}
+
+const g_flTemporaryAirDensity = Math.fround(g_flPreviousAirDensity * 0.5);
+const g_vecErrors = [];
 
 try {
-	if (!g_PhysicsEnvironment.SetAirDensity(g_flTemporaryPhysicsAirDensity) || (g_PhysicsEnvironment.GetAirDensity() !== g_flTemporaryPhysicsAirDensity)) {
+	if ((g_Environment.SetAirDensity(g_flTemporaryAirDensity) !== true) || (g_Environment.GetAirDensity() !== g_flTemporaryAirDensity)) {
 		throw new Error("The temporary air density was not applied.");
 	}
 
-	const vecActivePhysicsObjects = g_PhysicsEnvironment.ActiveObjects();
-	const vecPhysicsSimulationValues = [g_PhysicsEnvironment.GetSimulationTime(), g_PhysicsEnvironment.GetSimulationTimestep()];
-	const bHasMatchingActivePhysicsObjectCount = vecActivePhysicsObjects.length === g_PhysicsEnvironment.GetActiveObjectCount();
-	const bHasInvalidPhysicsSimulationValue = vecPhysicsSimulationValues.some((flPhysicsSimulationValue) => !Number.isFinite(flPhysicsSimulationValue));
-	if (!bHasMatchingActivePhysicsObjectCount || bHasInvalidPhysicsSimulationValue) {
+	const vecActiveObjects = g_Environment.ActiveObjects();
+	const vecSimulationTimes = [g_Environment.GetSimulationTime(), g_Environment.GetSimulationTimestep()];
+	const bHasMatchingActiveObjectCount = vecActiveObjects.length === g_Environment.GetActiveObjectCount();
+	const bHasInvalidSimulationTime = vecSimulationTimes.some(flSimulationTime => !Number.isFinite(flSimulationTime));
+	if (!bHasMatchingActiveObjectCount || bHasInvalidSimulationTime) {
 		throw new Error("The active physics environment returned inconsistent simulation state.");
 	}
 
-	const bCanGetPhysicsEnvironmentNextFrameTime = typeof g_PhysicsEnvironment.GetNextFrameTime === "function";
-	if (bCanGetPhysicsEnvironmentNextFrameTime) {
-		const flPhysicsEnvironmentNextFrameTime = g_PhysicsEnvironment.GetNextFrameTime();
-		if (!Number.isFinite(flPhysicsEnvironmentNextFrameTime)) {
+	if (typeof g_Environment.GetNextFrameTime === "function") {
+		const flNextFrameTime = g_Environment.GetNextFrameTime();
+		if (!Number.isFinite(flNextFrameTime)) {
 			throw new Error("The selected SDK returned an invalid next-frame time.");
 		}
 	}
-} catch (PhysicsOperationError) {
-	g_bAirDensityOperationFailed = true;
-	g_AirDensityOperationErrorValue = PhysicsOperationError;
-	throw PhysicsOperationError;
+} catch (OperationError) {
+	g_vecErrors.push(OperationError);
 } finally {
 	try {
-		if (!g_PhysicsEnvironment.SetAirDensity(g_flPreviousPhysicsAirDensity)) {
+		if ((g_Environment.SetAirDensity(g_flPreviousAirDensity) !== true) || (g_Environment.GetAirDensity() !== g_flPreviousAirDensity)) {
 			throw new Error("The original air density could not be restored.");
 		}
-	} catch (PhysicsRestorationError) {
-		if (g_bAirDensityOperationFailed) {
-			throw new AggregateError([g_AirDensityOperationErrorValue, PhysicsRestorationError], "Air-density operation and restoration both failed.");
-		}
-
-		throw PhysicsRestorationError;
+	} catch (RestorationError) {
+		g_vecErrors.push(RestorationError);
 	}
 }
+
+if (g_vecErrors.length === 1) {
+	throw g_vecErrors[0];
+}
+
+if (g_vecErrors.length > 1) {
+	throw new AggregateError(g_vecErrors, "Air-density operation and restoration both failed.");
+}
+```
+
+Use a test environment whose first active object is a disposable test
+object. The example exports the method availability it found and sets the
+object's angular damping to zero. It also sets angular drag to zero when its
+setter is available. These settings persist until changed or until the
+object is destroyed.
+
+```js
+const { GetActivePhysicsEnvironmentByIndex } = require("physics");
+
+const g_Environment = GetActivePhysicsEnvironmentByIndex(0, true);
+const g_vecActiveObjects = g_Environment.ActiveObjects();
+if (g_vecActiveObjects.length === 0) {
+	throw new Error("The active physics environment has no physics objects.");
+}
+
+const g_TestObject = g_vecActiveObjects[0];
+const g_MethodAvailability = {
+	IsCollisionEnabled: typeof g_TestObject.IsCollisionEnabled === "function",
+	IsGravityEnabled: typeof g_TestObject.IsGravityEnabled === "function",
+	IsDragEnabled: typeof g_TestObject.IsDragEnabled === "function",
+	IsMotionEnabled: typeof g_TestObject.IsMotionEnabled === "function",
+	IsInSimulation: typeof g_Environment.IsInSimulation === "function",
+	EnableCollisions: typeof g_TestObject.EnableCollisions === "function",
+	EnableGravity: typeof g_TestObject.EnableGravity === "function",
+	EnableDrag: typeof g_TestObject.EnableDrag === "function",
+	EnableMotion: typeof g_TestObject.EnableMotion === "function",
+	SetAngularDamping: typeof g_TestObject.SetAngularDamping === "function",
+	SetAngularDrag: typeof g_TestObject.SetAngularDrag === "function",
+};
+if (!g_MethodAvailability.SetAngularDamping) {
+	throw new Error("The selected SDK did not expose SetAngularDamping().");
+}
+
+if ((g_TestObject.SetAngularDamping(0) !== true) || (g_MethodAvailability.SetAngularDrag && (g_TestObject.SetAngularDrag(0) !== true))) {
+	throw new Error("The rotational damping values could not be applied.");
+}
+
+module.exports = { MethodAvailability: g_MethodAvailability };
 ```
 
 ## Resolving entity objects
 
-Use `GetEntityPhysicsObject(Entity, unPhysicsObjectListIndex)` to select one object by its zero-based position in the current active-object scan. Use `GetEntityPhysicsObjects(Entity)` to inspect that scan's matches when a compound entity has several active objects. This is not a complete ownership list: only matching objects in the active snapshots of environment indices `0` through `15` are discovered, and scan positions can change between calls.
+Use `GetEntityPhysicsObject(Entity, unPhysicsObjectListIndex)` to select a
+zero-based match from the current scan. `GetEntityPhysicsObjects(Entity)`
+returns all matches from that scan. The example uses a live entity at index
+`1` and compares its first match with the active object in environment `0`.
 
 ```js
 const { GetActivePhysicsEnvironmentByIndex, GetEntityPhysicsObject, GetEntityPhysicsObjects } = require("physics");
 const { Entity } = require("entities/entity");
 
-function ReadEntityPhysicsState(Entity) {
-	const vecPhysicsObjects = GetEntityPhysicsObjects(Entity);
-	const PhysicsObject = GetEntityPhysicsObject(Entity, 0);
+function ReadEntityPhysicsState(EntityReference) {
+	const vecPhysicsObjects = GetEntityPhysicsObjects(EntityReference);
+	const PrimaryObject = GetEntityPhysicsObject(EntityReference, 0);
 	if (vecPhysicsObjects.length === 0) {
-		if (PhysicsObject !== null) {
+		if (PrimaryObject !== null) {
 			throw new Error("GetEntityPhysicsObject() disagrees with GetEntityPhysicsObjects().");
 		}
 
 		return null;
 	}
 
-	const bHasPrimaryPhysicsObject = PhysicsObject !== null;
-	const bHasMatchingPrimaryPhysicsObject = bHasPrimaryPhysicsObject && (PhysicsObject.Address === vecPhysicsObjects[0].Address);
-	if (!bHasMatchingPrimaryPhysicsObject) {
+	if ((PrimaryObject === null) || (PrimaryObject.Address !== vecPhysicsObjects[0].Address)) {
 		throw new Error("The primary physics object does not match list index zero.");
 	}
 
-	const PhysicsEnvironment = GetActivePhysicsEnvironmentByIndex(0);
-	const EnvironmentPhysicsObject = (PhysicsEnvironment === null) ? null : PhysicsEnvironment.GetActiveObjectByEntity(Entity);
+	const Environment = GetActivePhysicsEnvironmentByIndex(0);
+	const ActiveObject = (Environment === null) ? null : Environment.GetActiveObjectByEntity(EntityReference);
 	const EntityPhysicsState = {
-		PhysicsObjectAddress: PhysicsObject.Address,
-		PhysicsObjectName: PhysicsObject.GetName(),
+		PhysicsObjectAddress: PrimaryObject.Address,
+		PhysicsObjectName: PrimaryObject.GetName(),
 		PhysicsObjectCount: vecPhysicsObjects.length,
-		IsPrimaryPhysicsEnvironmentObject: EnvironmentPhysicsObject?.Address === PhysicsObject.Address,
+		IsPrimaryPhysicsEnvironmentObject: ActiveObject?.Address === PrimaryObject.Address,
 	};
 	const bHasValidPhysicsObjectAddress = (typeof EntityPhysicsState.PhysicsObjectAddress === "bigint") && (EntityPhysicsState.PhysicsObjectAddress > 0n);
 	const bHasValidPhysicsObjectName = typeof EntityPhysicsState.PhysicsObjectName === "string";
@@ -424,14 +546,16 @@ module.exports = { ReadEntityPhysicsState };
 
 ## Object state
 
-The helper below reads every state query on demand, then returns detached scalar values. The individual calls are not an atomic snapshot; call it again when current state is required.
+The helper reads scalar state and address values from the live object. It
+queries SDK-specific flags when their methods are available. Each field is
+queried separately. Call the helper again to get a new reading.
 
 ```js
 const { Entity } = require("entities/entity");
 const { GetEntityPhysicsObject } = require("physics");
 
-function ReadObjectState(Entity) {
-	const PhysicsObject = GetEntityPhysicsObject(Entity);
+function ReadObjectState(EntityReference) {
+	const PhysicsObject = GetEntityPhysicsObject(EntityReference);
 	if (PhysicsObject === null) {
 		return null;
 	}
@@ -489,10 +613,10 @@ function ReadObjectState(Entity) {
 		State.CallbackFlags,
 	];
 	const bHasValidStateName = typeof State.Name === "string";
-	const bHasValidBooleanValues = vecBooleanValues.every((bStateValue) => typeof bStateValue === "boolean");
+	const bHasValidBooleanValues = vecBooleanValues.every(bStateValue => typeof bStateValue === "boolean");
 	const bHasValidNumericValues = vecNumericValues.every(Number.isFinite);
-	const bHasValidPhysicsAddressValues = (typeof State.GameDataAddress === "bigint") && (State.GameDataAddress >= 0n) && (typeof State.CollideAddress === "bigint") && (State.CollideAddress >= 0n);
-	if (!bHasValidStateName || !bHasValidBooleanValues || !bHasValidNumericValues || !bHasValidPhysicsAddressValues) {
+	const bHasNonnegativeBigIntAddresses = (typeof State.GameDataAddress === "bigint") && (State.GameDataAddress >= 0n) && (typeof State.CollideAddress === "bigint") && (State.CollideAddress >= 0n);
+	if (!bHasValidStateName || !bHasValidBooleanValues || !bHasValidNumericValues || !bHasNonnegativeBigIntAddresses) {
 		throw new Error("The physics object returned invalid state.");
 	}
 
@@ -506,7 +630,10 @@ module.exports = { ReadObjectState };
 
 ## Mass, inertia, and flags
 
-Use a controlled test entity with exclusive access to its live physics object. These examples restore the listed fields, not every simulation, collision, or wake/sleep side effect, and cannot guarantee rollback if the SDK fails. Every saved-field restoration is attempted independently; combined errors retain the original operation first.
+Use a live test object under exclusive control. The example attempts to
+restore each saved field independently. Simulation side effects can persist.
+If the operation and restoration fail, the operation error comes first in
+the combined result.
 
 ```js
 const { Entity } = require("entities/entity");
@@ -535,8 +662,11 @@ const g_ChangedInertia = {
 const g_flChangedMass = Math.fround(g_flPreviousMass * 1.5);
 const g_dblFloatComparisonTolerance = 0.0001;
 const g_IsClose = (flLeft, flRight) => Math.abs(flLeft - flRight) <= g_dblFloatComparisonTolerance;
-let g_bObjectOperationFailed = false;
-let g_ObjectOperationErrorValue = null;
+const g_vecOperationErrors = [];
+
+if (!Number.isFinite(g_flChangedMass) || !Object.values(g_ChangedInertia).every(Number.isFinite)) {
+	throw new Error("The requested mass and inertia must fit the native float range.");
+}
 
 const g_vecPropertyUpdates = [
 	{ Name: "Mass", Apply: () => g_PhysicsObject.SetMass(g_flChangedMass), Restore: () => g_PhysicsObject.SetMass(g_flPreviousMass) },
@@ -567,7 +697,7 @@ try {
 
 	if (typeof g_PhysicsObject.SetSphereRadius === "function") {
 		const flPreviousRadius = g_PhysicsObject.GetSphereRadius();
-		if (!g_PhysicsObject.SetSphereRadius(flPreviousRadius)) {
+		if (g_PhysicsObject.SetSphereRadius(flPreviousRadius) !== true) {
 			throw new Error("The selected SDK rejected the existing sphere radius.");
 		}
 	}
@@ -577,10 +707,9 @@ try {
 			throw new Error("The physics object returned an invalid derived vector.");
 		}
 	}
-} catch (PhysicsOperationError) {
-	g_bObjectOperationFailed = true;
-	g_ObjectOperationErrorValue = PhysicsOperationError;
-	throw PhysicsOperationError;
+} catch (OperationError) {
+	g_vecOperationErrors.push(OperationError);
+	throw OperationError;
 } finally {
 	const vecRestorationErrors = [];
 	for (const Restoration of g_vecPropertyUpdates) {
@@ -588,24 +717,23 @@ try {
 			if (Restoration.Restore() !== true) {
 				throw new Error(`The original ${Restoration.Name} property could not be restored.`);
 			}
-		} catch (PhysicsRestorationError) {
-			vecRestorationErrors.push(PhysicsRestorationError);
+		} catch (RestorationError) {
+			vecRestorationErrors.push(RestorationError);
 		}
 	}
 
 	if (vecRestorationErrors.length > 0) {
-		if (g_bObjectOperationFailed) {
-			vecRestorationErrors.unshift(g_ObjectOperationErrorValue);
-		}
-
-		throw new AggregateError(vecRestorationErrors, "Physics-object operation or restoration failed.");
+		throw new AggregateError([...g_vecOperationErrors, ...vecRestorationErrors], "Physics-object operation or restoration failed.");
 	}
 }
 ```
 
 ## Position and velocity
 
-The nested position and velocity objects are live. Assigning one component immediately calls the native setter while retaining the other components. Readback uses native-`float` rounding; cleanup attempts both saved components even when the first assignment throws:
+The nested position and velocity objects are live. A component write applies
+that value with the other components from the live object. The example uses
+native-`float` rounding for readback and restores each saved component
+independently.
 
 ```js
 const { Entity } = require("entities/entity");
@@ -616,50 +744,61 @@ if (g_PhysicsObject === null) {
 	throw new Error("Entity 1 has no active physics object.");
 }
 
-const g_flPreviousPositionZ = g_PhysicsObject.Position.Position.Z;
-const g_flPreviousLinearZ = g_PhysicsObject.Velocity.LinearVelocity.Z;
+const g_Position = g_PhysicsObject.Position.Position;
+const g_LinearVelocity = g_PhysicsObject.Velocity.LinearVelocity;
+const g_flPreviousPositionZ = g_Position.Z;
+const g_flPreviousLinearVelocityZ = g_LinearVelocity.Z;
 const g_flChangedPositionZ = Math.fround(g_flPreviousPositionZ + 16);
-let g_bTransformOperationFailed = false;
-let g_TransformOperationErrorValue = null;
+const g_flChangedLinearVelocityZ = 250;
+const g_vecOperationErrors = [];
+
+if (!Number.isFinite(g_flChangedPositionZ) || !Number.isFinite(g_flPreviousLinearVelocityZ)) {
+	throw new Error("The position and velocity components must be finite before changing them.");
+}
 
 try {
-	g_PhysicsObject.Position.Position.Z = g_flChangedPositionZ;
-	g_PhysicsObject.Velocity.LinearVelocity.Z = 250;
+	g_Position.Z = g_flChangedPositionZ;
+	g_LinearVelocity.Z = g_flChangedLinearVelocityZ;
 
 	const bPositionZMatches = g_PhysicsObject.GetPosition().Position.Z === g_flChangedPositionZ;
-	const bLinearVelocityZMatches = g_PhysicsObject.GetVelocity().LinearVelocity.Z === 250;
+	const bLinearVelocityZMatches = g_PhysicsObject.GetVelocity().LinearVelocity.Z === g_flChangedLinearVelocityZ;
 	if (!bPositionZMatches || !bLinearVelocityZMatches) {
 		throw new Error("The live transform properties did not write through.");
 	}
-} catch (PhysicsOperationError) {
-	g_bTransformOperationFailed = true;
-	g_TransformOperationErrorValue = PhysicsOperationError;
-	throw PhysicsOperationError;
+} catch (OperationError) {
+	g_vecOperationErrors.push(OperationError);
+	throw OperationError;
 } finally {
 	const vecRestorationErrors = [];
 	try {
-		g_PhysicsObject.Position.Position.Z = g_flPreviousPositionZ;
-	} catch (PhysicsRestorationError) {
-		vecRestorationErrors.push(PhysicsRestorationError);
+		g_Position.Z = g_flPreviousPositionZ;
+
+		if (g_PhysicsObject.GetPosition().Position.Z !== g_flPreviousPositionZ) {
+			throw new Error("The original position component could not be restored.");
+		}
+	} catch (RestorationError) {
+		vecRestorationErrors.push(RestorationError);
 	}
 
 	try {
-		g_PhysicsObject.Velocity.LinearVelocity.Z = g_flPreviousLinearZ;
-	} catch (PhysicsRestorationError) {
-		vecRestorationErrors.push(PhysicsRestorationError);
+		g_LinearVelocity.Z = g_flPreviousLinearVelocityZ;
+
+		if (g_PhysicsObject.GetVelocity().LinearVelocity.Z !== g_flPreviousLinearVelocityZ) {
+			throw new Error("The original linear velocity component could not be restored.");
+		}
+	} catch (RestorationError) {
+		vecRestorationErrors.push(RestorationError);
 	}
 
 	if (vecRestorationErrors.length > 0) {
-		if (g_bTransformOperationFailed) {
-			vecRestorationErrors.unshift(g_TransformOperationErrorValue);
-		}
-
-		throw new AggregateError(vecRestorationErrors, "Transform operation or component restoration failed.");
+		throw new AggregateError([...g_vecOperationErrors, ...vecRestorationErrors], "Transform operation or component restoration failed.");
 	}
 }
 ```
 
-Use an explicit vector method when several components must change in one native call. Multiple calls below are still not a transaction; restoration may fail, but a failed velocity restoration must not prevent the position attempt:
+Use a vector setter to update multiple components in one native call. The
+example applies position and velocity in separate calls, then attempts both
+restorations independently.
 
 ```js
 const { Entity } = require("entities/entity");
@@ -676,15 +815,19 @@ const g_PreviousPosition = { X: g_CurrentTransform.Position.X, Y: g_CurrentTrans
 const g_PreviousAngles = { Pitch: g_CurrentTransform.Angles.Pitch, Yaw: g_CurrentTransform.Angles.Yaw, Roll: g_CurrentTransform.Angles.Roll };
 const g_PreviousLinearVelocity = { X: g_CurrentVelocity.LinearVelocity.X, Y: g_CurrentVelocity.LinearVelocity.Y, Z: g_CurrentVelocity.LinearVelocity.Z };
 const g_PreviousAngularVelocity = { X: g_CurrentVelocity.AngularVelocity.X, Y: g_CurrentVelocity.AngularVelocity.Y, Z: g_CurrentVelocity.AngularVelocity.Z };
-let g_bTransformOperationFailed = false;
-let g_TransformOperationErrorValue = null;
+const g_ChangedPosition = { ...g_PreviousPosition, Z: Math.fround(g_PreviousPosition.Z + 32) };
+const g_vecOperationErrors = [];
+
+if (!Number.isFinite(g_ChangedPosition.Z)) {
+	throw new Error("The requested position must fit the native float range.");
+}
 
 try {
-	if (!g_PhysicsObject.SetPosition({ X: g_PreviousPosition.X, Y: g_PreviousPosition.Y, Z: g_PreviousPosition.Z + 32 }, g_PreviousAngles, true)) {
+	if (g_PhysicsObject.SetPosition(g_ChangedPosition, g_PreviousAngles, true) !== true) {
 		throw new Error("The physics-object position could not be changed.");
 	}
 
-	if (!g_PhysicsObject.SetVelocity({ X: 0, Y: 0, Z: 300 }, { X: 0, Y: 90, Z: 0 }) || !g_PhysicsObject.AddVelocity({ X: 25, Y: 0, Z: 0 })) {
+	if ((g_PhysicsObject.SetVelocity({ X: 0, Y: 0, Z: 300 }, { X: 0, Y: 90, Z: 0 }) !== true) || (g_PhysicsObject.AddVelocity({ X: 25, Y: 0, Z: 0 }) !== true)) {
 		throw new Error("The physics-object velocity could not be changed.");
 	}
 
@@ -693,77 +836,74 @@ try {
 		throw new Error("The physics-object velocity did not match the requested values.");
 	}
 
-	if (!g_PhysicsObject.SetVelocityInstantaneous({ X: 0, Y: 0, Z: 0 }, { X: 0, Y: 0, Z: 0 })) {
+	if (g_PhysicsObject.SetVelocityInstantaneous({ X: 0, Y: 0, Z: 0 }, { X: 0, Y: 0, Z: 0 }) !== true) {
 		throw new Error("The instantaneous velocity update failed.");
 	}
-} catch (PhysicsOperationError) {
-	g_bTransformOperationFailed = true;
-	g_TransformOperationErrorValue = PhysicsOperationError;
-	throw PhysicsOperationError;
+} catch (OperationError) {
+	g_vecOperationErrors.push(OperationError);
+	throw OperationError;
 } finally {
 	const vecRestorationErrors = [];
 	try {
-		if (!g_PhysicsObject.SetVelocityInstantaneous(g_PreviousLinearVelocity, g_PreviousAngularVelocity)) {
+		if (g_PhysicsObject.SetVelocityInstantaneous(g_PreviousLinearVelocity, g_PreviousAngularVelocity) !== true) {
 			throw new Error("The original physics-object velocity could not be restored.");
 		}
-	} catch (PhysicsRestorationError) {
-		vecRestorationErrors.push(PhysicsRestorationError);
+	} catch (RestorationError) {
+		vecRestorationErrors.push(RestorationError);
 	}
 
 	try {
-		if (!g_PhysicsObject.SetPosition(g_PreviousPosition, g_PreviousAngles, true)) {
+		if (g_PhysicsObject.SetPosition(g_PreviousPosition, g_PreviousAngles, true) !== true) {
 			throw new Error("The original physics-object position could not be restored.");
 		}
-	} catch (PhysicsRestorationError) {
-		vecRestorationErrors.push(PhysicsRestorationError);
+	} catch (RestorationError) {
+		vecRestorationErrors.push(RestorationError);
 	}
 
 	if (vecRestorationErrors.length > 0) {
-		if (g_bTransformOperationFailed) {
-			vecRestorationErrors.unshift(g_TransformOperationErrorValue);
-		}
-
-		throw new AggregateError(vecRestorationErrors, "Transform operation or restoration failed.");
+		throw new AggregateError([...g_vecOperationErrors, ...vecRestorationErrors], "Transform operation or restoration failed.");
 	}
 }
 ```
 
 ## Forces and coordinate transforms
 
-Use a disposable, controlled test object: these calls apply impulses and can alter the simulation beyond the listed fields. They are not a rollback demonstration. The selected SDK describes linear impulse in kg·in/s and angular impulse in kg·degrees/s, with its native axes. These are not continuously applied forces. Check every call immediately; later failure cannot undo an earlier impulse.
+Use a disposable test object. The calls apply impulses that can change the
+simulation. The SDK measures linear impulse in kg·in/s and angular impulse
+in kg·degrees/s along its native axes. Check each result before applying the
+next impulse. An applied impulse persists if a later call fails.
 
 ```js
 const { GetEntityPhysicsObject } = require("physics");
 
-// Pass an entity owning a disposable test physics object; already-applied impulses are not undone.
-function ApplyForcesToTestPhysicsObject(Entity) {
-	const PhysicsObject = GetEntityPhysicsObject(Entity);
+function ApplyForcesToTestPhysicsObject(EntityReference) {
+	const PhysicsObject = GetEntityPhysicsObject(EntityReference);
 	if (PhysicsObject === null) {
 		throw new Error("The supplied entity has no active physics object.");
 	}
 
 	const Transform = PhysicsObject.GetPosition();
-	const Center = { X: Transform.Position.X, Y: Transform.Position.Y, Z: Transform.Position.Z };
-	const LocalPoint = PhysicsObject.WorldToLocal(Center);
+	const WorldOrigin = { X: Transform.Position.X, Y: Transform.Position.Y, Z: Transform.Position.Z };
+	const LocalPoint = PhysicsObject.WorldToLocal(WorldOrigin);
 	const WorldPoint = PhysicsObject.LocalToWorld(LocalPoint);
 	const LocalUp = PhysicsObject.WorldToLocalVector({ X: 0, Y: 0, Z: 1 });
 	const WorldUp = PhysicsObject.LocalToWorldVector(LocalUp);
 	const dblTransformComparisonTolerance = 0.0001;
 	const IsClose = (flLeft, flRight) => Math.abs(flLeft - flRight) <= dblTransformComparisonTolerance;
-	const bWorldPointMatches = ["X", "Y", "Z"].every((strComponentName) => IsClose(WorldPoint[strComponentName], Center[strComponentName]));
-	const bWorldUpMatches = ["X", "Y", "Z"].every((strComponentName) => IsClose(WorldUp[strComponentName], (strComponentName === "Z") ? 1 : 0));
+	const bWorldPointMatches = ["X", "Y", "Z"].every(strComponentName => IsClose(WorldPoint[strComponentName], WorldOrigin[strComponentName]));
+	const bWorldUpMatches = ["X", "Y", "Z"].every(strComponentName => IsClose(WorldUp[strComponentName], (strComponentName === "Z") ? 1 : 0));
 	if (!bWorldPointMatches || !bWorldUpMatches) {
 		throw new Error("The local/world coordinate transforms did not round-trip.");
 	}
 
 	const vecImpulseActions = [
 		{ Name: "ApplyForceCenter", Apply: () => PhysicsObject.ApplyForceCenter({ X: 0, Y: 0, Z: 5000 }) },
-		{ Name: "ApplyForceOffset", Apply: () => PhysicsObject.ApplyForceOffset({ X: 1000, Y: 0, Z: 0 }, { X: Center.X, Y: Center.Y, Z: Center.Z + 16 }) },
+		{ Name: "ApplyForceOffset", Apply: () => PhysicsObject.ApplyForceOffset({ X: 1000, Y: 0, Z: 0 }, { X: WorldOrigin.X, Y: WorldOrigin.Y, Z: WorldOrigin.Z + 16 }) },
 		{ Name: "ApplyTorqueCenter", Apply: () => PhysicsObject.ApplyTorqueCenter({ X: 0, Y: 0, Z: 200 }) },
 	];
 	for (const ImpulseAction of vecImpulseActions) {
 		if (ImpulseAction.Apply() !== true) {
-			throw new Error(`${ImpulseAction.Name}() failed; an earlier impulse may already have been applied.`);
+			throw new Error(`${ImpulseAction.Name}() failed. An earlier impulse may already have been applied.`);
 		}
 	}
 }
@@ -771,7 +911,11 @@ function ApplyForcesToTestPhysicsObject(Entity) {
 
 ## Collision, motion, and contacts
 
-Older SDK interfaces can expose the four `Enable*()` operations without matching `Is*Enabled()` queries. The example changes only states whose previous boolean value can be read. Use exclusive control of a live test object: restoring flags does not undo every wake/sleep, simulation, collision-filter, or contact-cache side effect. Every saved-state restoration is attempted even after another fails.
+The four `Enable*()` setters can be available on SDKs that omit their
+matching state queries. The example changes a flag only when it can read
+the previous value. Use a live test object under exclusive control. The
+example attempts each restoration independently, and simulation and contact
+side effects can persist after the flags are restored.
 
 ```js
 const { Entity } = require("entities/entity");
@@ -788,14 +932,12 @@ if (typeof g_bPreviousAsleep !== "boolean") {
 }
 
 const g_vecOptionalStates = [];
-for (const vecMethodNames of [
+for (const [strGetterName, strSetterName] of [
 	["IsCollisionEnabled", "EnableCollisions"],
 	["IsGravityEnabled", "EnableGravity"],
 	["IsDragEnabled", "EnableDrag"],
 	["IsMotionEnabled", "EnableMotion"],
 ]) {
-	const strGetterName = vecMethodNames[0];
-	const strSetterName = vecMethodNames[1];
 	const bHasGetter = typeof g_PhysicsObject[strGetterName] === "function";
 	const bHasSetter = typeof g_PhysicsObject[strSetterName] === "function";
 	if (!bHasSetter) {
@@ -814,28 +956,27 @@ for (const vecMethodNames of [
 	g_vecOptionalStates.push({ GetterName: strGetterName, SetterName: strSetterName, StateValue: bStateValue });
 }
 
-let g_bCollisionOperationFailed = false;
-let g_CollisionOperationErrorValue = null;
+const g_vecOperationErrors = [];
 
 try {
 	for (const OptionalState of g_vecOptionalStates) {
 		const strGetterName = OptionalState.GetterName;
 		const strSetterName = OptionalState.SetterName;
-		if (!g_PhysicsObject[strSetterName](true) || (g_PhysicsObject[strGetterName]() !== true)) {
+		if ((g_PhysicsObject[strSetterName](true) !== true) || (g_PhysicsObject[strGetterName]() !== true)) {
 			throw new Error(`${strSetterName}(true) failed.`);
 		}
 	}
 
-	if (!g_PhysicsObject.SetAsleep(false) || g_PhysicsObject.IsAsleep()) {
+	if ((g_PhysicsObject.SetAsleep(false) !== true) || (g_PhysicsObject.IsAsleep() !== false)) {
 		throw new Error("The physics object could not be awakened.");
 	}
 
-	if (!g_PhysicsObject.RecheckCollisionFilter() || !g_PhysicsObject.RecheckContactPoints()) {
+	if ((g_PhysicsObject.RecheckCollisionFilter() !== true) || (g_PhysicsObject.RecheckContactPoints() !== true)) {
 		throw new Error("The physics object could not refresh its collision state.");
 	}
 
 	const Contact = g_PhysicsObject.GetContactPoint();
-	if (!Contact || (typeof Contact.Hit !== "boolean")) {
+	if ((Contact === null) || (typeof Contact !== "object") || (typeof Contact.Hit !== "boolean")) {
 		throw new Error("GetContactPoint() returned an invalid result.");
 	}
 
@@ -844,14 +985,16 @@ try {
 			throw new Error("The contact point is not a finite vector.");
 		}
 
-		if ((Contact.Object !== null) && ((typeof Contact.Object.Address !== "bigint") || (Contact.Object.Address <= 0n))) {
+		if ((Contact.Object !== null) && ((typeof Contact.Object !== "object") || (typeof Contact.Object.Address !== "bigint") || (Contact.Object.Address <= 0n))) {
 			throw new Error("The contact object has an invalid address.");
 		}
+
+	} else if (Contact.Object !== null) {
+		throw new Error("GetContactPoint() returned a contact object without a hit.");
 	}
-} catch (PhysicsOperationError) {
-	g_bCollisionOperationFailed = true;
-	g_CollisionOperationErrorValue = PhysicsOperationError;
-	throw PhysicsOperationError;
+} catch (OperationError) {
+	g_vecOperationErrors.push(OperationError);
+	throw OperationError;
 } finally {
 	const vecRestorationErrors = [];
 	for (const OptionalState of g_vecOptionalStates) {
@@ -859,33 +1002,32 @@ try {
 		const strSetterName = OptionalState.SetterName;
 		const bStateValue = OptionalState.StateValue;
 		try {
-			if (!g_PhysicsObject[strSetterName](bStateValue) || (g_PhysicsObject[strGetterName]() !== bStateValue)) {
+			if ((g_PhysicsObject[strSetterName](bStateValue) !== true) || (g_PhysicsObject[strGetterName]() !== bStateValue)) {
 				throw new Error(`The original ${strSetterName}() state could not be restored.`);
 			}
-		} catch (PhysicsRestorationError) {
-			vecRestorationErrors.push(PhysicsRestorationError);
+		} catch (RestorationError) {
+			vecRestorationErrors.push(RestorationError);
 		}
 	}
 
 	try {
-		if (!g_PhysicsObject.SetAsleep(g_bPreviousAsleep) || (g_PhysicsObject.IsAsleep() !== g_bPreviousAsleep)) {
+		if ((g_PhysicsObject.SetAsleep(g_bPreviousAsleep) !== true) || (g_PhysicsObject.IsAsleep() !== g_bPreviousAsleep)) {
 			throw new Error("The original sleep state could not be restored.");
 		}
-	} catch (PhysicsRestorationError) {
-		vecRestorationErrors.push(PhysicsRestorationError);
+	} catch (RestorationError) {
+		vecRestorationErrors.push(RestorationError);
 	}
 
 	if (vecRestorationErrors.length > 0) {
-		if (g_bCollisionOperationFailed) {
-			vecRestorationErrors.unshift(g_CollisionOperationErrorValue);
-		}
-
-		throw new AggregateError(vecRestorationErrors, "Collision operation or state restoration failed.");
+		throw new AggregateError([...g_vecOperationErrors, ...vecRestorationErrors], "Collision operation or state restoration failed.");
 	}
 }
 ```
 
-Trigger and hinge state are direct SDK mutations. Use a controlled test object and apply them only when game logic permits it. This example leaves an existing hinge untouched because its original axis is not queried; a newly applied hinge uses local axis `2` and is removed on exit. Trigger restoration and new-hinge removal are independent attempts, not a complete reversal of native side effects:
+Use a controlled test object for trigger and hinge changes. The example
+creates a hinge on local axis `2` only if the object starts unhinged. On exit
+it attempts trigger restoration and removal of the new hinge independently.
+Native side effects may persist after restoration.
 
 ```js
 const { Entity } = require("entities/entity");
@@ -902,59 +1044,64 @@ if ((typeof g_bWasTrigger !== "boolean") || (typeof g_bWasHinged !== "boolean"))
 	throw new Error("The previous trigger and hinge states must be booleans.");
 }
 
-let g_bTriggerOperationFailed = false;
-let g_TriggerOperationErrorValue = null;
+const g_vecOperationErrors = [];
 
 try {
 	const bTemporaryTrigger = !g_bWasTrigger;
-	if (!g_PhysicsObject.SetTrigger(bTemporaryTrigger) || (g_PhysicsObject.IsTrigger() !== bTemporaryTrigger)) {
+	if ((g_PhysicsObject.SetTrigger(bTemporaryTrigger) !== true) || (g_PhysicsObject.IsTrigger() !== bTemporaryTrigger)) {
 		throw new Error("The temporary trigger state was not applied.");
 	}
 
-	if (!g_bWasHinged && (!g_PhysicsObject.SetHinged(2) || !g_PhysicsObject.IsHinged())) {
-		throw new Error("The temporary hinge was not applied on axis 2.");
+	if (!g_bWasHinged && ((g_PhysicsObject.SetHinged(2) !== true) || (g_PhysicsObject.IsHinged() !== true))) {
+		throw new Error("The temporary hinge could not be applied.");
 	}
 
-	if (!g_PhysicsObject.OutputDebugInfo()) {
+	if (g_PhysicsObject.OutputDebugInfo() !== true) {
 		throw new Error("The SDK physics diagnostics could not be emitted.");
 	}
-} catch (PhysicsOperationError) {
-	g_bTriggerOperationFailed = true;
-	g_TriggerOperationErrorValue = PhysicsOperationError;
-	throw PhysicsOperationError;
+} catch (OperationError) {
+	g_vecOperationErrors.push(OperationError);
+	throw OperationError;
 } finally {
 	const vecRestorationErrors = [];
 	try {
-		if (!g_PhysicsObject.SetTrigger(g_bWasTrigger) || (g_PhysicsObject.IsTrigger() !== g_bWasTrigger)) {
+		if ((g_PhysicsObject.SetTrigger(g_bWasTrigger) !== true) || (g_PhysicsObject.IsTrigger() !== g_bWasTrigger)) {
 			throw new Error("The original trigger state could not be restored.");
 		}
-	} catch (PhysicsRestorationError) {
-		vecRestorationErrors.push(PhysicsRestorationError);
+	} catch (RestorationError) {
+		vecRestorationErrors.push(RestorationError);
 	}
 
 	if (!g_bWasHinged) {
 		try {
-			if (!g_PhysicsObject.SetHinged(false) || g_PhysicsObject.IsHinged()) {
+			if ((g_PhysicsObject.SetHinged(false) !== true) || (g_PhysicsObject.IsHinged() !== false)) {
 				throw new Error("The temporary hinge could not be removed.");
 			}
-		} catch (PhysicsRestorationError) {
-			vecRestorationErrors.push(PhysicsRestorationError);
+		} catch (RestorationError) {
+			vecRestorationErrors.push(RestorationError);
 		}
 	}
 
 	if (vecRestorationErrors.length > 0) {
-		if (g_bTriggerOperationFailed) {
-			vecRestorationErrors.unshift(g_TriggerOperationErrorValue);
-		}
-
-		throw new AggregateError(vecRestorationErrors, "Trigger/hinge operation or restoration failed.");
+		throw new AggregateError([...g_vecOperationErrors, ...vecRestorationErrors], "Trigger/hinge operation or restoration failed.");
 	}
 }
 ```
 
 ## Address and constructor interop
 
-Address factories wrap existing engine objects. They do not allocate or validate the lifetime/type of the native object, and every address must fit the native width and satisfy the target type's alignment. Constructors return decorated native wrappers; matching addresses do not establish JavaScript object identity, `instanceof`, or valid native lifetime. `Address` and an environment's `Index` are writable JavaScript metadata, not safe retargeting operations. Do not overwrite them: environment/object methods can resolve a changed `Address`, while live component views keep the native object captured when constructed. Interface environment lookups use the runtime's connected `IPhysics`, not an arbitrary address recorded by an interface factory. Pass a physics wrapper or an `IPhysicsObject*` address to `ResolvePhysicsObject()`/`new PhysicsObject()`, never a base-entity `Address`; resolve entities with `GetEntityPhysicsObject()` first.
+Address factories borrow existing engine objects. Pass the address of a live
+object of the requested native type, within the native width and aligned for
+that type. Use the wrapper's address for comparisons within that lifetime.
+Constructors return decorated native wrappers, so multiple JavaScript values
+can refer to the same address.
+
+Keep the original `Address` and environment `Index` metadata. Environment
+and object methods can read the current `Address`, while existing component
+views retain the native object captured at creation. Interface environment
+lookups use the connected `IPhysics` from the runtime. Use
+`GetEntityPhysicsObject()` to obtain a physics address before resolving it
+through `ResolvePhysicsObject()` or `new PhysicsObject()`.
 
 ```js
 const {
@@ -970,147 +1117,133 @@ const {
 } = require("physics");
 const { Entity } = require("entities/entity");
 
-const g_PhysicsInterfaceInstance = new PhysicsInterface();
-const g_SameInterface = CreatePhysicsInterfaceFromAddress(PHYSICS_INTERFACE.Address);
-const g_SameInterfaceFromClass = PhysicsInterface.CreatePhysicsInterfaceFromAddress(g_PhysicsInterfaceInstance.Address);
+const g_unInterfaceAddress = PHYSICS_INTERFACE.Address;
+const g_Interface = new PhysicsInterface();
+const g_InterfaceFromFactory = CreatePhysicsInterfaceFromAddress(g_unInterfaceAddress);
+const g_InterfaceFromClass = PhysicsInterface.CreatePhysicsInterfaceFromAddress(g_Interface.Address);
 
 const g_Environment = new PhysicsEnvironment(0);
-const g_SameEnvironment = CreatePhysicsEnvironmentFromAddress(g_Environment.Address, g_Environment.Index);
-const g_SameEnvironmentFromClass = PhysicsEnvironment.CreatePhysicsEnvironmentFromAddress(g_Environment.Address);
+const g_unEnvironmentAddress = g_Environment.Address;
+const g_EnvironmentFromFactory = CreatePhysicsEnvironmentFromAddress(g_unEnvironmentAddress, g_Environment.Index);
+const g_EnvironmentFromClass = PhysicsEnvironment.CreatePhysicsEnvironmentFromAddress(g_unEnvironmentAddress);
 
 const g_EntityPhysicsObject = GetEntityPhysicsObject(Entity(1));
 if (g_EntityPhysicsObject === null) {
 	throw new Error("Entity 1 has no active physics object.");
 }
 
-const g_NormalizedPhysicsObject = ResolvePhysicsObject(g_EntityPhysicsObject, true);
-const g_NormalizedObjectFromAddress = ResolvePhysicsObject(g_EntityPhysicsObject.Address, true);
-const g_SameObject = CreatePhysicsObjectFromAddress(g_EntityPhysicsObject.Address);
-const g_SameObjectFromClass = PhysicsObject.CreatePhysicsObjectFromAddress(g_EntityPhysicsObject.Address);
-const g_ConstructedObject = new PhysicsObject(g_EntityPhysicsObject.Address);
-const g_vecInterfaces = [g_PhysicsInterfaceInstance, g_SameInterface, g_SameInterfaceFromClass];
-const g_vecEnvironments = [g_Environment, g_SameEnvironment, g_SameEnvironmentFromClass];
+const g_unObjectAddress = g_EntityPhysicsObject.Address;
+const g_ObjectFromWrapper = ResolvePhysicsObject(g_EntityPhysicsObject, true);
+const g_ObjectFromAddress = ResolvePhysicsObject(g_unObjectAddress, true);
+const g_ObjectFromFactory = CreatePhysicsObjectFromAddress(g_unObjectAddress);
+const g_ObjectFromClass = PhysicsObject.CreatePhysicsObjectFromAddress(g_unObjectAddress);
+const g_ConstructedObject = new PhysicsObject(g_unObjectAddress);
+const g_vecInterfaces = [g_Interface, g_InterfaceFromFactory, g_InterfaceFromClass];
+const g_vecEnvironments = [g_Environment, g_EnvironmentFromFactory, g_EnvironmentFromClass];
 const g_vecPhysicsObjects = [
 	g_EntityPhysicsObject,
-	g_NormalizedPhysicsObject,
-	g_NormalizedObjectFromAddress,
-	g_SameObject,
-	g_SameObjectFromClass,
+	g_ObjectFromWrapper,
+	g_ObjectFromAddress,
+	g_ObjectFromFactory,
+	g_ObjectFromClass,
 	g_ConstructedObject,
 ];
 
-if (!g_vecInterfaces.every((PhysicsInterfaceValue) => PhysicsInterfaceValue.Address === PHYSICS_INTERFACE.Address)) {
+if (!g_vecInterfaces.every(Interface => Interface.Address === g_unInterfaceAddress)) {
 	throw new Error("The IPhysics address factories did not preserve address identity.");
 }
 
-if (!g_vecEnvironments.every((PhysicsEnvironmentValue) => PhysicsEnvironmentValue.Address === g_Environment.Address)) {
+if (!g_vecEnvironments.every(Environment => Environment.Address === g_unEnvironmentAddress)) {
 	throw new Error("The IPhysicsEnvironment address factories did not preserve address identity.");
 }
 
-if (!g_vecPhysicsObjects.every((PhysicsObjectValue) => PhysicsObjectValue.Address === g_EntityPhysicsObject.Address)) {
+if (!g_vecPhysicsObjects.every(ObjectWrapper => ObjectWrapper.Address === g_unObjectAddress)) {
 	throw new Error("The IPhysicsObject factories did not preserve address identity.");
 }
 ```
 
 ## Errors
 
-- Loading the module fails when SourceJS did not install the native `physics` object for the selected SDK.
-- Reading `PHYSICS_INTERFACE` throws when the live VPhysics interface is disconnected.
-- Address factories reject zero, negative, non-BigInt, out-of-range, and incorrectly aligned addresses. They cannot prove that an otherwise valid BigInt still names a live SDK object.
-- Native address/entity/receiver resolution and the `sv_gravity` lookup preserve V8 exceptions and termination and
-  translate native C++ exceptions. A failing object `Address` getter stops resolution rather than falling back to an
-  entity lookup; ordinary missing-object results remain nullable.
-- The module-level `GetActivePhysicsEnvironmentByIndex()` and `ResolvePhysicsObject()` lookups return `null` when nothing is present. Pass their `bRequired = true` argument or use the corresponding constructor when absence must throw. Entity-list lookups remain nullable and do not accept `bRequired`.
-- Mutators check the supplied receiver and vector/scalar types and ranges before the mutating SDK call. Ordinary
-  unresolved lookups can instead return `null` or an empty array. Representation checks do not prove native memory
-  validity. A setter may query current state to preserve omitted components; `SetPosition()` reads the current pose.
-- Vector/angle and scalar conversion boundaries preserve getter/V8 failures and translate native C++ exceptions.
-  All required components or the strict scalar type/range are checked before committing the converted output;
-  booleans, signed/unsigned 32-bit values, UInt16 values and finite native-range floats retain their existing contracts.
-- Live position, angle, velocity, inertia, inverse-inertia and mass-center component getters translate native C++
-  exceptions and stop before publishing an SDK result when V8 reports an exception or termination. They still borrow
-  the native physics object; these failure boundaries do not validate its lifetime or memory.
-- Live component setters validate finite native-range floats before reading/updating the SDK object. Position/angle
-  edits preserve the other transform components and do not teleport; velocity edits preserve the other velocity
-  components. Inverse inertia and mass center remain read-only. V8 failures and native C++ exceptions stop the
-  operation, but cannot roll back an SDK mutation already performed.
-- Vector, position, velocity, inertia, inverse-inertia and mass-center record construction checks allocation,
-  component accessor installation and own-property publication before returning a completed record. Snapshot components
-  and nested records use own data properties rather than invoking inherited setters. These boundaries preserve V8
-  failures/termination and translate native C++ exceptions; they do not extend the borrowed physics object's lifetime.
-- Boolean/numeric state and constraint-attachment queries, boolean/numeric setters and the optional sphere-radius
-  setter also contain V8/C++ failure boundaries. Queries stage SDK results before V8 allocation/publication; setters
-  report success only after the SDK call completes without a reported failure. Existing argument defaults, strict
-  numeric validation and internal callback-operation bounds are enforced; this is not physical-validity validation
-  or a documented legal-axis check for `SetHinged()`. SDK-specific methods remain absent when unsupported.
-- Game-data address queries/updates and inertia, inverse-inertia, mass-center, position and velocity record queries
-  also preserve V8 failures/termination and translate C++ exceptions. Game-data addresses remain strict native-width
-  non-negative BigInt values; `0n` represents/sets null user data, not a missing physics object.
-- `SetPosition()` stops after the first failing options getter. Successful reads retain `Position`, `Angles`, then
-  `Teleport` order. Named values are validated before overrides; only non-nullish positional angles and a supplied boolean teleport override them. Teleport otherwise keeps its named value or defaults to `false`.
-- Velocity argument parsing stops after a failing getter/conversion and stages both values before committing
-  caller-owned outputs. Nullish positional vectors remain omitted; named vectors are validated before any non-nullish
-  positional angular override. Ordinary invalid/missing vector results retain the caller's argument diagnostic. These boundaries
-  neither validate borrowed native memory nor roll back an SDK mutation already performed.
-- Velocity updates, force/torque application, vector transforms and collision/contact rechecks also preserve V8
-  failures/termination and translate C++ exceptions. A failed parser's original exception is not replaced by a generic
-  argument diagnostic; mutators report success only after the SDK call completes without a reported failure.
-- Contact-point queries check the SDK result, record allocation, contact-object wrapping and own `Hit`, `Point`,
-  `Object` property installation before returning the record, without invoking inherited setters. `Point` remains an
-  `X`/`Y`/`Z` snapshot; `Object` stays `null` when no hit or no contact object is supplied. The wrapped object still borrows
-  native storage, and these checks neither prove its validity/lifetime nor roll back an SDK mutation.
-- SDK-dependent methods are absent when the selected interface does not declare the operation. Check the concrete function before using an optional capability.
-- Collide-address, name, inverse-mass and energy queries, trigger/hinge updates and debug output also preserve V8
-  failures/termination and translate C++ exceptions. `GetCollide()` returns a native-width BigInt, including `0n` for
-  a null collide object. `SetTrigger()` defaults to enabled; `SetHinged()` keeps the omitted/`true` default axis, the
-  `false` removal path and strict integer-axis input. SDK mutations already performed cannot be rolled back here.
-- Physics-object construction checks each nested view and installs its six fields and all available methods as own
-  data properties, without invoking inherited setters. Method creation, callback metadata and installation failures
-  stop construction; optional sphere-radius support and registration order remain SDK-dependent and unchanged.
-  The completed wrapper still borrows the native object and does not validate or extend its lifetime.
-- Environment live-gravity metadata, accessors and record construction, gravity/air-density queries and setters,
-  active-object count/list queries and entity-index lookup preserve V8 failures/termination and translate C++
-  exceptions. A live gravity-component edit validates the value, reads the current vector and updates only that
-  component; selected-SDK gravity call signatures remain unchanged. Native mutations are not rolled back.
-- `ActiveObjects()` rejects a negative SDK count or a null list entry and publishes only a completed array, using
-  own indexed properties rather than inherited setters. Zero active objects produce an empty array. Entity-index
-  lookup skips null entries and stays nullable for no match. Counts/lists must remain stable during enumeration;
-  these wrappers do not validate native storage or extend its lifetime.
-- Environment simulation-state/time/timestep queries and the SDK-conditional next-frame-time query preserve V8
-  failures/termination and translate C++ exceptions before publishing a result. Active-environment and entity-object
-  lookups retain their ordinary nullable results; a reported conversion, SDK or wrapper-construction failure is not treated
-  as a missing object. Required-environment lookup still throws when no environment exists.
-- Environment construction checks creation of its native-width BigInt address, gravity view and available methods before
-  returning the wrapper. `Index`, `Address`, `Gravity` and methods are own data properties, without invoking inherited
-  setters. Registration order, SDK availability and borrowed native lifetime remain unchanged; address factories
-  require valid live storage and do not establish ownership or validate foreign memory.
-- Entity-object queries, object/interface address factories and live-interface access preserve V8 failures/termination
-  and translate C++ exceptions before publishing a result. `ObjectByEntity()` defaults to list index `0`; `Object()`
-  defaults to non-required lookup. A reported failure is not converted to `null`; required unresolved lookup throws.
-- `ObjectsByEntity()` checks the collected count before narrowing, rejects null entries and installs own indexed
-  properties before publishing the completed array. No matches still produce an empty array; collection is limited to active snapshots in environment slots `0..15`, skipping non-positive counts and null SDK entries.
-- Interface construction checks its native-width BigInt `Address` and method creation/own-property installation.
-  `GetActiveEnvironmentByIndex()` continues to resolve through the live SDK interface, not a foreign wrapper address.
-  `Interface` remains read-only; strict non-zero/aligned BigInt address factories do not validate native lifetime.
-- Module installation also preserves V8 failures/termination and translates C++ exceptions. `Gravity` and the seven
-  ordinary functions are checked own data properties; live `Interface` accessor installation is checked separately.
-  Callback data, registration order and SDK availability are unchanged. Failed installation is not transactional.
+- Loading `physics` requires the native module for the selected SDK. Reading
+  `PHYSICS_INTERFACE` throws if the live VPhysics interface is disconnected.
+- Address factories require a positive, aligned `bigint` that fits the native
+  address width. The caller must supply a live object of the requested type.
+  For game data, `0n` is the null user-data value of a physics object.
+- An `Address` getter failure stops resolution before any entity lookup.
+  Optional lookups return `null` for a missing object or environment. The
+  module-level environment and object lookups accept `bRequired = true` to
+  throw on absence. Their constructors also require a result.
+  `GetEntityPhysicsObjects()` returns an empty array when the scan has no
+  matches.
+- Native boundaries preserve pending V8 exceptions and termination and
+  translate C++ exceptions. Mutators check receivers and argument types and
+  ranges before the SDK write. Conversion helpers publish values only after
+  all required components or scalar checks succeed. The caller is responsible
+  for using values appropriate to the SDK, including the hinge axis.
+- Live reads publish the SDK result after successful native access. Live
+  writes require finite values in the native `float` range. Position and
+  angle component writes preserve the other transform components and use
+  `Teleport: false`. Velocity component writes preserve the other components.
+  Inverse inertia and mass center are read-only. A later error can leave an
+  SDK mutation in effect.
+- Record construction verifies allocation, accessor installation, and
+  property publication before returning a wrapper. Snapshot components and
+  nested records use own data properties.
+- `SetPosition()` may read the current pose to preserve omitted components.
+  It reads named `Position`, `Angles`, and `Teleport` in that order and
+  stops if a getter fails. It validates named values before positional
+  overrides, as described in the [object API](#physics-object).
+- Velocity argument parsing stops at a failing getter or conversion. Both
+  converted vectors are staged before output is committed. Nullish positional
+  vectors are omitted. Named vectors are validated before an angular override.
+  Ordinary invalid or missing vectors produce the caller's argument error.
+- Mutating calls report success only after the SDK call completes. Parser
+  exceptions retain their original value. Optional SDK capabilities should be
+  checked with `typeof` before invocation.
+- `GetContactPoint()` publishes own `Hit`, `Point`, and `Object` properties
+  after constructing the complete record. `Point` is a detached snapshot.
+  `Object` is `null` when there is no hit or the SDK supplies no contact object.
+- Physics interface, environment, and object wrappers are returned after their
+  nested views and methods have been installed. Fields such as `Address`,
+  `Index`, and `Gravity` are own data properties. A gravity-component update
+  checks the float and updates the live vector through the SDK.
+- `ActiveObjects()` requires the SDK count and list to stay stable while it
+  reads them. Zero active objects produce an empty array. A negative count or
+  null entry aborts construction. The active entity query skips null entries.
+- The entity scan skips null entries and unavailable lists. The array builder
+  checks the collected count before narrowing and installs own indexed
+  properties. Reported conversion, SDK, and wrapper errors propagate through
+  both lookup paths.
+- Native module installation checks each function property and the read-only
+  `Interface` accessor before publication. Environment lookup through an
+  interface wrapper uses the connected SDK interface.
 
 ## Lifecycle
 
-Physics wrappers are non-owning and require no explicit disposal. Do not retain them across map changes unless the owning SDK object is documented to survive them. Resolve environments and entity physics objects again after level shutdown, entity deletion or an extension-owned native object's destruction.
+Physics wrappers borrow SDK objects and require no disposal. After level
+shutdown, entity deletion, or destruction of an extension-owned native object,
+resolve the current environment or physics object again before using it. Retain
+a wrapper across maps only if the SDK guarantees that its owner survives.
 
-Access the wrappers on the game thread through the JavaScript runtime; they call the live engine interfaces directly and do not provide worker-thread synchronization.
+Use the wrappers on the game thread through the JavaScript runtime. They call
+live engine interfaces and provide no worker-thread synchronization.
 
-Entity-object enumeration stages matching native objects before committing its output. Reported query failures or
-allocation failures leave that output unchanged. The native active-object count and list must remain stable during each
-snapshot; staging does not validate borrowed native storage or extend any SDK object's lifetime.
+Entity-object enumeration builds the result before publishing it. A reported
+query or allocation failure leaves the output unchanged. The snapshot contains
+borrowed objects whose lifetimes are set by their SDK owners.
 
-Mutations are immediate. A plugin that changes gravity, density, transforms, velocities, flags, collision state or object state is responsible for its saved-state restoration while the native owner remains valid, including unload. Never use a stale wrapper for rollback. Attempt independent restorations even after one fails, retain the original error with cleanup errors, and do not promise a transaction or reversal of every native side effect; applied impulses are not undone by these examples.
+Mutations take effect immediately. Restore saved state while the native owner
+is still valid, including during plugin unload. Attempt each independent
+restoration and preserve cleanup errors alongside the original error. The
+examples restore the state they save. The impulse examples apply immediate
+changes whose effects can outlast the call.
 
 ## Related modules
 
-- [`entities/entity`](entities-entity.md) resolves the entity whose `IPhysicsObject` is required.
-- [`mathlib`](mathlib.md) provides richer vector and angle classes for calculations before passing plain vector-shaped values to VPhysics.
-- [`memory`](memory.md) registers the three physics constructors for address-backed `MakeObject()` interop.
-- [`cvars`](cvars.md) reads or changes `sv_gravity`; that ConVar is separate from an environment's gravity vector.
+- [`entities/entity`](entities-entity.md) resolves entities for physics-object
+  lookup.
+- [`mathlib`](mathlib.md) provides vector and angle classes for calculations
+  before passing component records to VPhysics.
+- [`memory`](memory.md) provides `MakeObject()` for address-backed interop
+  with the three registered physics constructors.
+- [`cvars`](cvars.md) reads or changes the engine's `sv_gravity` ConVar.

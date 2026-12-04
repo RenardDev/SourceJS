@@ -61,12 +61,16 @@ function AssertVoiceContracts(strSource) {
 		g_Assert.match(strCallback, /if \(!GetVoiceEntityIndexArgument\(CallbackInformation, kSenderArgumentIndex, nSenderIndex\)\) \{\s*return;/);
 		g_Assert.ok(strCallback.indexOf("kReceiverArgumentIndex, nReceiverIndex") < strCallback.indexOf("kSenderArgumentIndex, nSenderIndex"));
 		g_Assert.ok(strCallback.indexOf("kSenderArgumentIndex, nSenderIndex") < strCallback.indexOf("!ValidateVoicePlayerIndices"));
+
+		const nVoiceInterfaceRequirement = strCallback.indexOf("RequireVoiceServer(pIsolate, kOperationName)");
+		const nFeatureStart = strCallback.indexOf("#if defined(SOURCEJS_HAS_VOICE_SERVER)");
+		g_Assert.ok((nVoiceInterfaceRequirement > strCallback.indexOf("!ValidateVoicePlayerIndices")) && (nVoiceInterfaceRequirement < nFeatureStart));
 	}
 
 	for (const [strSignature, strBooleanName] of [["void SetVoiceClientListeningCallback(", "bListen"], ["void SetVoiceClientProximityCallback(", "bUseProximity"]]) {
 		const strCallback = ExtractFunction(strSource, strSignature);
 		const nFeatureStart = strCallback.indexOf("#if defined(SOURCEJS_HAS_VOICE_SERVER)");
-		const nFeatureEnd = strCallback.indexOf("#else", nFeatureStart);
+		const nFeatureEnd = strCallback.indexOf("#endif", nFeatureStart);
 		const nDeclaration = strCallback.indexOf("const bool " + strBooleanName + " =");
 		g_Assert.ok((nDeclaration > nFeatureStart) && (nDeclaration < nFeatureEnd));
 	}
@@ -79,7 +83,7 @@ function AssertVoiceContracts(strSource) {
 
 	const strRecordFunction = ExtractFunction(strSource, "bool SetRecordFunction(");
 	g_Assert.match(strRecordFunction, /if \(!v8::Function::New\(LocalContext, Callback, LocalData\)\.ToLocal\(&LocalFunction\)\) \{\s*return false;/);
-	g_Assert.ok(strRecordFunction.includes("return SetRecordProperty(pIsolate, LocalContext, LocalObject, pszName, LocalFunction);"));
+	g_Assert.ok(strRecordFunction.includes("return SetRecordProperty(pIsolate, LocalContext, LocalObject, pszPropertyName, LocalFunction, PropertyNameType);"));
 
 	const strFunctions = ExtractFunction(strSource, "bool InstallVoiceFunctions(");
 	g_Assert.equal((strFunctions.match(/SetRecordFunction\(/g) ?? []).length, 3);
@@ -135,6 +139,7 @@ AssertRegression("bool GetVoiceEntityIndexArgument(", "return GetEntityIndexFrom
 for (const strSignature of ["void GetVoiceClientListeningCallback(", "void SetVoiceClientListeningCallback(", "void SetVoiceClientProximityCallback("]) {
 	AssertRegression(strSignature, "if (!GetVoiceEntityIndexArgument(CallbackInformation, kReceiverArgumentIndex, nReceiverIndex))", "if (false)");
 	AssertRegression(strSignature, "if (!GetVoiceEntityIndexArgument(CallbackInformation, kSenderArgumentIndex, nSenderIndex))", "if (false)");
+	AssertRegression(strSignature, "RequireVoiceServer(pIsolate, kOperationName)", "SkipVoiceServer()");
 }
 
 AssertRegression("void SetVoiceClientListeningCallback(", "const bool bListen =", "bool bListen =");

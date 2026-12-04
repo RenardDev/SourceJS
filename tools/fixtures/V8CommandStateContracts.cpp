@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -35,6 +36,9 @@ namespace Fixture {
 		unsigned int m_unBlockedCallbackID;
 		unsigned int m_unFailedCallbackID;
 		std::vector<unsigned int> m_vecCalls;
+		std::vector<std::string> m_vecSayArguments;
+		std::string m_strSayRawInput;
+		std::string m_strSayMessage;
 		std::function<void(unsigned int)> m_Callback;
 	};
 
@@ -70,6 +74,9 @@ namespace v8 {
 	};
 
 	struct Object {
+	};
+
+	struct String {
 	};
 
 	struct Function {
@@ -241,6 +248,12 @@ namespace SourceJS {
 		}
 	};
 
+	class MCPServer {
+	public:
+		void UnregisterDynamicTools(std::string const&) noexcept {
+		}
+	};
+
 	void ReleaseSourceJSExternalResources(std::string const&) {
 		++Fixture::GetState().m_unPluginResourceReleases;
 	}
@@ -251,6 +264,12 @@ namespace SourceJS {
 			static MemoryHookManager s_Manager {};
 
 			return s_Manager;
+		}
+
+		MCPServer& GetMCPServer() {
+			static MCPServer s_Server {};
+
+			return s_Server;
 		}
 
 		EngineInterfaces& GetEngineInterfaces() {
@@ -297,6 +316,7 @@ namespace SourceJS {
 		std::map<std::string, v8::Global<v8::Value>> m_mapPackageModuleCache;
 		std::map<std::string, v8::Global<v8::Value>> m_mapLocalModuleCache;
 		v8::Global<v8::Value> m_Exports;
+		std::filesystem::path m_PathDirectory;
 		bool m_bUnloading;
 	};
 
@@ -338,12 +358,13 @@ namespace SourceJS {
 		v8::Local<v8::Object> GetSourceJSObject(v8::Isolate* const pIsolate) const;
 		v8::Local<v8::Context> GetContext(v8::Isolate* const pIsolate) const noexcept;
 		bool GetCurrentPluginName(v8::Isolate* const pIsolate, std::string& strPluginNameOut) const;
-		bool ExecutePluginFile(std::filesystem::path const& PathScript, std::string const& strPluginName);
+		bool ExecutePluginFile(std::filesystem::path const& PathScript, std::string const& strPluginName, std::filesystem::path const& PathDirectory);
 		bool ReadFile(std::filesystem::path const& PathScript, std::string& strSourceOut);
 		bool InstallRuntimeObjects(v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object>& LocalObjectOut);
 		bool ExecuteCommonJS(std::string const& strSource, std::string const& strScriptName, v8::Global<v8::Context> const& Context, v8::Global<v8::Value>* const pExportsOut);
 		void UnloadPlugin(std::string const& strPluginName);
 		bool CallPluginExportFunction(std::string const& strPluginName, char const* const pszFunctionName);
+		void FinishCPUProfile(bool bKeepCapture) noexcept;
 		void RemoveCallbacksForContext(v8::Local<v8::Context> const LocalContext);
 
 	private:
@@ -355,6 +376,9 @@ namespace SourceJS {
 		bool m_bFailUnloadExport;
 		std::size_t m_unLoadExportCalls;
 		std::size_t m_unCommonJSCalls;
+		std::size_t m_unCPUProfileFinishes;
+		bool m_bKeepCapture;
+		std::string m_strCPUProfilePlugin;
 		std::function<bool()> m_CommonJSCallback;
 		std::function<bool(std::string const&)> m_LoadCallback;
 		std::function<void(std::string const&)> m_UnloadCallback;
@@ -379,6 +403,8 @@ namespace SourceJS {
 		m_bFailUnloadExport = false;
 		m_unLoadExportCalls = 0;
 		m_unCommonJSCalls = 0;
+		m_unCPUProfileFinishes = 0;
+		m_bKeepCapture = false;
 	}
 
 	bool V8Runtime::ReadFile(std::filesystem::path const&, std::string& strSourceOut) {
@@ -415,6 +441,12 @@ namespace SourceJS {
 		return !m_bFailUnloadExport;
 	}
 
+	void V8Runtime::FinishCPUProfile(const bool bKeepCapture) noexcept {
+		++m_unCPUProfileFinishes;
+		m_bKeepCapture = bKeepCapture;
+		m_strCPUProfilePlugin.clear();
+	}
+
 	void V8Runtime::RemoveCallbacksForContext(v8::Local<v8::Context> const) {
 	}
 
@@ -439,7 +471,7 @@ namespace SourceJS {
 		}
 
 		static v8::Context s_Context {};
-		vecCallbacks.push_back({ v8::Local<v8::Context>(&s_Context), LocalFunction });
+		vecCallbacks.push_back({ v8::Local<v8::Context>(&s_Context), LocalFunction, {} });
 
 		return true;
 	}
@@ -466,14 +498,16 @@ namespace SourceJS {
 		return "arguments";
 	}
 
-	std::vector<std::string> SplitCommandText(std::string const& strText) {
-		// Parser behavior is not under test; dispatch scenarios pass one command token.
-		return { strText };
-	}
-
-	bool CallCommandCallback(v8::Isolate*, v8::Local<v8::Context>, v8::Local<v8::Function> const LocalFunction, char const*, std::string const&, std::string const&, const int, std::vector<std::string> const&, std::string const*, bool const*, bool& bBlocksCommandOut) {
+	bool CallCommandCallback(V8Runtime const& Runtime, v8::Isolate* const pIsolate, v8::Local<v8::Context>, v8::Local<v8::Function> const LocalFunction, char const*, std::string const&, std::string const& strRawInput, const int, std::vector<std::string> const& vecArguments, std::string const* const pMessageText, bool const*, bool& bBlocksCommandOut) {
+		Fixture::Require(pIsolate && (Runtime.m_pIsolate == pIsolate), "command profiling receives the current runtime and its isolate");
 		Fixture::State& State = Fixture::GetState();
 		State.m_vecCalls.push_back(LocalFunction->m_unID);
+
+		if (pMessageText) {
+			State.m_vecSayArguments = vecArguments;
+			State.m_strSayRawInput = strRawInput;
+			State.m_strSayMessage = *pMessageText;
+		}
 
 		if (State.m_Callback) {
 			State.m_Callback(LocalFunction->m_unID);
@@ -725,6 +759,8 @@ namespace Fixture {
 		constexpr unsigned int kSecondEarlyID = 3;
 		constexpr unsigned int kTriggerID = 4;
 		constexpr int kClientIndex = 1;
+		constexpr char kQuotedMessage[] = "  \"/example one two\" \t";
+		constexpr char kSeparateQuotedTokens[] = "\"/example\" \"one\"";
 
 		v8::Isolate Isolate {};
 		v8::Function RegularFilter { kRegularID };
@@ -750,6 +786,22 @@ namespace Fixture {
 		Require(!Runtime.DispatchSayCommand(kClientIndex, "/example", false), "The filters unexpectedly blocked global chat");
 		Require(TestState.m_vecCalls == std::vector<unsigned int> { kEarlyID, kSecondEarlyID, kRegularID, kTriggerID }, "Say filters did not run in phase and registration order");
 		TestState.m_vecCalls.clear();
+		TestState.m_unBlockedCallbackID = kTriggerID;
+		Require(Runtime.DispatchSayCommand(kClientIndex, "\"/example\"", false), "A quoted private trigger must reach its callback and block chat");
+		Require(TestState.m_vecCalls == std::vector<unsigned int> { kEarlyID, kSecondEarlyID, kRegularID, kTriggerID }, "Outer engine quotes must not change trigger lookup");
+		TestState.m_vecCalls.clear();
+
+		Require(Runtime.DispatchSayCommand(kClientIndex, kQuotedMessage, true), "A single quoted chat message must preserve trigger lookup with arguments");
+		Require(TestState.m_vecCalls == std::vector<unsigned int> { kEarlyID, kSecondEarlyID, kRegularID, kTriggerID }, "The quoted message ran callbacks out of order");
+		Require(TestState.m_vecSayArguments == std::vector<std::string> { "/example", "one", "two" }, "Outer engine quotes must not remain in command arguments");
+		Require((TestState.m_strSayRawInput == kQuotedMessage) && (TestState.m_strSayMessage == kQuotedMessage), "Trigger lookup must not modify the original chat message");
+		TestState.m_vecCalls.clear();
+
+		Require(!Runtime.DispatchSayCommand(kClientIndex, kSeparateQuotedTokens, true), "Separately quoted tokens do not form one engine wrapper");
+		Require(TestState.m_vecCalls == std::vector<unsigned int> { kEarlyID, kSecondEarlyID, kRegularID }, "Separately quoted tokens incorrectly matched the trigger");
+		Require(TestState.m_vecSayArguments == std::vector<std::string> { "\"/example\"", "\"one\"" }, "Command dispatch must preserve quotes on separate tokens");
+		TestState.m_vecCalls.clear();
+		TestState.m_unBlockedCallbackID = 0;
 		Require(Runtime.RemoveSayCommandFilter(LocalEarlyFilter, true), "Could not remove the early say filter");
 		Require(!Runtime.DispatchSayCommand(kClientIndex, "/example", false), "The remaining filters unexpectedly blocked chat");
 		Require(TestState.m_vecCalls == std::vector<unsigned int> { kSecondEarlyID, kRegularID, kTriggerID }, "An unregistered early filter still ran");
@@ -769,7 +821,7 @@ namespace Fixture {
 		SourceJS::V8Runtime Runtime { &Isolate };
 		Runtime.m_V8Context = v8::Local<v8::Context>(&RootContext);
 		Runtime.m_SourceJSObject = v8::Local<v8::Object>(&RootObject);
-		Runtime.m_mapPluginRuntimes.emplace("Example", SourceJS::PluginRuntimeRecord { v8::Local<v8::Context>(&PluginContext), v8::Local<v8::Object>(&PluginObject), {}, {}, {}, false });
+		Runtime.m_mapPluginRuntimes.emplace("Example", SourceJS::PluginRuntimeRecord { v8::Local<v8::Context>(&PluginContext), v8::Local<v8::Object>(&PluginObject), {}, {}, {}, {}, false });
 		Isolate.m_Context = v8::Local<v8::Context>(&PluginContext);
 
 		State& State = GetState();
@@ -819,7 +871,7 @@ namespace Fixture {
 
 		for (unsigned int unFailure = 0; unFailure < kCaseCount; ++unFailure) {
 			SourceJS::V8Runtime Runtime { &Isolate };
-			Runtime.m_mapClientCommandCallbacks["example"].push_back({ {}, LocalFunction });
+			Runtime.m_mapClientCommandCallbacks["example"].push_back({ {}, LocalFunction, {} });
 			Require(Runtime.RegisterCommand("example", LocalFunction), "Client-visible command registration failed");
 			auto* const pPreviousCommand = Runtime.m_mapRegisteredCommands.at("example").m_pCommand.get();
 			State.m_bThrowConstruction = unFailure == kConstructionExceptionCase;
@@ -876,7 +928,9 @@ namespace Fixture {
 			std::size_t unCallbackCount = 0;
 			SourceJS::V8Runtime Runtime { &Isolate };
 			AddPlugin(Runtime, "Example");
+			Runtime.m_strCPUProfilePlugin = "Example";
 			Runtime.m_UnloadCallback = [&Runtime, &unCallbackCount](std::string const& strName) {
+				Require((Runtime.m_unCPUProfileFinishes == 1) && Runtime.m_bKeepCapture && Runtime.m_strCPUProfilePlugin.empty(), "plugin unload keeps its profile before invoking the export");
 				++unCallbackCount;
 				Require(unCallbackCount == 1, "Recursive plugin unload invoked the same export twice");
 				Runtime.UnloadPlugin(strName);
@@ -916,6 +970,7 @@ namespace Fixture {
 			SourceJS::V8Runtime Runtime { &Isolate };
 			AddPlugin(Runtime, "Outer");
 			AddPlugin(Runtime, "Inner");
+			Runtime.m_strCPUProfilePlugin = "Other";
 			Runtime.m_UnloadCallback = [&Runtime](std::string const& strName) {
 				if (strName == "Outer") {
 					Runtime.UnloadPlugin("Inner");
@@ -924,6 +979,7 @@ namespace Fixture {
 
 			Runtime.UnloadPlugin("Outer");
 			Require(Runtime.m_mapPluginRuntimes.empty() && (Runtime.m_unUnloadExportCalls == 2), "Unloading another plugin must remain supported");
+			Require((Runtime.m_unCPUProfileFinishes == 0) && (Runtime.m_strCPUProfilePlugin == "Other"), "unloading unrelated plugins leaves the active capture intact");
 		}
 
 		{
@@ -998,7 +1054,7 @@ namespace Fixture {
 
 				bool bOriginalFailureCaught = false;
 				try {
-					Runtime.ExecutePluginFile("Example/index.js", "Example");
+					Runtime.ExecutePluginFile("Example/index.js", "Example", "Example");
 				} catch (std::bad_alloc const&) {
 					bOriginalFailureCaught = true;
 				}
@@ -1032,7 +1088,7 @@ namespace Fixture {
 			Runtime.m_LoadCallback = [unStatusCase](std::string const&) {
 				return unStatusCase != 2;
 			};
-			const bool bLoaded = Runtime.ExecutePluginFile("Example/index.js", "Example");
+			const bool bLoaded = Runtime.ExecutePluginFile("Example/index.js", "Example", "Example");
 			Require(bLoaded == (unStatusCase == 0), "Ordinary plugin startup result changed");
 			Require(Runtime.m_unCommonJSCalls == 1, "Ordinary plugin startup must execute once");
 			const std::size_t unExpectedLoadExportCalls = (unStatusCase == 1) ? 0 : 1;
@@ -1040,7 +1096,7 @@ namespace Fixture {
 
 			if (bLoaded) {
 				Require(Runtime.m_unUnloadExportCalls == 0, "Successful startup must not unload its runtime");
-				Require(!Runtime.ExecutePluginFile("Example/index.js", "Example") && (Runtime.m_unCommonJSCalls == 1), "Duplicate startup must not execute again");
+				Require(!Runtime.ExecutePluginFile("Example/index.js", "Example", "Example") && (Runtime.m_unCommonJSCalls == 1), "Duplicate startup must not execute again");
 				Runtime.UnloadPlugin("Example");
 			}
 

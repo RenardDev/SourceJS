@@ -54,9 +54,9 @@ const { CachedProperty, CacheFunctionResult, ClearCachedProperty } = require("co
 | `CacheKey` | Writable property containing the symbol used to store the cached value on an instance. |
 | `Enumerable` | Writable property used by `GetPropertyDescriptor()`. |
 | `Configurable` | Writable property used by `GetPropertyDescriptor()`. |
-| `GetCachedValue` | `GetCachedValue(Instance)` |
-| `ClearCachedValue` | `ClearCachedValue(Instance)` |
-| `GetPropertyDescriptor` | `GetPropertyDescriptor()` |
+| `GetCachedValue` | `GetCachedValue(Instance)` returns the cached value, or calls the getter with `Instance` as its receiver and stores the result. `Instance` must be an object or function. |
+| `ClearCachedValue` | `ClearCachedValue(Instance)` deletes the cached symbol property. It returns `true` when the deletion succeeds or the property was already absent. `Instance` must be an object or function. |
+| `GetPropertyDescriptor` | `GetPropertyDescriptor()` returns an accessor descriptor with a `get` function and the current `enumerable` and `configurable` flags. |
 | `InstallCachedProperty` | `InstallCachedProperty(Target, PropertyKey = undefined)`; accepts a non-empty string or symbol, defaults to `Name`, and returns this `CachedProperty`. |
 | `WrapPropertyDescriptor` | Static `WrapPropertyDescriptor(PropertyDescriptor, Options = {})`; creates a `CachedProperty` from the descriptor getter and the supplied options, not from the descriptor flags. |
 
@@ -77,14 +77,14 @@ function GetConfigurationSummary() {
 	return `${this.Values.size} configuration overrides`;
 }
 
-const g_SummaryCachedProperty = new CachedProperty(GetConfigurationSummary, { Name: "Summary", Enumerable: true });
-g_SummaryCachedProperty.InstallCachedProperty(MapConfiguration.prototype);
+const SummaryCachedProperty = new CachedProperty(GetConfigurationSummary, { Name: "Summary", Enumerable: true });
+SummaryCachedProperty.InstallCachedProperty(MapConfiguration.prototype);
 
-const g_MapConfigurationInstance = new MapConfiguration(new Map([
+const MapConfigurationInstance = new MapConfiguration(new Map([
 	["sv_gravity", "800"],
 	["sv_alltalk", "0"],
 ]));
-console.log(g_MapConfigurationInstance.Summary);
+console.log(MapConfigurationInstance.Summary);
 ```
 
 ### `CreateCachedProperty`
@@ -102,14 +102,14 @@ function GetNormalizedPluginName() {
 	return this.Name.trim().toLowerCase();
 }
 
-const g_NormalizedNameCachedProperty = CreateCachedProperty(GetNormalizedPluginName, "NormalizedName");
-g_NormalizedNameCachedProperty.InstallCachedProperty(PluginRecord.prototype);
+const NormalizedNameCachedProperty = CreateCachedProperty(GetNormalizedPluginName, "NormalizedName");
+NormalizedNameCachedProperty.InstallCachedProperty(PluginRecord.prototype);
 
-const g_PluginRecordInstance = new PluginRecord("  Match Stats  ");
-console.log(g_PluginRecordInstance.NormalizedName);
+const PluginRecordInstance = new PluginRecord("  Match Stats  ");
+console.log(PluginRecordInstance.NormalizedName);
 ```
 
-The three-argument form can wrap an existing getter descriptor, which is useful for decorator-compatible code:
+The three-argument form returns a wrapped accessor descriptor for an existing getter.
 
 ```js
 const { CreateCachedProperty } = require("core/cache");
@@ -125,12 +125,14 @@ class PlayerLabel {
 	}
 }
 
-const g_DisplayNameDescriptor = Object.getOwnPropertyDescriptor(PlayerLabel.prototype, "DisplayName");
-const g_CachedDisplayNameDescriptor = CreateCachedProperty(PlayerLabel.prototype, "DisplayName", g_DisplayNameDescriptor);
-Object.defineProperty(PlayerLabel.prototype, "DisplayName", g_CachedDisplayNameDescriptor);
+const DisplayNameDescriptor = Object.getOwnPropertyDescriptor(PlayerLabel.prototype, "DisplayName");
+const CachedDisplayNameDescriptor = CreateCachedProperty(PlayerLabel.prototype, "DisplayName", DisplayNameDescriptor);
+Object.defineProperty(PlayerLabel.prototype, "DisplayName", CachedDisplayNameDescriptor);
 ```
 
 ### `CacheFunctionResult`
+
+`CacheFunctionResult(Callback)` returns a function that caches the result for each object or function receiver. The wrapper forwards arguments on a cache miss. An exception from `Callback` propagates before a result is stored.
 
 ```js
 const { CacheFunctionResult } = require("core/cache");
@@ -139,14 +141,14 @@ function GetPlayerSummary() {
 	return `${this.Name}: ${this.Kills} kills`;
 }
 
-const g_BuildPlayerSummary = CacheFunctionResult(GetPlayerSummary);
-const g_RoundStatistics = { Name: "Ren", Kills: 7 };
-const g_strFirstSummary = g_BuildPlayerSummary.call(g_RoundStatistics);
+const BuildPlayerSummary = CacheFunctionResult(GetPlayerSummary);
+const RoundStatistics = { Name: "Ren", Kills: 7 };
+const strFirstSummary = BuildPlayerSummary.call(RoundStatistics);
 
-g_RoundStatistics.Kills = 8;
+RoundStatistics.Kills = 8;
 
-const g_strCachedSummary = g_BuildPlayerSummary.call(g_RoundStatistics);
-console.log(g_strFirstSummary === g_strCachedSummary);
+const strCachedSummary = BuildPlayerSummary.call(RoundStatistics);
+console.log(strFirstSummary === strCachedSummary);
 ```
 
 ### `ClearAllCachedProperties`
@@ -154,7 +156,7 @@ console.log(g_strFirstSummary === g_strCachedSummary);
 ```js
 const { CachedProperty, ClearAllCachedProperties } = require("core/cache");
 
-const g_PlayerState = { Name: "Ren", Kills: 4 };
+const PlayerState = { Name: "Ren", Kills: 4 };
 
 function GetPlayerLabel() {
 	return `${this.Name}: ${this.Kills}`;
@@ -164,39 +166,41 @@ function GetPlayerScore() {
 	return this.Kills * 10;
 }
 
-const g_LabelCachedProperty = new CachedProperty(GetPlayerLabel);
-const g_ScoreCachedProperty = new CachedProperty(GetPlayerScore);
+const LabelCachedProperty = new CachedProperty(GetPlayerLabel);
+const ScoreCachedProperty = new CachedProperty(GetPlayerScore);
 
-g_LabelCachedProperty.GetCachedValue(g_PlayerState);
-g_ScoreCachedProperty.GetCachedValue(g_PlayerState);
+LabelCachedProperty.GetCachedValue(PlayerState);
+ScoreCachedProperty.GetCachedValue(PlayerState);
 
-g_PlayerState.Kills = 5;
+PlayerState.Kills = 5;
 
-const g_unCacheDeletionCount = ClearAllCachedProperties(g_PlayerState);
-console.log(`Successful cache deletions (including absent keys): ${g_unCacheDeletionCount}; score is now ${g_ScoreCachedProperty.GetCachedValue(g_PlayerState)}.`);
+const unCacheDeletionCount = ClearAllCachedProperties(PlayerState);
+console.log(`Successful cache deletions (including absent keys): ${unCacheDeletionCount}; score is now ${ScoreCachedProperty.GetCachedValue(PlayerState)}.`);
 ```
 
 ### `ClearCachedProperty`
 
+`ClearCachedProperty(Instance, PropertyValue)` deletes the cache slot when given a `CachedProperty` instance. A string or symbol selects the exact property key to delete. The returned boolean follows JavaScript's `delete` operation, including `true` for a key that was already absent.
+
 ```js
 const { CachedProperty, ClearCachedProperty } = require("core/cache");
 
-const g_MapState = { Name: "c1m1_hotel" };
+const MapState = { Name: "c1m1_hotel" };
 
 function GetUppercaseMapName() {
 	return this.Name.toUpperCase();
 }
 
-const g_UppercaseNameCachedProperty = new CachedProperty(GetUppercaseMapName);
-console.log(g_UppercaseNameCachedProperty.GetCachedValue(g_MapState));
+const UppercaseNameCachedProperty = new CachedProperty(GetUppercaseMapName);
+console.log(UppercaseNameCachedProperty.GetCachedValue(MapState));
 
-g_MapState.Name = "c1m2_streets";
+MapState.Name = "c1m2_streets";
 
-if (!ClearCachedProperty(g_MapState, g_UppercaseNameCachedProperty)) {
+if (!ClearCachedProperty(MapState, UppercaseNameCachedProperty)) {
 	throw new Error("Unable to clear the cached uppercase map name.");
 }
 
-console.log(g_UppercaseNameCachedProperty.GetCachedValue(g_MapState));
+console.log(UppercaseNameCachedProperty.GetCachedValue(MapState));
 ```
 
 ### `ClearFunctionCaches`
@@ -204,27 +208,27 @@ console.log(g_UppercaseNameCachedProperty.GetCachedValue(g_MapState));
 ```js
 const { CacheFunctionResult, ClearFunctionCaches } = require("core/cache");
 
-let g_unCalculationCount = 0;
+let unCalculationCount = 0;
 
 function GetTeamScore() {
-	++g_unCalculationCount;
+	++unCalculationCount;
 
 	return this.SurvivorScore + this.InfectedScore;
 }
 
-const g_CalculateTeamScore = CacheFunctionResult(GetTeamScore);
-const g_TeamScores = { SurvivorScore: 620, InfectedScore: 280 };
-g_CalculateTeamScore.call(g_TeamScores);
-g_CalculateTeamScore.call(g_TeamScores);
+const CalculateTeamScore = CacheFunctionResult(GetTeamScore);
+const TeamScores = { SurvivorScore: 620, InfectedScore: 280 };
+CalculateTeamScore.call(TeamScores);
+CalculateTeamScore.call(TeamScores);
 
-const g_unClearedFunctionCacheCount = ClearFunctionCaches();
-if (g_unClearedFunctionCacheCount < 1) {
+const unClearedFunctionCacheCount = ClearFunctionCaches();
+if (unClearedFunctionCacheCount < 1) {
 	throw new Error("No function cache state was cleared.");
 }
 
-g_CalculateTeamScore.call(g_TeamScores);
+CalculateTeamScore.call(TeamScores);
 
-console.log(`Score was calculated ${g_unCalculationCount} times.`);
+console.log(`Score was calculated ${unCalculationCount} times.`);
 ```
 
 ### `MODULE_NAME`
@@ -240,22 +244,22 @@ console.log(`Cache helpers loaded from ${MODULE_NAME}.`);
 ```js
 const { CachedProperty } = require("core/cache");
 
-const g_NumericState = { Value: 10 };
+const NumericState = { Value: 10 };
 
 function GetDoubledValue() {
 	return this.Value * 2;
 }
 
-const g_DoubledValueCachedProperty = new CachedProperty(GetDoubledValue);
-console.log(g_DoubledValueCachedProperty.GetCachedValue(g_NumericState));
+const DoubledValueCachedProperty = new CachedProperty(GetDoubledValue);
+console.log(DoubledValueCachedProperty.GetCachedValue(NumericState));
 
-g_NumericState.Value = 20;
+NumericState.Value = 20;
 
-if (!g_DoubledValueCachedProperty.ClearCachedValue(g_NumericState)) {
+if (!DoubledValueCachedProperty.ClearCachedValue(NumericState)) {
 	throw new Error("Unable to clear the cached doubled value.");
 }
 
-console.log(g_DoubledValueCachedProperty.GetCachedValue(g_NumericState));
+console.log(DoubledValueCachedProperty.GetCachedValue(NumericState));
 ```
 
 ### `CachedProperty.GetPropertyDescriptor`
@@ -267,12 +271,12 @@ function GetPlayerSummary() {
 	return `${this.Players.length} connected players`;
 }
 
-const g_PlayerSummaryCachedProperty = new CachedProperty(GetPlayerSummary, { Enumerable: true });
-const g_ServerState = { Players: [1, 2, 3] };
-Object.defineProperty(g_ServerState, "Summary", g_PlayerSummaryCachedProperty.GetPropertyDescriptor());
+const PlayerSummaryCachedProperty = new CachedProperty(GetPlayerSummary, { Enumerable: true });
+const ServerState = { Players: [1, 2, 3] };
+Object.defineProperty(ServerState, "Summary", PlayerSummaryCachedProperty.GetPropertyDescriptor());
 
-console.log(Object.keys(g_ServerState).includes("Summary"));
-console.log(g_ServerState.Summary);
+console.log(Object.keys(ServerState).includes("Summary"));
+console.log(ServerState.Summary);
 ```
 
 ### `CachedProperty.GetCachedValue`
@@ -280,20 +284,20 @@ console.log(g_ServerState.Summary);
 ```js
 const { CachedProperty } = require("core/cache");
 
-let g_unReadCount = 0;
+let g_unGetterReadCount = 0;
 
 function GetPlayerName() {
-	++g_unReadCount;
+	++g_unGetterReadCount;
 
 	return this.Name;
 }
 
-const g_PlayerNameCachedProperty = new CachedProperty(GetPlayerName);
-const g_PlayerState = { Name: "Ren" };
-g_PlayerNameCachedProperty.GetCachedValue(g_PlayerState);
-g_PlayerNameCachedProperty.GetCachedValue(g_PlayerState);
+const PlayerNameCachedProperty = new CachedProperty(GetPlayerName);
+const PlayerState = { Name: "Ren" };
+PlayerNameCachedProperty.GetCachedValue(PlayerState);
+PlayerNameCachedProperty.GetCachedValue(PlayerState);
 
-console.log(`Backing getter reads: ${g_unReadCount}`);
+console.log(`Backing getter reads: ${g_unGetterReadCount}`);
 ```
 
 ### `CachedProperty.Getter`
@@ -305,9 +309,9 @@ function GetNormalizedMapName() {
 	return this.Name.toLowerCase();
 }
 
-const g_NormalizedMapNameCachedProperty = new CachedProperty(GetNormalizedMapName);
-const g_MapState = { Name: "C1M1_HOTEL" };
-console.log(g_NormalizedMapNameCachedProperty.Getter.call(g_MapState));
+const NormalizedMapNameCachedProperty = new CachedProperty(GetNormalizedMapName);
+const MapState = { Name: "C1M1_HOTEL" };
+console.log(NormalizedMapNameCachedProperty.Getter.call(MapState));
 ```
 
 ### `CachedProperty.InstallCachedProperty`
@@ -326,8 +330,8 @@ function GetTotalRoundScore() {
 	return this.SurvivorScore + this.InfectedScore;
 }
 
-const g_TotalScoreCachedProperty = new CachedProperty(GetTotalRoundScore, { Name: "TotalScore" });
-g_TotalScoreCachedProperty.InstallCachedProperty(RoundResult.prototype);
+const TotalScoreCachedProperty = new CachedProperty(GetTotalRoundScore, { Name: "TotalScore" });
+TotalScoreCachedProperty.InstallCachedProperty(RoundResult.prototype);
 
 console.log(new RoundResult(620, 280).TotalScore);
 ```
@@ -347,9 +351,9 @@ class TeamState {
 	}
 }
 
-const g_OriginalDescriptor = Object.getOwnPropertyDescriptor(TeamState.prototype, "PlayerCount");
-const g_PlayerCountCachedProperty = CachedProperty.WrapPropertyDescriptor(g_OriginalDescriptor, { Name: "PlayerCount" });
-g_PlayerCountCachedProperty.InstallCachedProperty(TeamState.prototype);
+const OriginalDescriptor = Object.getOwnPropertyDescriptor(TeamState.prototype, "PlayerCount");
+const PlayerCountCachedProperty = CachedProperty.WrapPropertyDescriptor(OriginalDescriptor, { Name: "PlayerCount" });
+PlayerCountCachedProperty.InstallCachedProperty(TeamState.prototype);
 
 console.log(new TeamState([1, 2, 3, 4]).PlayerCount);
 ```
@@ -363,8 +367,13 @@ function GetSummaryValue() {
 	return this.Value;
 }
 
-const g_SummaryCachedProperty = new CachedProperty(GetSummaryValue, { Name: "Summary", Enumerable: true, Configurable: false });
-console.log({ Name: g_SummaryCachedProperty.Name, CacheKeyType: typeof g_SummaryCachedProperty.CacheKey, Enumerable: g_SummaryCachedProperty.Enumerable, Configurable: g_SummaryCachedProperty.Configurable });
+const SummaryCachedProperty = new CachedProperty(GetSummaryValue, { Name: "Summary", Enumerable: true, Configurable: false });
+console.log({
+	Name: SummaryCachedProperty.Name,
+	CacheKeyType: typeof SummaryCachedProperty.CacheKey,
+	Enumerable: SummaryCachedProperty.Enumerable,
+	Configurable: SummaryCachedProperty.Configurable,
+});
 ```
 
 ## Safe use
@@ -373,7 +382,7 @@ console.log({ Name: g_SummaryCachedProperty.Name, CacheKeyType: typeof g_Summary
 - `CacheFunctionResult()` caches one result per receiver and does not include call arguments in the cache key. Do not use it for argument-dependent results unless the first result is intentionally reused.
 - `ClearFunctionCaches()` resets every function cache created by this module, not only one wrapper.
 - `ClearAllCachedProperties()` returns the number of successful cache-key deletions across registered `CachedProperty` instances. Deleting an absent key also succeeds; the count does not measure previously stored values. An exception interrupts the operation without rolling back earlier deletions.
-- Passing a `CachedProperty` to `ClearCachedProperty()` clears its cache symbol. Passing a string or symbol deletes that direct property key instead; deleting the installed getter name does not clear its separate cached result. Cache symbols are discoverable object keys, not a privacy boundary.
+- Deleting the installed getter by name leaves its cached value under the separate symbol. Object reflection can discover cache symbols.
 - The module retains registered `CachedProperty` instances and function-cache state for its lifetime. Clearing cached results does not unregister those definitions. Create and reuse cache definitions deliberately; do not create new ones on every frame.
 - `CachedProperty` exposes writable `Getter`, `Name`, `CacheKey`, `Enumerable`, and `Configurable` properties. Configure new instances through constructor options and prefer its public methods instead of mutating metadata after installation.
 

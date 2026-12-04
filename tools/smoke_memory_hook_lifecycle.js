@@ -35,6 +35,8 @@ const g_vecProfiles = (process.platform === "win32") ? [
 
 const g_vecMethods = [
 	"MemoryHookSignature::MemoryHookSignature()",
+	"MemoryHookPostFrame::MemoryHookPostFrame()",
+	"MemoryHookRecord::MemoryHookRecord()",
 	"MemoryHookManager::MemoryHookManager()",
 	"MemoryHookManager::~MemoryHookManager()",
 	"MemoryHookManager::Shutdown()",
@@ -67,7 +69,8 @@ const g_vecWiringContracts = [
 	["MemoryHookManager::MakeHookObject(", "\"Created\", v8::Boolean::New(pIsolate, *pbRecordCreated)"],
 	["MemoryHookManager::MakeHookObject(", "if (pbRecordCreated && *pbRecordCreated && !Remove(nHookID))"],
 	["MemoryHookManager::MakeHookObject(", "SetOwnFunction(pIsolate, LocalContext, LocalObject, \"Pre\", AddHookObjectPreCallback, LocalData)"],
-	["MemoryHookManager::MakeHookObject(", "return FailHookObjectCreation();"],
+	["MemoryHookManager::MakeHookObject(", "if (pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()) {\n\t\t\treturn FailHookObjectCreation();"],
+	["MemoryHookManager::MakeHookObject(", "if (LocalObject.IsEmpty()) {\n\t\t\treturn FailHookObjectCreation();"],
 	["bool SetOwnValue(", "return LocalObject->CreateDataProperty(LocalContext, LocalPropertyName, LocalValue).FromMaybe(false);", "\t\t"],
 ];
 
@@ -177,7 +180,8 @@ function CheckWiring(strSource) {
 	MakeDispatchFailurePolicy(strSource);
 
 	const strHookObject = GetDefinition("MemoryHookManager::MakeHookObject(", "\t", strSource);
-	g_Assert.equal(strHookObject.split("return FailHookObjectCreation();").length - 1, g_unHookObjectPropertyFailurePathCount, "Every hook result property failure releases only a newly created record");
+	const vecHookObjectPropertyFailures = strHookObject.match(/^[\t ]*if \((?:pbRecordCreated && )?!SetOwn(?:Value|Function)\([^\n]*\)\) \{\n[\t ]*return FailHookObjectCreation\(\);/gm);
+	g_Assert.equal(vecHookObjectPropertyFailures?.length ?? 0, g_unHookObjectPropertyFailurePathCount, "Every hook result property failure releases only a newly created record");
 
 	const strCreateFunction = GetDefinition("MemoryHookManager::CreateFunction(", "\t", strSource);
 	const nThunkOwnerIndex = strCreateFunction.indexOf("pThunkOwner =");

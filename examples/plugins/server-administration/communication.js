@@ -8,7 +8,7 @@ const { CreateConVar } = require("cvars");
 const { EmitSound, IsSoundPrecached, PrecacheSound, SOUND_FROM_LOCAL_PLAYER } = require("engines/sound");
 const { DoesFileExist } = require("filesystem");
 const { GetAllPlayers } = require("filters/players");
-const { TickDelay } = require("listeners/tick");
+const { Delay } = require("listeners/tick");
 const { SimpleESCMenu } = require("menus/esc");
 const { GetPlayerMenuQueue } = require("menus/queue");
 const { SimpleRadioMenu } = require("menus/radio");
@@ -17,14 +17,10 @@ const { DialogNotification } = require("messages/dialog");
 const { GetUserIDFromIndex } = require("players/helpers");
 const { MuteManager } = require("players/voice");
 const { CommandFailure, CommandUsage, GetFailureMessage, LocalizedLabel, Phrase, RenderPhrase, Translate } = require("./translations");
-const { DefineCommand, HasPermission, ReadChatText, Reply, RequireCurrentPlayer, RequireTargets } = require("./administration");
+const { DefineCommand, GetTargetUserID, HasPermission, ReadChatText, RememberTargetUserIDs, Reply, RequireCurrentPlayer, RequireTargets } = require("./administration");
 const { AllowsAdminSounds } = require("./client-preferences");
 const { PlayMenuSound } = require("./menu-sounds");
 
-const g_mapGaggedPlayers = new Map();
-const g_mapMutedPlayers = new Map();
-const g_mapAnnouncementPanels = new Map();
-const g_MuteManager = new MuteManager();
 const g_unAnnouncementSeconds = 10;
 const g_ActivityFlags = Object.freeze({ Public: 0x01, PublicNames: 0x02, Administrators: 0x04, AdministratorNames: 0x08, AlwaysShowNames: 0x10 });
 const g_HUDAnnouncementColor = Object.freeze({ Red: 0, Green: 255, Blue: 127, Alpha: 255 });
@@ -43,6 +39,11 @@ const g_mapNotificationColors = new Map([
 	["violet", [128, 0, 255]],
 	["lightblue", [0, 128, 255]],
 ]);
+
+const g_mapGaggedPlayers = new Map();
+const g_mapMutedPlayers = new Map();
+const g_mapAnnouncementPanels = new Map();
+const g_MuteManager = new MuteManager();
 let g_AdminChatMode = null;
 let g_ShowActivity = null;
 
@@ -50,8 +51,8 @@ function GetHumanIndexes() {
 	return GetAllPlayers().filter((Target) => Target.Connected && !Target.FakeClient).map((Target) => Target.Index);
 }
 
-function SendMessage(vecRecipients, Message) {
-	if ((vecRecipients.length > 0) && !SendUserMessageValue(vecRecipients, Message)) {
+function SendMessage(vecRecipientIndexes, Message) {
+	if ((vecRecipientIndexes.length > 0) && !SendUserMessageValue(vecRecipientIndexes, Message)) {
 		throw CommandFailure("MessageUnavailable", "The selected game could not display this message.");
 	}
 }
@@ -65,13 +66,13 @@ function CreateChatMessage(strMessage) {
 function SendLocalizedMessage(vecRecipientIndexes, Render, CreateMessage, Send = SendMessage) {
 	const mapRecipientsByMessage = new Map();
 
-	for (const unIndex of vecRecipientIndexes) {
-		const strMessage = Render(unIndex);
+	for (const unRecipientIndex of vecRecipientIndexes) {
+		const strMessage = Render(unRecipientIndex);
 		if (!mapRecipientsByMessage.has(strMessage)) {
 			mapRecipientsByMessage.set(strMessage, []);
 		}
 
-		mapRecipientsByMessage.get(strMessage).push(unIndex);
+		mapRecipientsByMessage.get(strMessage).push(unRecipientIndex);
 	}
 
 	const vecFailures = [];
@@ -90,7 +91,11 @@ function SendLocalizedMessage(vecRecipientIndexes, Render, CreateMessage, Send =
 }
 
 function Broadcast(Message, unExcludedIndex = 0) {
-	SendLocalizedMessage(GetHumanIndexes().filter((unIndex) => unIndex !== unExcludedIndex), (unIndex) => RenderPhrase(unIndex, Message), (strMessage) => CreateChatMessage(`[SourceJS] ${strMessage}`));
+	const vecRecipientIndexes = GetHumanIndexes().filter((unRecipientIndex) => unRecipientIndex !== unExcludedIndex);
+	SendLocalizedMessage(
+		vecRecipientIndexes,
+		(unRecipientIndex) => RenderPhrase(unRecipientIndex, Message),
+		(strMessage) => CreateChatMessage(`[SourceJS] ${strMessage}`));
 }
 
 function RequireMessage(vecArguments) {
@@ -124,14 +129,17 @@ function ReapplyCommunicationMutes(unClientIndex = null) {
 
 	const vecPlayers = GetAllPlayers().filter((Player) => Player.Connected && !Player.FakeClient);
 	const vecReceivers = (unClientIndex === null) ? vecPlayers : vecPlayers.filter((Player) => Player.Index === unClientIndex);
+	RememberTargetUserIDs(vecPlayers);
 
 	for (const Target of vecPlayers) {
-		if (g_mapMutedPlayers.get(Target.Index) !== Target.UserID) {
+		if (g_mapMutedPlayers.get(Target.Index) !== GetTargetUserID(Target)) {
 			continue;
 		}
 
 		for (const Receiver of vecReceivers) {
-			if ((Receiver.Index === Target.Index) || (GetUserIDFromIndex(Target.Index) !== Target.UserID) || (GetUserIDFromIndex(Receiver.Index) !== Receiver.UserID)) {
+			if ((Receiver.Index === Target.Index)
+				|| (GetUserIDFromIndex(Target.Index) !== GetTargetUserID(Target))
+				|| (GetUserIDFromIndex(Receiver.Index) !== GetTargetUserID(Receiver))) {
 				continue;
 			}
 
@@ -140,7 +148,7 @@ function ReapplyCommunicationMutes(unClientIndex = null) {
 					throw new Error("Voice backend rejected the mute.");
 				}
 			} catch (Failure) {
-				LogWarning(`Could not reapply voice mute for #${Target.UserID} and listener #${Receiver.UserID}: ${Failure?.message ?? "unknown error"}`);
+				LogWarning(`Could not reapply voice mute for #${GetTargetUserID(Target)} and listener #${GetTargetUserID(Receiver)}: ${Failure?.message ?? "unknown error"}`);
 			}
 		}
 	}
@@ -153,10 +161,29 @@ function ResetCommunication() {
 }
 
 function CloseAnnouncementPanel(Menu) {
-	const Delay = g_mapAnnouncementPanels.get(Menu);
+	const DelayInstance = g_mapAnnouncementPanels.get(Menu);
 	g_mapAnnouncementPanels.delete(Menu);
-	Delay?.DisposeTickDelay();
-	Menu.CloseMenu();
+
+	const vecFailures = [];
+	try {
+		DelayInstance?.DisposeDelay();
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
+
+	try {
+		Menu.CloseMenu();
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
+
+	if (vecFailures.length === 1) {
+		throw vecFailures[0];
+	}
+
+	if (vecFailures.length > 1) {
+		throw new AggregateError(vecFailures, "Could not release the announcement panel and its delay.");
+	}
 }
 
 function ClearAnnouncementPanels() {
@@ -186,7 +213,7 @@ function CreateCommunicationCommand(strName, bUpdateChat, bUpdateVoice, bSuppres
 		}
 
 		const vecTargets = RequireTargets(unClientIndex, vecArguments[0], true, true, (Player) => Player.Connected && !Player.FakeClient);
-		const vecReceivers = bUpdateVoice ? GetHumanIndexes() : [];
+		const vecReceiverIndexes = bUpdateVoice ? GetHumanIndexes() : [];
 		let unChanged = 0;
 
 		for (const Target of vecTargets) {
@@ -194,13 +221,15 @@ function CreateCommunicationCommand(strName, bUpdateChat, bUpdateVoice, bSuppres
 			const State = GetCommunicationState(Target);
 			const bChangeVoice = bUpdateVoice && (State.Muted !== bSuppress);
 			const bChangeChat = bUpdateChat && (State.Gagged !== bSuppress);
+
 			if (bChangeVoice) {
 				if (bSuppress) {
-					if (!g_MuteManager.MutePlayer(Target.Index, vecReceivers.filter((unReceiverIndex) => unReceiverIndex !== Target.Index))) {
+					const vecOtherReceiverIndexes = vecReceiverIndexes.filter((unReceiverIndex) => unReceiverIndex !== Target.Index);
+					if (!g_MuteManager.MutePlayer(Target.Index, vecOtherReceiverIndexes)) {
 						throw CommandFailure("CommandFailed", `Could not mute ${Target.Name}.`);
 					}
 
-					g_mapMutedPlayers.set(Target.Index, Target.UserID);
+					g_mapMutedPlayers.set(Target.Index, GetTargetUserID(Target));
 				} else {
 					if (!g_MuteManager.UnmutePlayer(Target.Index)) {
 						throw CommandFailure("CommandFailed", `Could not unmute ${Target.Name}.`);
@@ -212,7 +241,7 @@ function CreateCommunicationCommand(strName, bUpdateChat, bUpdateVoice, bSuppres
 
 			if (bChangeChat) {
 				if (bSuppress) {
-					g_mapGaggedPlayers.set(Target.Index, Target.UserID);
+					g_mapGaggedPlayers.set(Target.Index, GetTargetUserID(Target));
 				} else {
 					g_mapGaggedPlayers.delete(Target.Index);
 				}
@@ -220,7 +249,7 @@ function CreateCommunicationCommand(strName, bUpdateChat, bUpdateVoice, bSuppres
 
 			if (bChangeVoice || bChangeChat) {
 				++unChanged;
-				LogInfo(`Communication: Action=${strName} ClientIndex=${unClientIndex} TargetUserID=${Target.UserID}`);
+				LogInfo(`Communication: Action=${strName} ClientIndex=${unClientIndex} TargetUserID=${GetTargetUserID(Target)}`);
 			}
 		}
 
@@ -237,14 +266,14 @@ function GetMessageAuthor(unClientIndex) {
 }
 
 function GetAnnouncementRecipients(unClientIndex, Author = GetMessageAuthor(unClientIndex), bAdminActivity = false) {
-	const vecRecipients = GetHumanIndexes();
+	const vecRecipientIndexes = GetHumanIndexes();
 	const unFlags = Number(g_ShowActivity.Value);
 	const unPublicNameFlags = g_ActivityFlags.Public | g_ActivityFlags.PublicNames;
 	const unAdminNameFlags = g_ActivityFlags.Administrators | g_ActivityFlags.AdministratorNames;
 	const vecNamed = [];
 	const vecAnonymous = [];
 
-	for (const unRecipientIndex of vecRecipients) {
+	for (const unRecipientIndex of vecRecipientIndexes) {
 		const bNameOverride = ((unFlags & g_ActivityFlags.AlwaysShowNames) !== 0) && HasPermission(unRecipientIndex, "activity.seenames");
 		const bAdministrator = HasPermission(unRecipientIndex, "admin") || HasPermission(unRecipientIndex, "chat");
 		const unAudienceFlag = bAdministrator ? g_ActivityFlags.Administrators : g_ActivityFlags.Public;
@@ -266,7 +295,10 @@ function ReportAdminActivity(unClientIndex, Author, Message) {
 	try {
 		for (const [VisibleAuthor, vecRecipients] of GetAnnouncementRecipients(unClientIndex, Author, true)) {
 			try {
-				SendLocalizedMessage(vecRecipients, (unIndex) => `[SourceJS] ${RenderPhrase(unIndex, VisibleAuthor)}: ${RenderPhrase(unIndex, Message)}`, CreateChatMessage);
+				SendLocalizedMessage(
+					vecRecipients,
+					(unRecipientIndex) => `[SourceJS] ${RenderPhrase(unRecipientIndex, VisibleAuthor)}: ${RenderPhrase(unRecipientIndex, Message)}`,
+					CreateChatMessage);
 			} catch (Failure) {
 				LogWarning(`Could not deliver administrator activity: ${Failure?.message ?? "unknown error"}`);
 			}
@@ -285,9 +317,13 @@ function SendPrivateMessage(unClientIndex, vecArguments) {
 
 	const strMessage = RequireMessage(vecArguments.slice(1));
 	const Author = GetMessageAuthor(unClientIndex);
-	const Render = (unIndex) => `[${Translate(unIndex, "PrivateTo", "Private to {Player}", { Player: Target.Name })}] ${RenderPhrase(unIndex, Author)}: ${strMessage}`;
-	const vecRecipients = ((unClientIndex === 0) || (unClientIndex === Target.Index)) ? [Target.Index] : [Target.Index, unClientIndex];
-	SendLocalizedMessage(vecRecipients, Render, CreateChatMessage);
+	const Render = (unRecipientIndex) => {
+		const strCaption = Translate(unRecipientIndex, "PrivateTo", "Private to {Player}", { Player: Target.Name });
+
+		return `[${strCaption}] ${RenderPhrase(unRecipientIndex, Author)}: ${strMessage}`;
+	};
+	const vecRecipientIndexes = ((unClientIndex === 0) || (unClientIndex === Target.Index)) ? [Target.Index] : [Target.Index, unClientIndex];
+	SendLocalizedMessage(vecRecipientIndexes, Render, CreateChatMessage);
 
 	return (unClientIndex === 0) ? Render : undefined;
 }
@@ -295,9 +331,15 @@ function SendPrivateMessage(unClientIndex, vecArguments) {
 function SendAdminChat(unClientIndex, vecArguments) {
 	const strMessage = RequireMessage(vecArguments);
 	const bFromAdmin = HasPermission(unClientIndex, "chat");
-	const vecRecipients = GetHumanIndexes().filter((unIndex) => (unIndex === unClientIndex) || HasPermission(unIndex, "chat"));
+	const vecRecipientIndexes = GetHumanIndexes().filter((unRecipientIndex) => (unRecipientIndex === unClientIndex) || HasPermission(unRecipientIndex, "chat"));
 	const Author = GetMessageAuthor(unClientIndex);
-	SendLocalizedMessage(vecRecipients, (unIndex) => `[${Translate(unIndex, bFromAdmin ? "Admins" : "ToAdmins", bFromAdmin ? "Admins" : "To admins")}] ${RenderPhrase(unIndex, Author)}: ${strMessage}`, CreateChatMessage);
+	const Render = (unRecipientIndex) => {
+		const strCaption = Translate(unRecipientIndex, bFromAdmin ? "Admins" : "ToAdmins", bFromAdmin ? "Admins" : "To admins");
+
+		return `[${strCaption}] ${RenderPhrase(unRecipientIndex, Author)}: ${strMessage}`;
+	};
+
+	SendLocalizedMessage(vecRecipientIndexes, Render, CreateChatMessage);
 }
 
 function SendPublicChat(unClientIndex, vecArguments) {
@@ -345,10 +387,8 @@ function FilterAdminChatShortcut(Invocation) {
 
 		if (bPrivate) {
 			SendPrivateMessage(unClientIndex, [...new Tokenizer(strText.slice(2))]);
-
 		} else if (bCenter) {
 			SendCenterAnnouncement(unClientIndex, [strText.slice(3)]);
-
 		} else {
 			SendPublicChat(unClientIndex, [strText.slice(1)]);
 		}
@@ -366,7 +406,10 @@ function SendHUDAnnouncement(unClientIndex, vecArguments) {
 	}
 
 	for (const [Author, vecRecipients] of GetAnnouncementRecipients(unClientIndex)) {
-		SendLocalizedMessage(vecRecipients, (unIndex) => `${RenderPhrase(unIndex, Author)}: ${strMessage}`, (strText) => new HUDMessage(strText, { X: -1, Y: 0.25, HoldTime: 3, PrimaryColor: g_HUDAnnouncementColor, Effect: 1 }));
+		SendLocalizedMessage(
+			vecRecipients,
+			(unRecipientIndex) => `${RenderPhrase(unRecipientIndex, Author)}: ${strMessage}`,
+			(strText) => new HUDMessage(strText, { X: -1, Y: 0.25, HoldTime: 3, PrimaryColor: g_HUDAnnouncementColor, Effect: 1 }));
 	}
 }
 
@@ -388,16 +431,27 @@ function SendTopLeftAnnouncement(unClientIndex, vecArguments) {
 	const Color = { Red: unRed, Green: unGreen, Blue: unBlue, Alpha: 255 };
 
 	for (const [Author, vecRecipients] of GetAnnouncementRecipients(unClientIndex)) {
-		SendLocalizedMessage(vecRecipients, (unIndex) => `${RenderPhrase(unIndex, Author)}: ${strMessage}`, (strText) => new DialogNotification(strText, { Color, Time: g_unAnnouncementSeconds }), (vecTargetIndexes, Message) => {
-			if (!Message.SendMessage(vecTargetIndexes)) {
-				throw CommandFailure("MessageUnavailable", "The selected game could not display the top-left notification.");
-			}
-		});
+		SendLocalizedMessage(
+			vecRecipients,
+			(unRecipientIndex) => `${RenderPhrase(unRecipientIndex, Author)}: ${strMessage}`,
+			(strText) => new DialogNotification(strText, { Color, Time: g_unAnnouncementSeconds }),
+			(vecTargetIndexes, Message) => {
+				if (!Message.SendMessage(vecTargetIndexes)) {
+					throw CommandFailure("MessageUnavailable", "The selected game could not display the top-left notification.");
+				}
+			});
 	}
 }
 
 function SendAnnouncementPanel(Author, strMessage, vecRecipients) {
-	const Options = { Title: (unIndex) => `${RenderPhrase(unIndex, Author)}:`, Description: strMessage, Timeout: g_unAnnouncementSeconds, CloseText: (unClientIndex) => Translate(unClientIndex, "Close", "Dismiss"), Fill: false, InteractionCallback: PlayMenuSound };
+	const Options = {
+		Title: (unRecipientIndex) => `${RenderPhrase(unRecipientIndex, Author)}:`,
+		Description: strMessage,
+		Timeout: g_unAnnouncementSeconds,
+		CloseText: (unRecipientIndex) => Translate(unRecipientIndex, "Close", "Dismiss"),
+		Fill: false,
+		InteractionCallback: PlayMenuSound,
+	};
 	const Menu = (GetUserMessageIndex("ShowMenu") >= 0) ? new SimpleRadioMenu(Options) : new SimpleESCMenu(Options);
 	Menu.UseTextDialogFallback = false;
 	let unDeliveredCount = 0;
@@ -424,8 +478,8 @@ function SendAnnouncementPanel(Author, strMessage, vecRecipients) {
 			throw CommandFailure("MessageUnavailable", "The selected game could not display the announcement panel.");
 		}
 
-		const Delay = new TickDelay(g_unAnnouncementSeconds, () => CloseAnnouncementPanel(Menu), [], true);
-		g_mapAnnouncementPanels.set(Menu, Delay);
+		const DelayTimer = new Delay(g_unAnnouncementSeconds, () => CloseAnnouncementPanel(Menu), [], true);
+		g_mapAnnouncementPanels.set(Menu, DelayTimer);
 	} catch (Failure) {
 		try {
 			CloseAnnouncementPanel(Menu);
@@ -461,7 +515,8 @@ function PlayAdminSound(unClientIndex, vecArguments) {
 	const [strTarget, strPath] = vecArguments;
 	const strSample = strPath.replaceAll("\\", "/").replace(/^sound\//i, "");
 	const bFile = /^(?:[a-z0-9_-]+(?: [a-z0-9_-]+)*\/)*[a-z0-9_-]+(?: [a-z0-9_-]+)*\.(wav|mp3)$/i.test(strSample);
-	const bSoundEvent = !/\.(wav|mp3)$/i.test(strPath) && /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/i.test(strPath) && (strPath.length <= unMaximumSoundEventLength);
+	const bSoundEvent = !/\.(wav|mp3)$/i.test(strPath)
+		&& /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/i.test(strPath) && (strPath.length <= unMaximumSoundEventLength);
 	if (!bFile && !bSoundEvent) {
 		throw CommandFailure("InvalidInput", "Specify a relative .wav or .mp3 path within the sound directory, or a sound event name.");
 	}
@@ -492,7 +547,8 @@ function PlayAdminSound(unClientIndex, vecArguments) {
 
 		try {
 			const Player = RequireCurrentPlayer(Target);
-			if (Player.FakeClient || !AllowsAdminSounds(Player.NetworkID) || ((Player.Index !== unClientIndex) && HasPermission(Player.Index, "immunity") && !HasPermission(unClientIndex, "targetimmune"))) {
+			if (Player.FakeClient || !AllowsAdminSounds(Player.NetworkID)
+				|| ((Player.Index !== unClientIndex) && HasPermission(Player.Index, "immunity") && !HasPermission(unClientIndex, "targetimmune"))) {
 				continue;
 			}
 
@@ -503,7 +559,7 @@ function PlayAdminSound(unClientIndex, vecArguments) {
 				++unSubmittedCount;
 			}
 		} catch (Failure) {
-			LogWarning(`Could not submit admin sound for #${Target.UserID}: ${Failure?.message ?? "unknown error"}`);
+			LogWarning(`Could not submit admin sound for #${GetTargetUserID(Target)}: ${Failure?.message ?? "unknown error"}`);
 		}
 	}
 
@@ -512,6 +568,7 @@ function PlayAdminSound(unClientIndex, vecArguments) {
 	}
 
 	LogInfo(`PlayAdminSound: UserID=${nUserID} Sample=${strSample} Recipients=${unSubmittedCount}`);
+
 	const strRecipientCount = `${unSubmittedCount} ${(unSubmittedCount === 1) ? "player" : "players"}`;
 	ReportAdminActivity(unClientIndex, Author, (unIndex) => {
 		const strFallback = `Submitted a sound to ${strRecipientCount}.`;
@@ -533,6 +590,7 @@ function RegisterCommunicationCommands() {
 	DefineCommand("unmute", "chat", "<target>", CreateCommunicationCommand("unmute", false, true, false));
 	DefineCommand("silence", "chat", "<target>", CreateCommunicationCommand("silence", true, true, true));
 	DefineCommand("unsilence", "chat", "<target>", CreateCommunicationCommand("unsilence", true, true, false));
+
 	DefineCommand("say", "chat", "<message>", SendPublicChat);
 	DefineCommand("chat", "chat", "<message>", SendAdminChat);
 	DefineCommand("csay", "chat", "<message>", SendCenterAnnouncement);
@@ -541,6 +599,7 @@ function RegisterCommunicationCommands() {
 	DefineCommand("msay", "chat", "<message>", SendPanelAnnouncement);
 	DefineCommand("tsay", "chat", "[color] <message>", SendTopLeftAnnouncement);
 	DefineCommand("psay", "chat", "<target> <message>", SendPrivateMessage);
+
 	DefineCommand("play", "admin", "<target> <sound file or event>", PlayAdminSound);
 }
 

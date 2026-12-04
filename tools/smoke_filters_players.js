@@ -182,21 +182,16 @@ const g_NativePlayers = {
 
 const g_NativePlayerFilters = {
 	GetAllPlayers() {
-		g_Assert.strictEqual(this, g_NativePlayerFilters);
 		g_unNativeAllPlayerScanCount++;
 
 		return GetNativeConnectedPlayers();
 	},
 
 	GetBotPlayers() {
-		g_Assert.strictEqual(this, g_NativePlayerFilters);
-
 		return GetNativeConnectedPlayers().filter((Player) => Player.FakeClient);
 	},
 
 	GetPlayersByTeam(TeamValue = null) {
-		g_Assert.strictEqual(this, g_NativePlayerFilters);
-
 		const nTeamNumber = ResolveTeamNumber(TeamValue);
 		const vecPlayers = GetNativeConnectedPlayers();
 
@@ -204,8 +199,6 @@ const g_NativePlayerFilters = {
 	},
 
 	GetHumanPlayers() {
-		g_Assert.strictEqual(this, g_NativePlayerFilters);
-
 		return GetNativeConnectedPlayers().filter((Player) => !Player.FakeClient);
 	},
 };
@@ -265,10 +258,10 @@ function VerifyNativePlayerFilterDocumentationContracts(strDocumentation) {
 
 	g_Assert(nDurationCommit < strBan.indexOf("ReadEntityIndex("));
 	g_Assert.match(strBan, /CallbackInformation\[kKickArgumentIndex\]->IsBoolean\(\)/);
-	g_Assert.match(strBan, /CallbackInformation\[kWriteBanArgumentIndex\]->IsBoolean\(\)/);
+	g_Assert.match(strBan, /CallbackInformation\[kWriteBanListArgumentIndex\]->IsBoolean\(\)/);
 	g_Assert.match(strIntegerArgument, /LocalValue->Int32Value\(LocalContext\)/);
 	g_Assert.doesNotMatch(strIntegerArgument, /IsInt32\(|IsNumber\(|std::isfinite|std::floor/);
-	g_Assert(strDocumentation.includes("BanPlayer(nBanDuration?, bKickPlayer?, bWriteBanList?)"));
+	g_Assert(strDocumentation.includes("Ban(nBanDuration?, bKickPlayer?, bWriteBanList?)"));
 	g_Assert(strDocumentation.includes("primitive number"));
 	g_Assert(strDocumentation.includes("2147483647"));
 	g_Assert(!strDocumentation.includes("duration-conversion limitation"));
@@ -278,6 +271,8 @@ function VerifyNativePlayerFilterDocumentationContracts(strDocumentation) {
 	const strTeamLookup = ReadNativeFunction(strSource, "std::string MakeTeamLookupName(");
 	const strPlayersByTeam = ReadNativeFunction(strSource, "void GetPlayersByTeamCallback(");
 	const strPlayersArray = ReadNativeFunction(strSource, "v8::Local<v8::Array> MakePlayersArray(");
+	const strMakePlayerObject = ReadNativeFunction(strSource, "v8::Local<v8::Object> MakePlayerObject(");
+	const strPlayerLiveProperty = ReadNativeFunction(strSource, "void PlayerGetLivePropertyCallback(");
 	g_Assert.match(strTeamValue, /!LocalValue->IsInt32\(\)/);
 	g_Assert.match(strTeamValue, /GetTeamNumberFromAlias\(/);
 	g_Assert.match(strTeamAlias, /MakeTeamLookupName\(strAlias\)/);
@@ -286,6 +281,17 @@ function VerifyNativePlayerFilterDocumentationContracts(strDocumentation) {
 	g_Assert.match(strTeamLookup, /\(chCharacter != '_'\) && \(chCharacter != '-'\) && \(chCharacter != ' '\)/);
 	g_Assert.match(strPlayersByTeam, /MakePlayersArray\([^\n]+PlayerFakeClientFilter::ANY\)/);
 	g_Assert.match(strPlayersArray, /\(nTeamIndex >= 0\) && \(pPlayerInformation->GetTeamIndex\(\) != nTeamIndex\)/);
+	g_Assert.match(strMakePlayerObject, /if \(!CanCachePlayerBlueprint\(nEntityIndex\)\) \{\s*return BuildPlayerObject\([^\n]+LiveRecordMode::FRESH,/);
+	g_Assert.match(strPlayersArray, /if \(!bMethodNamesPrepared && !CanCachePlayerBlueprint\(nEntityIndex\)\) \{\s*arrEntityMethodNames = MakeEntityRecordMethodNames\(pIsolate\);\s*arrPlayerMethodNames = MakePlayerRecordMethodNames\(pIsolate\);\s*bMethodNamesPrepared = true;\s*\}\s*v8::HandleScope PlayerHandleScope\(pIsolate\);/);
+	g_Assert.match(strPlayersArray, /MakePlayerObject\(pIsolate, LocalContext, nEntityIndex, bMethodNamesPrepared \? &arrEntityMethodNames : nullptr, bMethodNamesPrepared \? &arrPlayerMethodNames : nullptr\);/);
+	g_Assert.match(strMakePlayerObject, /BuildLiveRecordFromBlueprint\(pIsolate, LocalContext, nEntityIndex, LiveRecordContextSlot::PLAYER, BuildRecord\)/);
+	for (const strExport of ["GetAllPlayers", "GetHumanPlayers", "GetBotPlayers", "GetPlayersByTeam"]) {
+		g_Assert.ok(strSource.includes(`SetFunction(pIsolate, LocalContext, LocalFiltersPlayersModule, "${strExport}", ${strExport}Callback, LocalRuntimeData)`));
+	}
+
+	g_Assert.equal((strPlayerLiveProperty.match(/IsRealConnectedPlayer\(\)/g) ?? []).length, 2);
+	g_Assert.match(strPlayerLiveProperty, /case PlayerLiveProperty::RemoteAddress:[\s\S]+?pEngineServer && IsRealConnectedPlayer\(\)/);
+	g_Assert.match(strPlayerLiveProperty, /case PlayerLiveProperty::Language:\s*PropertyCallbackInformation\.GetReturnValue\(\)\.Set\(MakeString\(pIsolate, IsRealConnectedPlayer\(\)/);
 }
 
 function VerifyNativeTeamSelectorAlignment(Filters) {
@@ -536,7 +542,7 @@ try {
 	g_Assert.throws(() => g_Filters.GetPlayersByTeam(g_nMinimumTeamNumber - 1), /signed 32-bit/);
 	g_Assert.throws(() => g_Filters.GetPlayersByTeam(1.5), /signed 32-bit/);
 
-	const g_vecPlayerSnapshotFields = [
+	const g_vecPlayerFields = [
 		"Connected",
 		"Dead",
 		"FakeClient",
@@ -545,65 +551,53 @@ try {
 		"Frags",
 		"Health",
 		"MaximumHealth",
-		"TeamNumber",
+		"Team",
 		"UserID",
 		"Language",
-		"ModelName",
+		"Model",
 		"Name",
 		"NetworkID",
 		"RemoteAddress",
-		"WeaponName",
+		"Weapon",
 		"Index",
 		"Origin",
 	];
-	const g_vecPlayerSnapshotMethods = [
-		"BanPlayer",
-		"ChangePlayerTeam",
+	const g_vecPlayerMethods = [
+		"Ban",
+		"ChangeTeam",
 		"ExecuteClientCommand",
-		"GivePlayerNamedItem",
-		"KickPlayer",
-		"SayPlayerMessage",
-		"SayPlayerTeamMessage",
-		"SetPlayerName",
-		"SlayPlayer",
+		"GiveNamedItem",
+		"Kick",
+		"Say",
+		"SayTeam",
+		"SetName",
+		"Slay",
 	];
 	const g_FirstPlayer = g_Filters.GetAllPlayers()[0];
-	for (const strFieldName of g_vecPlayerSnapshotFields) {
-		g_Assert.equal(Object.hasOwn(g_FirstPlayer, strFieldName), true, `compact Player must expose ${strFieldName}`);
+	g_Assert.strictEqual(g_FirstPlayer, g_vecLastNativeScanPlayers[0], "filters must return the original native Player");
+	for (const strFieldName of g_vecPlayerFields) {
+		g_Assert.equal(Object.hasOwn(g_FirstPlayer, strFieldName), true, `Player must expose ${strFieldName}`);
 	}
 
-	for (const strMethodName of g_vecPlayerSnapshotMethods) {
-		g_Assert.equal(typeof g_FirstPlayer[strMethodName], "function", `compact Player must expose ${strMethodName}()`);
+	for (const strMethodName of g_vecPlayerMethods) {
+		g_Assert.equal(typeof g_FirstPlayer[strMethodName], "function", `Player must expose ${strMethodName}()`);
 		g_FirstPlayer[strMethodName]("receiver-check");
 	}
 
 	g_Assert.equal(g_FirstPlayer.Name, "Ren");
-	g_Assert.equal(g_FirstPlayer.ModelName, "models/player/ren.mdl");
-	g_Assert.equal(g_FirstPlayer.WeaponName, "weapon_smg");
-	g_Assert.equal(g_FirstPlayer.TeamNumber, 2);
+	g_Assert.equal(g_FirstPlayer.Model, "models/player/ren.mdl");
+	g_Assert.equal(g_FirstPlayer.Weapon, "weapon_smg");
+	g_Assert.equal(g_FirstPlayer.Team, 2);
 	g_Assert.equal(g_FirstPlayer.Deaths, 1);
 	g_Assert.equal(g_FirstPlayer.Frags, 4);
 	g_Assert.deepEqual(g_FirstPlayer.Origin, { X: 10, Y: 20, Z: 64 });
-	g_Assert.deepEqual(Object.keys(g_FirstPlayer).sort(), [...g_vecPlayerSnapshotFields, ...g_vecPlayerSnapshotMethods].sort());
-	g_Assert.equal(g_vecPlayerMethodCalls.length, g_vecPlayerSnapshotMethods.length);
+	g_Assert.deepEqual(Object.keys(g_FirstPlayer).sort(), [...g_vecPlayerFields, ...g_vecPlayerMethods].sort());
+	g_Assert.equal(g_vecPlayerMethodCalls.length, g_vecPlayerMethods.length);
 	g_Assert.equal(g_vecPlayerMethodCalls.every((Call) => (Call.Index === 1) && (Call.Arguments[0] === "receiver-check")), true);
-
-	const g_MutableSnapshot = g_Filters.GetAllPlayers()[0];
-	const g_CapturedNativePlayer = g_vecLastNativeScanPlayers[0];
-	g_Assert.notStrictEqual(g_MutableSnapshot.Origin, g_CapturedNativePlayer.Origin);
-
-	g_MutableSnapshot.Index = 2;
-	g_MutableSnapshot.Name = "SnapshotOnly";
-	g_MutableSnapshot.Origin.X = -1;
-	g_Assert.equal(g_CapturedNativePlayer.Index, 1);
-	g_Assert.equal(g_CapturedNativePlayer.Name, "Ren");
-	g_Assert.equal(g_CapturedNativePlayer.Origin.X, 10);
-	g_Assert.equal(g_MutableSnapshot.SetPlayerName("NativeReceiverCheck"), true);
-	g_Assert.equal(g_vecPlayerMethodCalls[g_vecPlayerMethodCalls.length - 1].Index, 1, "snapshot field writes must not retarget bound methods");
 
 	g_bHasGiveNamedItem = false;
 	try {
-		g_Assert.equal(g_Filters.GetAllPlayers()[0].GivePlayerNamedItem, undefined, "native records without GiveNamedItem must produce an undefined snapshot action");
+		g_Assert.equal(g_Filters.GetAllPlayers()[0].GiveNamedItem, undefined);
 	} finally {
 		g_bHasGiveNamedItem = true;
 	}
@@ -748,7 +742,7 @@ try {
 		"UserID",
 		"NetworkID",
 		"RemoteAddress",
-		"TeamNumber",
+		"Team",
 		"Frags",
 		"Deaths",
 		"Health",
@@ -759,17 +753,17 @@ try {
 		"Free",
 		"Language",
 		"Origin",
-		"WeaponName",
-		"ModelName",
-		"SlayPlayer",
+		"Weapon",
+		"Model",
+		"Slay",
 		"ExecuteClientCommand",
-		"SetPlayerName",
-		"SayPlayerMessage",
-		"SayPlayerTeamMessage",
-		"KickPlayer",
-		"BanPlayer",
-		"ChangePlayerTeam",
-		"GivePlayerNamedItem",
+		"SetName",
+		"Say",
+		"SayTeam",
+		"Kick",
+		"Ban",
+		"ChangeTeam",
+		"GiveNamedItem",
 		"RequiredFilterNames",
 		"ExcludedFilterNames",
 		"IteratorItems",
@@ -811,7 +805,7 @@ try {
 	g_Assert.doesNotMatch(g_strDocumentation, /\bconsole\./, "Executable player-filter documentation must use typed logging.");
 
 	g_Assert.equal(g_Filters.PlayerIterator.HasFilter("Wounded"), false, "documentation filter must be unregistered");
-	g_Assert.equal(g_vecPlayerMethodCalls.slice(g_unDocumentationMethodCallStart).some((Call) => Call.Operation === "ExecuteClientCommand"), true, "documentation must execute a compact Player method");
+	g_Assert.equal(g_vecPlayerMethodCalls.slice(g_unDocumentationMethodCallStart).some((Call) => Call.Operation === "ExecuteClientCommand"), true, "documentation must execute a native Player method");
 
 	console.log("[  OK  ] filters/players contracts and documentation passed with native player doubles; SDK execution not exercised");
 } finally {

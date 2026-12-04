@@ -12,15 +12,15 @@ const g_unCommandTimeoutMilliseconds = 600_000;
 const g_strNamespaceStart = "namespace SourceJS {";
 const g_vecMutations = [
 	{ Name: "BindingIDReuse", Old: "std::uint64_t unBindingID = unLastBindingID;", New: "std::uint64_t unBindingID = 0;" },
-	{ Name: "V8ABITag", Old: " || (strV8ABI != SOURCEJS_EXTENSION_V8_ABI)", New: "" },
+	{ Name: "V8ABITag", Old: "\n\t\t\t|| (strV8ABI != SOURCEJS_EXTENSION_V8_ABI)", New: "" },
 	{ Name: "LastSelectorBoundary", Old: "unOneBasedIndex <= static_cast<unsigned long long>(m_vecExtensions.size())", New: "unOneBasedIndex < static_cast<unsigned long long>(m_vecExtensions.size())" },
-	{ Name: "StateNameValidation", Old: "Detail::ParseDisabledManagerNames(strStateJSON, vecDisabledNames, IsValidExtensionName)", New: "Detail::ParseDisabledManagerNames(strStateJSON, vecDisabledNames, [](std::string const&) { return true; })" },
-	{ Name: "StateNameUniqueness", Old: "\t\t\tif (!ContainsExtensionName(m_vecDisabledExtensionNames, strExtensionName)) {", New: "\t\t\tif (true) {" },
-	{ Name: "ManifestBinaryOverride", Old: "if (!strManifestBinary.empty())", New: "if (strManifestBinary.empty())" },
-	{ Name: "PascalManifestBinary", Old: 'ReadManifestString(PathManifest, "Binary", "")', New: 'ReadManifestString(PathManifest, "binary", "")' },
-	{ Name: "PascalManifestAutoload", Old: 'ReadManifestBoolean(PathManifest, "Autoload", true)', New: 'ReadManifestBoolean(PathManifest, "autoload", true)' },
-	{ Name: "RejectLegacyBinary", Old: 'HasLegacyControl("binary")', New: 'HasLegacyControl("obsoletebinary")' },
-	{ Name: "RejectLegacyAutoload", Old: 'HasLegacyControl("autoload")', New: 'HasLegacyControl("obsoleteautoload")' },
+	{ Name: "StateValidation", Old: "if (!Document.IsObject())", New: "if (Document.IsObject())" },
+	{ Name: "StateValue", Old: "bDisabledOut = itDisabled->value.GetBool();", New: "bDisabledOut = itDisabled == itEntry->value.MemberEnd();" },
+	{ Name: "ManifestBinaryOverride", Old: "Manifest.m_PathLoadFile.empty() ? BuildDefaultBinaryPath", New: "!Manifest.m_PathLoadFile.empty() ? BuildDefaultBinaryPath" },
+	{ Name: "PascalManifestBinary", Manifest: true, Old: 'bExtension ? "Binary" : "Entry"', New: 'bExtension ? "binary" : "Entry"' },
+	{ Name: "PascalManifestAutoload", Manifest: true, Old: 'if (strvKey == "Autoload")', New: 'if (strvKey == "autoload")' },
+	{ Name: "RejectLegacyBinary", Manifest: true, Old: 'strvKey == "binary"', New: 'strvKey == "obsoletebinary"' },
+	{ Name: "RejectLegacyAutoload", Manifest: true, Old: 'strvKey == "autoload"', New: 'strvKey == "obsoleteautoload"' },
 ];
 const g_vecProfiles = (process.platform === "win32") ? [
 	{ Name: "Win32", Arguments: ["-G", "Visual Studio 17 2022", "-A", "Win32"] },
@@ -45,7 +45,10 @@ g_Assert(["win32", "linux"].includes(process.platform), "Native registry tests r
 g_Assert(["ia32", "x64"].includes(process.arch), "Native registry tests require x86/x64 compiler profiles.");
 
 const g_strProjectRoot = g_Path.resolve(__dirname, "..");
+const g_strLoadPathSource = g_Path.join(g_strProjectRoot, "src/sourcejs/LoadPath.cpp").replace(/\\/g, "/").replace(/"/g, '\\"');
+const g_strCMakeRoot = g_strProjectRoot.replace(/\\/g, "/").replace(/"/g, '\\"');
 const g_strSource = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "src/sourcejs/ExtensionManager.cpp"), "utf8").replace(/\r\n/g, "\n");
+const g_strManifestSource = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "src/sourcejs/ManagerManifest.cpp"), "utf8").replace(/\r\n/g, "\n");
 const g_strFixture = g_FileSystem.readFileSync(g_Path.join(__dirname, "fixtures/ExtensionRegistryContracts.cpp"), "utf8").replace(/\r\n/g, "\n");
 g_Assert.equal(g_strSource.split(g_strNamespaceStart).length, 2);
 g_Assert.equal(g_strFixture.split("// SOURCEJS_EXTENSION_NAMESPACE").length, 2);
@@ -64,8 +67,9 @@ function RunCommand(strCommand, vecArguments) {
 	return Result;
 }
 
-function WriteFixture(strNamespace) {
+function WriteFixture(strNamespace, strManifestSource = g_strManifestSource) {
 	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "ExtensionRegistryContracts.cpp"), g_strFixture.replace("// SOURCEJS_EXTENSION_NAMESPACE", () => "// Generated only: extension-registry fixture with current production definitions.\n" + strNamespace));
+	g_FileSystem.writeFileSync(g_Path.join(g_strTemporaryRoot, "ManagerManifest.cpp"), strManifestSource);
 }
 
 function RunFixture(strProgram, strLibrary, strNoAPILibrary, bRegression) {
@@ -90,7 +94,9 @@ try {
 		"# Generated only: native extension-registry regression project.",
 		"cmake_minimum_required(VERSION 3.20)",
 		"project(ExtensionRegistryContracts LANGUAGES CXX)",
-		"add_executable(ExtensionRegistryContracts ExtensionRegistryContracts.cpp)",
+		'include("' + g_strCMakeRoot + '/cmake/SourceJSRapidJSON.cmake")',
+		'add_executable(ExtensionRegistryContracts ExtensionRegistryContracts.cpp ManagerManifest.cpp "' + g_strLoadPathSource + '" "' + g_strCMakeRoot + '/src/sourcejs/ManagerState.cpp")',
+		"target_link_libraries(ExtensionRegistryContracts PRIVATE RapidJSON)",
 		"add_library(ExtensionRegistryLibrary SHARED ExtensionRegistryLibrary.cpp)",
 		"add_library(ExtensionRegistryNoAPI SHARED ExtensionRegistryLibrary.cpp)",
 		"target_compile_definitions(ExtensionRegistryNoAPI PRIVATE SOURCEJS_FIXTURE_NO_API)",
@@ -100,6 +106,7 @@ try {
 		"\ttarget_include_directories(${strTargetName} PRIVATE \"" + g_Path.join(g_strProjectRoot, "src").replace(/\\/g, "/").replace(/"/g, '\\"') + "\")",
 		"\ttarget_compile_definitions(${strTargetName} PRIVATE SOURCEJS_SDK_BRANCH=\"fixture\")",
 		"\ttarget_compile_definitions(${strTargetName} PRIVATE SOURCEJS_EXTENSION_V8_ABI=\"fixture\")",
+		"\ttarget_compile_definitions(${strTargetName} PRIVATE SOURCEJS_EXTENSION_TEST_NO_MCP)",
 		"\tif(CMAKE_SIZEOF_VOID_P EQUAL 4)",
 		"\t\ttarget_compile_definitions(${strTargetName} PRIVATE SOURCEJS_TARGET_ARCH=\"x86\")",
 		"\telse()",
@@ -159,8 +166,15 @@ try {
 		RunFixture(CopyProgramForExecution("Baseline"), strLibrary, strNoAPILibrary, false);
 
 		for (const Mutation of g_vecMutations) {
-			g_Assert.equal(g_strNamespace.split(Mutation.Old).length, 2, Mutation.Name);
-			WriteFixture(g_strNamespace.replace(Mutation.Old, () => Mutation.New));
+			const strSource = Mutation.Manifest ? g_strManifestSource : g_strNamespace;
+			g_Assert.equal(strSource.split(Mutation.Old).length, 2, Mutation.Name);
+			const strMutatedSource = strSource.replace(Mutation.Old, () => Mutation.New);
+			if (Mutation.Manifest) {
+				WriteFixture(g_strNamespace, strMutatedSource);
+			} else {
+				WriteFixture(strMutatedSource);
+			}
+
 			RunCommand("cmake", ["--build", strBinaryRoot, "--config", "Release", "--parallel", "2"]);
 			RunFixture(CopyProgramForExecution(Mutation.Name), strLibrary, strNoAPILibrary, true);
 			++g_unRejectedMutationCount;

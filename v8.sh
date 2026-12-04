@@ -19,6 +19,7 @@ ShowUsage() {
 
 	printf 'Usage: %q [-h | --help]\n' "${strScriptPath}"
 	printf 'Build in the caller directory using SOURCEJS_V8_CONFIGS and optional SOURCEJS_V8_JOBS.\n'
+	printf 'Select x86.release.gnu2-tls for the optional Linux x86 GNU2 TLS build.\n'
 
 	return 0
 }
@@ -45,6 +46,8 @@ BuildV8Configuration() {
 	local strConfiguration="$1"
 	local strTargetCPU="$2"
 	local bDebug="$3"
+	local strCompilerWrapperArguments=""
+	local strWrapperHash=""
 	local vecNinjaArguments=()
 	local nResult=0
 
@@ -52,7 +55,15 @@ BuildV8Configuration() {
 		vecNinjaArguments+=("-j" "${SOURCEJS_V8_JOBS}")
 	fi
 
-	gn gen "out/${strConfiguration}" --args="icu_use_data_file=false is_component_build=false is_debug=${bDebug} target_cpu=\"${strTargetCPU}\" treat_warnings_as_errors=false use_custom_libcxx=false use_custom_libcxx_for_host=true use_sysroot=false v8_enable_i18n_support=false v8_enable_temporal_support=false v8_expose_public_symbols=true v8_monolithic=true v8_monolithic_for_shared_library=true v8_target_cpu=\"${strTargetCPU}\" v8_use_external_startup_data=false" || {
+	if [[ "${strConfiguration}" == "x86.release.gnu2-tls" ]]; then
+		local strWrapperSource="${g_strScriptDirectory}/tools/v8_gnu2_tls_compiler.sh"
+		strWrapperHash="$(sha256sum < "${strWrapperSource}")"
+		strWrapperHash="${strWrapperHash%% *}"
+		install -D -m 644 -- "${strWrapperSource}" "out/${strConfiguration}/SourceJSGNU2TLSCompiler.sh"
+		strCompilerWrapperArguments=" cc_wrapper=\"bash ./SourceJSGNU2TLSCompiler.sh --source-sha256=${strWrapperHash}\""
+	fi
+
+	gn gen "out/${strConfiguration}" --args="icu_use_data_file=false is_component_build=false is_debug=${bDebug} target_cpu=\"${strTargetCPU}\" treat_warnings_as_errors=false use_custom_libcxx=false use_custom_libcxx_for_host=true use_sysroot=false v8_enable_i18n_support=false v8_enable_temporal_support=false v8_expose_public_symbols=true v8_monolithic=true v8_monolithic_for_shared_library=true v8_target_cpu=\"${strTargetCPU}\" v8_use_external_startup_data=false${strCompilerWrapperArguments}" || {
 		nResult=$?
 		printf '[ERROR] V8 GN generation failed Configuration=%s Result=%d\n' "${strConfiguration}" "${nResult}" >&2
 		return "${nResult}"
@@ -81,8 +92,9 @@ fi
 SOURCEJS_V8_CONFIGS="${SOURCEJS_V8_CONFIGS:-x86.debug x86.release x64.debug x64.release}"
 SOURCEJS_V8_JOBS="${SOURCEJS_V8_JOBS:-}"
 
-if [[ ! "${SOURCEJS_V8_CONFIGS}" =~ ^[[:blank:]]*(x86|x64)\.(debug|release)([[:blank:]]+(x86|x64)\.(debug|release))*[[:blank:]]*$ ]]; then
-	printf '[ERROR] Invalid SOURCEJS_V8_CONFIGS; expected x86/x64 debug/release configurations.\n' >&2
+g_strConfigurationPattern='((x86|x64)\.(debug|release)|x86\.release\.gnu2-tls)'
+if [[ ! "${SOURCEJS_V8_CONFIGS}" =~ ^[[:blank:]]*${g_strConfigurationPattern}([[:blank:]]+${g_strConfigurationPattern})*[[:blank:]]*$ ]]; then
+	printf '[ERROR] Invalid SOURCEJS_V8_CONFIGS; expected x86/x64 debug/release or x86.release.gnu2-tls.\n' >&2
 	exit 2
 fi
 
@@ -95,6 +107,8 @@ g_vecConfigurations=()
 read -r -a g_vecConfigurations <<< "${SOURCEJS_V8_CONFIGS}"
 
 readonly g_strBuildRoot="${PWD}"
+g_strScriptDirectory="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+readonly g_strScriptDirectory
 trap 'FinishBuild "$?"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -125,6 +139,10 @@ for g_strConfiguration in "${g_vecConfigurations[@]}"; do
 
 		x86.release)
 			BuildV8Configuration "x86.release" "x86" "false"
+			;;
+
+		x86.release.gnu2-tls)
+			BuildV8Configuration "x86.release.gnu2-tls" "x86" "false"
 			;;
 
 		x64.debug)

@@ -264,7 +264,7 @@ const {
 	PlayerDictionary,
 } = require("players/dictionary");
 const g_PlayerConstants = require("players/constants");
-const { Branch } = require("players/engines");
+const { Branch, GetPlayer: g_GetCounterStrikeSourcePlayer, HasC4 } = require("players/engines");
 const { RegisterCommand, UnregisterCommand } = require("source");
 const {
 	AccountType,
@@ -346,6 +346,7 @@ const {
 
 const g_strPluginName = "api-world-objects";
 const g_strCommandName = "sjs_api_world";
+
 let g_bUnloading = false;
 let g_bCleanupInProgress = false;
 let g_bCommandRegistered = false;
@@ -353,7 +354,8 @@ let g_PluginUnloadingRegistration = null;
 
 function UseCleanup(strLabel, Use, Cleanup) {
 	let bOperationFailed = false;
-	let OperationError = undefined;
+	let OperationError = null;
+
 	try {
 		return Use();
 	} catch (CaughtError) {
@@ -460,7 +462,13 @@ function InspectWorld() {
 		};
 	});
 
-	LogResult("mathlib.Matrix3x4.Position", () => new Matrix3x4(new Vector(1, 0, 0), new Vector(0, 1, 0), new Vector(0, 0, 1), new Vector(1, 2, 3)).Position.ConvertMathStructureToArray());
+	LogResult("mathlib.Matrix3x4.Position", () => {
+		const Matrix = new Matrix3x4(
+			new Vector(1, 0, 0), new Vector(0, 1, 0), new Vector(0, 0, 1),
+			new Vector(1, 2, 3));
+
+		return Matrix.Position.ConvertMathStructureToArray();
+	});
 	LogResult("mathlib.Matrix3x4 copy constructor", () => new Matrix3x4(new Matrix3x4(1, 0, 0, 8, 0, 1, 0, 9, 0, 0, 1, 10)).Position.ConvertMathStructureToArray());
 
 	if (typeof VMatrix.prototype.SetIdentityVMatrix === "function") {
@@ -481,9 +489,10 @@ function InspectWorld() {
 	});
 
 	LogResult("mathlib.QAngle.CopyMathStructureFrom", () => new QAngle().CopyMathStructureFrom({ X: 15, Y: 30, Z: 45 }).ConvertMathStructureToArray());
+
 	LogResult("memory.ObjectTypeSize QAngle", () => ObjectTypeSize(QAngle));
 
-	// These logs contain snapshots; the reported allocation addresses are no longer live after each cleanup.
+	// The log reports snapshots taken before cleanup invalidates their addresses.
 	LogResult("memory.MakeObject QAngle", () => {
 		const unAddress = AllocateObject(QAngle);
 		if ((typeof unAddress !== "bigint") || (unAddress <= 0n)) {
@@ -498,7 +507,7 @@ function InspectWorld() {
 
 			return { Type: Angle.constructor.name, Address: GetObjectAddress(Angle), Value: Angle.ConvertMathStructureToArray() };
 		}, () => {
-			// Attempt once: a native free exception does not prove that the allocation remains live.
+			// Attempt release once because a throwing call can still free the allocation.
 			if (!Deallocate(unAddress)) {
 				throw new Error("Unable to release the QAngle example object.");
 			}
@@ -561,7 +570,11 @@ function InspectWorld() {
 			AddressValue.SetInt(2026, 0x00n);
 			AddressValue.SetFloat(7.5, 0x04n);
 
-			return { Address: AddressValue.GetMemoryAddress(), Integer: AddressValue.GetInt(), Float: AddressValue.GetFloat(0x04n) };
+			return {
+				Address: AddressValue.GetMemoryAddress(),
+				Integer: AddressValue.GetInt(),
+				Float: AddressValue.GetFloat(0x04n),
+			};
 		}, () => {
 			if (!AddressValue.Deallocate()) {
 				throw new Error("Unable to release the typed Address example storage.");
@@ -637,6 +650,7 @@ function InspectWorld() {
 	LogResult("colors.CreateRGBAColor", () => CreateRGBAColor(0x40, 0xA0, 0xFF, 0xFF));
 	LogResult("colors.Color.CreateColorWithAlpha", () => BLUE.CreateColorWithAlpha(0x60).ConvertColorToArray());
 	LogResult("colors.Color.ConvertColorToHexString", () => ORANGE.ConvertColorToHexString());
+
 	LogResult("memory.MakeObject Color", () => {
 		const unAddress = Allocate(COLOR_SIZE);
 		if ((typeof unAddress !== "bigint") || (unAddress <= 0n)) {
@@ -650,7 +664,11 @@ function InspectWorld() {
 			ColorValue.CopyColorFrom(PURPLE.CreateColorWithAlpha(0xC0));
 			SharedView.Green = 0x60;
 
-			return { Address: ColorValue.GetColorAddress(), Value: ColorValue.ConvertColorToArray(), Hex: ColorValue.ConvertColorToHexString() };
+			return {
+				Address: ColorValue.GetColorAddress(),
+				Value: ColorValue.ConvertColorToArray(),
+				Hex: ColorValue.ConvertColorToHexString(),
+			};
 		}, () => {
 			if (!Deallocate(unAddress)) {
 				throw new Error("Unable to release the Color example object.");
@@ -667,6 +685,7 @@ function InspectWorld() {
 	LogResult("engines.GameDirectory", () => GameDirectory());
 	LogResult("engines.IsDedicatedServer", () => IsDedicatedServer());
 	LogResult("engines.EntityCount", () => EntityCount());
+
 	LogResult("engines/server.GetServerConstants", () => GetServerConstants());
 	LogResult("engines/server.GetGameDescription", () => GetGameDescription());
 	LogResult("engines/server.GetServer", () => {
@@ -767,6 +786,7 @@ function InspectWorld() {
 	LogResult("physics live environment", () => {
 		const flAirDensityAdjustment = 0.001;
 		const flGravityAdjustment = 1;
+
 		const PhysicsInterfaceInstance = new PhysicsInterface();
 		const Environment = GetActivePhysicsEnvironmentByIndex(0);
 		if (Environment === null) {
@@ -796,12 +816,13 @@ function InspectWorld() {
 
 			const vecActiveObjects = EnvironmentFromAddress.ActiveObjects();
 			const FirstObject = vecActiveObjects[0] ?? null;
-			let ObjectValue = null;
+			let ObjectSnapshot = null;
+
 			if (FirstObject !== null) {
 				const ObjectFromAddress = PhysicsObject.CreatePhysicsObjectFromAddress(FirstObject.Address);
 				const Position = ObjectFromAddress.GetPosition();
 				const Velocity = ObjectFromAddress.GetVelocity();
-				ObjectValue = {
+				ObjectSnapshot = {
 					CollisionEnabled: ObjectFromAddress.IsCollisionEnabled(),
 					GravityEnabled: ObjectFromAddress.IsGravityEnabled(),
 					Mass: ObjectFromAddress.GetMass(),
@@ -830,7 +851,7 @@ function InspectWorld() {
 				},
 				EnvironmentAddress: EnvironmentFromAddress.Address,
 				InterfaceAddress: PhysicsInterfaceInstance.Address,
-				Object: ObjectValue,
+				Object: ObjectSnapshot,
 				AddressRoundTrip: {
 					Environment: PhysicsEnvironment.CreatePhysicsEnvironmentFromAddress(Environment.Address).Address === Environment.Address,
 					PhysicsInterface: PhysicsInterface.CreatePhysicsInterfaceFromAddress(PhysicsInterfaceInstance.Address).Address === PhysicsInterfaceInstance.Address,
@@ -859,6 +880,7 @@ function InspectWorld() {
 	LogResult("entities.GetEntityCount", () => GetEntityCount());
 	LogResult("entities.GetMaximumEntityCount", () => GetMaximumEntityCount());
 	LogResult("entities.GetEntitiesByClassName(worldspawn)", () => GetEntityIndexes(GetEntitiesByClassName("worldspawn")));
+
 	LogResult("entities/entity.Entity", () => {
 		const Worldspawn = GetEntitiesByClassName("worldspawn")[0] ?? null;
 		if (Worldspawn === null) {
@@ -941,30 +963,16 @@ function InspectWorld() {
 	});
 
 	LogResult("entities/collisions constants", () => ({
-		CollisionGroup: {
-			Player: CollisionGroup.Player,
-		},
-		SolidFlags: {
-			NotSolid: SolidFlags.NotSolid,
-		},
-		SolidType: {
-			VPhysics: SolidType.VPhysics,
-		},
+		CollisionGroup: { Player: CollisionGroup.Player },
+		SolidFlags: { NotSolid: SolidFlags.NotSolid },
+		SolidType: { VPhysics: SolidType.VPhysics },
 	}));
 
 	LogResult("entities/constants enums", () => ({
-		DamageTypes: {
-			Blast: DamageTypes.Blast,
-		},
-		MoveType: {
-			NoClip: MoveType.NoClip,
-		},
-		RenderMode: {
-			Glow: RenderMode.Glow,
-		},
-		TakeDamage: {
-			Yes: TakeDamage.Yes,
-		},
+		DamageTypes: { Blast: DamageTypes.Blast },
+		MoveType: { NoClip: MoveType.NoClip },
+		RenderMode: { Glow: RenderMode.Glow },
+		TakeDamage: { Yes: TakeDamage.Yes },
 	}));
 
 	LogResult("entities/datamaps live worldspawn", () => {
@@ -994,13 +1002,13 @@ function InspectWorld() {
 	});
 
 	LogResult("entities/dictionary ENTITY_DICTIONARY", () => {
-		const vecIndexes = GetEntityIndexes(GetAllEntities());
-		const unFirstIndex = vecIndexes[0] ?? null;
+		const vecEntityIndexes = GetEntityIndexes(GetAllEntities());
+		const unFirstIndex = vecEntityIndexes[0] ?? null;
 		const FirstEntity = (unFirstIndex === null) ? null : ENTITY_DICTIONARY.get(unFirstIndex);
 
 		return {
 			CachedSize: ENTITY_DICTIONARY.size,
-			EntityCount: vecIndexes.length,
+			EntityCount: vecEntityIndexes.length,
 			FirstEntity: (FirstEntity === null) ? null : {
 				ClassName: FirstEntity.ClassName,
 				Index: FirstEntity.Index,
@@ -1093,6 +1101,7 @@ function InspectWorld() {
 
 	LogResult("engines/server Server.GetMaximumClients", () => GetServer().GetMaximumClients());
 	LogResult("players.GetClientCount", () => GetClientCount());
+
 	LogResult("players/entity.Player", () => {
 		const vecConnectedPlayers = GetAllPlayers().filter((Candidate) => Candidate.Connected);
 		const FirstConnectedPlayer = vecConnectedPlayers[0] ?? null;
@@ -1105,15 +1114,18 @@ function InspectWorld() {
 
 		const PlayerInstance = new Player(FirstConnectedPlayer.Index);
 		const ViewCoordinates = PlayerInstance.GetViewCoordinates();
+		const unPlayerIndex = PlayerInstance.Index;
+		const bConnected = PlayerInstance.IsConnected();
+		const bFakeClient = PlayerInstance.IsFakeClient();
 
 		return {
-			Index: PlayerInstance.Index,
-			Connected: PlayerInstance.IsConnected(),
+			Index: unPlayerIndex,
+			Connected: bConnected,
 			ConnectedPlayerCount: vecConnectedPlayers.length,
-			FakeClient: PlayerInstance.IsFakeClient(),
+			FakeClient: bFakeClient,
 			Team: PlayerInstance.GetTeam(),
 			TeamName: PlayerInstance.GetTeamName(),
-			Language: PlayerInstance.GetLanguage(),
+			Language: bFakeClient ? null : PlayerInstance.GetLanguage(),
 			EyeLocation: PlayerInstance.GetEyeLocation().ConvertMathStructureToArray(),
 			ViewVector: PlayerInstance.GetViewVector().ConvertMathStructureToArray(),
 			ViewCoordinates: (ViewCoordinates === null) ? null : ViewCoordinates.ConvertMathStructureToArray(),
@@ -1122,7 +1134,7 @@ function InspectWorld() {
 			GodMode: PlayerInstance.GetGodMode(),
 			NoBlock: PlayerInstance.GetNoBlock(),
 			Flashlight: PlayerInstance.GetFlashlight(),
-			ClientRate: GetClientCVarValue(PlayerInstance, "rate"),
+			ClientRate: bFakeClient ? null : GetClientCVarValue(PlayerInstance, "rate"),
 			ActiveWeaponIndex: PlayerInstance.GetActiveWeapon()?.Index ?? null,
 			PrimaryWeaponIndex: PlayerInstance.GetPrimaryWeapon()?.Index ?? null,
 			Weapons: PlayerInstance.GetWeaponIndexes(),
@@ -1153,7 +1165,7 @@ function InspectWorld() {
 			NetworkIDIndex: GetIndexFromNetworkID(strFirstPlayerNetworkID),
 			PlayerInformationIndex: GetIndexFromPlayerInformation(FirstPlayerInformation),
 			Address: unFirstPlayerAddress,
-			UserIDFromAddress: GetUserIDFromAddress(unFirstPlayerAddress),
+			UserIDFromAddress: (unFirstPlayerAddress === 0n) ? null : GetUserIDFromAddress(unFirstPlayerAddress),
 			UserID: nFirstPlayerUserID,
 		};
 	});
@@ -1242,8 +1254,11 @@ function InspectWorld() {
 		};
 
 		return {
-			All: Object.fromEntries(Object.entries(PlayersByIndex).map(([strKey, Value]) => [strKey, (strKey === "Count") ? Value : Value.Index])),
-			Entries: GetEntries().map(([unIndex, Player]) => [unIndex, Player.Index]),
+			All: Object.fromEntries(Object.entries(PlayersByIndex).map(([strKey, Value]) => [
+				strKey,
+				(strKey === "Count") ? Value : Value.Index,
+			])),
+			Entries: GetEntries().map(([unIndex, PlayerValue]) => [unIndex, PlayerValue.Index]),
 			FirstPlayer,
 			Keys: vecPlayerIndexes,
 			SharedCache: {
@@ -1251,7 +1266,7 @@ function InspectWorld() {
 				Keys: Array.from(PLAYER_DICTIONARY.keys()),
 				Size: PLAYER_DICTIONARY.size,
 			},
-			Values: GetValues().map((Player) => Player.Index),
+			Values: GetValues().map((PlayerValue) => PlayerValue.Index),
 		};
 	});
 
@@ -1263,12 +1278,10 @@ function InspectWorld() {
 
 	LogResult("players/engines branch", () => Branch);
 
-	if (Branch === "css") {
-		const { Branch, HasC4, GetPlayer } = require("players/engines/orangebox/cstrike");
-
-		LogResult("players/engines/orangebox/cstrike state", () => {
+	if ((Branch === "css") && (typeof g_GetCounterStrikeSourcePlayer === "function") && (typeof HasC4 === "function")) {
+		LogResult("players/engines state", () => {
 			const FirstConnectedPlayer = GetAllPlayers().find((Candidate) => Candidate.Connected) ?? null;
-			const SpecializedPlayer = (FirstConnectedPlayer === null) ? null : GetPlayer(FirstConnectedPlayer.Index);
+			const SpecializedPlayer = (FirstConnectedPlayer === null) ? null : g_GetCounterStrikeSourcePlayer(FirstConnectedPlayer.Index);
 
 			return {
 				Branch,
@@ -1291,16 +1304,18 @@ function InspectWorld() {
 	LogResult("filters/weapons current state", () => {
 		const vecCurrentWeapons = g_GetAllFilterWeapons();
 		const FirstWeapon = vecCurrentWeapons[0] ?? null;
-		const vecFilteredByClassName = (FirstWeapon === null) ? [] : GetEntityIndexes(g_GetFilterWeaponsByClassName(FirstWeapon.ClassName));
-		const vecFilteredByName = ((FirstWeapon === null) || (FirstWeapon.Weapon.length === 0)) ? [] : GetEntityIndexes(g_GetFilterWeaponsByName(FirstWeapon.Weapon));
+		const vecWeaponIndexesByClassName = (FirstWeapon === null) ? [] : GetEntityIndexes(g_GetFilterWeaponsByClassName(FirstWeapon.ClassName));
+		const vecWeaponIndexesByName = ((FirstWeapon === null) || (FirstWeapon.Weapon.length === 0))
+			? []
+			: GetEntityIndexes(g_GetFilterWeaponsByName(FirstWeapon.Weapon));
 		const RoundTripWeapon = (FirstWeapon === null) ? null : GetWeapon(FirstWeapon.Index);
 		const CurrentPlayer = GetAllPlayers().find((Candidate) => Candidate.Connected) ?? null;
 		const CurrentWeapon = (CurrentPlayer === null) ? null : g_GetFilterCurrentWeapon(CurrentPlayer);
 
 		return {
 			All: GetEntityIndexes(vecCurrentWeapons),
-			ByClassName: vecFilteredByClassName,
-			ByName: vecFilteredByName,
+			ByClassName: vecWeaponIndexesByClassName,
+			ByName: vecWeaponIndexesByName,
 			Classes: new WeaponClassIterator().ToArray(),
 			Count: GetWeaponCount(),
 			CurrentPlayer: (CurrentPlayer === null) ? null : {
@@ -1341,21 +1356,21 @@ function InspectWorld() {
 
 		return {
 			AmmoProperty: WEAPON_MANAGER.AmmoProperty,
-			Entries: WEAPON_MANAGER.Entries().map(([strClassName, WeaponClass]) => [strClassName, WeaponClass.ClassName]),
+			Entries: WEAPON_MANAGER.Entries().map(([strClassName, WeaponClassView]) => [strClassName, WeaponClassView.ClassName]),
 			First: (FirstWeaponClass === null) ? null : {
 				ClassName: FirstWeaponClass.ClassName,
 				FormattedName: WEAPON_MANAGER.FormatName(strFirstWeaponName),
 				Has: WEAPON_MANAGER.Has(strFirstWeaponName),
 				RoundTripClassName: WEAPON_MANAGER.Get(strFirstWeaponName)?.ClassName ?? null,
 			},
-			IteratedClassNames: [...WEAPON_MANAGER].map((WeaponClass) => WeaponClass.ClassName),
+			IteratedClassNames: [...WEAPON_MANAGER].map((WeaponClassView) => WeaponClassView.ClassName),
 			Keys: WEAPON_MANAGER.Keys(),
 			MyWeaponsProperty: WEAPON_MANAGER.MyWeaponsProperty,
 			Prefix: WEAPON_MANAGER.Prefix,
 			Projectiles: WEAPON_MANAGER.Projectiles,
 			SpecialNames: WEAPON_MANAGER.SpecialNames,
 			Tags: WEAPON_MANAGER.Tags,
-			Values: vecWeaponClasses.map((WeaponClass) => WeaponClass.ClassName),
+			Values: vecWeaponClasses.map((WeaponClassView) => WeaponClassView.ClassName),
 		};
 	});
 
@@ -1375,9 +1390,8 @@ function InspectWorld() {
 
 	LogResult("filters/recipients conversions and mutable filters", () => {
 		const AllRecipients = GetAllRecipients();
-		const unFirstRecipient = AllRecipients.GetRecipientIndex(0);
-		const unFirstRecipientIndex = (unFirstRecipient === 0) ? null : unFirstRecipient;
-		const FromPlayer = (unFirstRecipientIndex === null) ? new BaseRecipientFilter() : CreateRecipientFilterFromPlayer(unFirstRecipientIndex, true);
+		const unFirstRecipientIndex = AllRecipients.GetRecipientIndex(0);
+		const FromPlayer = (unFirstRecipientIndex === 0) ? new BaseRecipientFilter() : CreateRecipientFilterFromPlayer(unFirstRecipientIndex, true);
 		const FromValues = CreateRecipientFilterFromValues(AllRecipients, true);
 		const NativeRoundTrip = BaseRecipientFilter.CreateRecipientFilterFromNativeInfo({
 			RecipientIndexes: FromValues.GetRecipientIndexes(),
@@ -1388,7 +1402,7 @@ function InspectWorld() {
 		MutableRecipients.UpdateRecipients(GetBotRecipients(), { ClearRecipients: false, IncludeBots: true });
 
 		return {
-			ContainsFirst: (unFirstRecipientIndex === null) ? null : ContainsRecipient(FromValues, unFirstRecipientIndex),
+			ContainsFirst: (unFirstRecipientIndex === 0) ? null : ContainsRecipient(FromValues, unFirstRecipientIndex),
 			FromPlayer: FromPlayer.GetRecipientIndexes(),
 			FromValues: FromValues.GetRecipientIndexes(),
 			Mutable: {
@@ -1425,9 +1439,13 @@ function InspectWorld() {
 		const bForEachReturnedSource = ValidEntities.ForEach((EntityInstance) => vecVisitedIndexes.push(EntityInstance.Index)) === ValidEntities;
 		const FirstValidEntity = ValidEntities.First();
 		const vecNonWeaponEntities = new LiveEntityIterator("Valid", "Weapon").Resolve();
-		const DefaultFilterIndexes = Object.fromEntries(Object.entries(LiveEntityIterator.DefaultFilters()).map(([strName, setValues]) => [strName, GetEntityIndexes([...setValues])]));
+		const DefaultFilterIndexes = Object.fromEntries(Object.entries(LiveEntityIterator.DefaultFilters()).map(([strName, setValues]) => [
+			strName,
+			GetEntityIndexes([...setValues]),
+		]));
 		const vecFilterNames = LiveEntityIterator.GetFilterNames();
 		const bHasValidFilter = LiveEntityIterator.HasFilter("Valid");
+
 		const bRemovedWeaponFilter = LiveEntityIterator.UnregisterFilter("Weapon");
 		const bRemovedValidFilter = LiveEntityIterator.UnregisterFilter("Valid");
 
@@ -1463,8 +1481,14 @@ function InspectWorld() {
 
 		return {
 			All: GetEntityIndexes(vecAllEntities),
-			BaseDefaultFilters: Object.fromEntries(Object.entries(BaseEntityIterator.DefaultFilters()).map(([strName, setValues]) => [strName, GetEntityIndexes([...setValues])])),
-			EntityDefaultFilters: Object.fromEntries(Object.entries(EntityIterator.DefaultFilters()).map(([strName, setValues]) => [strName, GetEntityIndexes([...setValues])])),
+			BaseDefaultFilters: Object.fromEntries(Object.entries(BaseEntityIterator.DefaultFilters()).map(([strName, setValues]) => [
+				strName,
+				GetEntityIndexes([...setValues]),
+			])),
+			EntityDefaultFilters: Object.fromEntries(Object.entries(EntityIterator.DefaultFilters()).map(([strName, setValues]) => [
+				strName,
+				GetEntityIndexes([...setValues]),
+			])),
 			TraceFilter: {
 				Ignored: [...TraceFilter.IgnoredEntityIndexes],
 				ShouldHitFirstUnignored: (FirstUnignoredEntity === null) ? null : TraceFilter.ShouldHitEntity(FirstUnignoredEntity),
@@ -1482,6 +1506,7 @@ function InspectWorld() {
 		const vecConnectedPlayers = GetAllPlayers().filter((Candidate) => Candidate.Connected);
 		const FirstConnectedPlayer = vecConnectedPlayers[0] ?? null;
 		const ActiveWeapon = (FirstConnectedPlayer === null) ? null : GetCurrentWeapon(FirstConnectedPlayer);
+
 		if (FirstWeapon === null) {
 			return {
 				ActiveWeaponIndex: ActiveWeapon?.Index ?? null,
@@ -1498,15 +1523,21 @@ function InspectWorld() {
 		}
 
 		const Owner = GetPropertyEntity(FirstWeapon, OWNER_PROPERTY);
-		const OwnerPlayer = (Owner === null) ? null : (vecConnectedPlayers.find((Player) => Player.Index === Owner.Index) ?? null);
+		const OwnerPlayer = (Owner === null) ? null : (vecConnectedPlayers.find((PlayerValue) => PlayerValue.Index === Owner.Index) ?? null);
 		const nPrimaryAmmoType = GetPropertyInteger(FirstWeapon, PRIMARY_AMMO_TYPE_PROPERTY);
 		const nReserveAmmo = ((OwnerPlayer === null) || (nPrimaryAmmoType < 0)) ? null : GetAmmo(FirstWeapon);
 
+		const unActiveWeaponIndex = ActiveWeapon?.Index ?? null;
+		const vecAllWeaponIndexes = GetEntityIndexes(vecCurrentWeapons);
+		const vecWeaponIndexesByClassName = GetEntityIndexes(GetWeaponsByClassName(FirstWeapon.ClassName));
+		const strWeaponName = FirstWeapon.GetWeaponName();
+		const vecWeaponIndexesByName = (strWeaponName === "") ? [] : GetEntityIndexes(GetWeaponsByName(strWeaponName));
+
 		return {
-			ActiveWeaponIndex: ActiveWeapon?.Index ?? null,
-			All: GetEntityIndexes(vecCurrentWeapons),
-			ByClassName: GetEntityIndexes(GetWeaponsByClassName(FirstWeapon.ClassName)),
-			ByName: GetEntityIndexes(GetWeaponsByName(FirstWeapon.GetWeaponName())),
+			ActiveWeaponIndex: unActiveWeaponIndex,
+			All: vecAllWeaponIndexes,
+			ByClassName: vecWeaponIndexesByClassName,
+			ByName: vecWeaponIndexesByName,
 			Classes: GetClasses(),
 			Count: GetCount(),
 			Facade: {
@@ -1529,7 +1560,7 @@ function InspectWorld() {
 
 	LogResult("weapons read helpers", () => {
 		const vecCurrentWeapons = GetAllWeapons();
-		const setConnectedPlayerIndexes = new Set(GetAllPlayers().filter((Player) => Player.Connected).map((Player) => Player.Index));
+		const setConnectedPlayerIndexes = new Set(GetAllPlayers().filter((PlayerValue) => PlayerValue.Connected).map((PlayerValue) => PlayerValue.Index));
 		const OwnedWeapon = vecCurrentWeapons.find((WeaponValue) => {
 			const Owner = GetPropertyEntity(WeaponValue, OWNER_PROPERTY);
 
@@ -1544,6 +1575,7 @@ function InspectWorld() {
 			SECONDARY_AMMO_TYPE_PROPERTY,
 			SECONDARY_CLIP_PROPERTY,
 		};
+
 		if (SelectedWeapon === null) {
 			return { Constants, Weapon: null };
 		}
@@ -1573,8 +1605,8 @@ function InspectWorld() {
 	});
 
 	LogResult("weapons/manager first WeaponClass", () => {
-		const vecValues = WEAPON_MANAGER.Values();
-		const FirstWeaponClass = vecValues[0] ?? null;
+		const vecWeaponClasses = WEAPON_MANAGER.Values();
+		const FirstWeaponClass = vecWeaponClasses[0] ?? null;
 		if (FirstWeaponClass === null) {
 			return {
 				Count: 0,
@@ -1585,7 +1617,7 @@ function InspectWorld() {
 		const strFirstTag = FirstWeaponClass.Tags[0] ?? null;
 
 		return {
-			Count: vecValues.length,
+			Count: vecWeaponClasses.length,
 			WeaponClass: {
 				AmmoProperty: FirstWeaponClass.AmmoProperty,
 				BaseName: FirstWeaponClass.BaseName,
@@ -1617,13 +1649,14 @@ function InspectWorld() {
 			}
 		}
 
-		const FirstConnectedPlayer = GetAllPlayers().find((Player) => Player.Connected) ?? null;
+		const FirstConnectedPlayer = GetAllPlayers().find((PlayerValue) => PlayerValue.Connected) ?? null;
 		const FirstWeaponClass = WEAPON_MANAGER.Values()[0] ?? null;
 		const SingletonState = {
 			GlobalRestrictions: [...WEAPON_RESTRICTION_HANDLER.GlobalRestrictions],
 			HandlerRegistered: [...WEAPON_RESTRICTION_MANAGER].includes(WEAPON_RESTRICTION_HANDLER),
 			ManagerSize: WEAPON_RESTRICTION_MANAGER.Size,
 		};
+
 		if ((FirstConnectedPlayer === null) || (FirstWeaponClass === null)) {
 			return {
 				Local: null,
@@ -1631,24 +1664,23 @@ function InspectWorld() {
 			};
 		}
 
-		const PlayerValue = FirstConnectedPlayer;
 		const strRestrictedWeaponName = FirstWeaponClass.Name;
 		const Manager = new WeaponRestrictionManager();
 		const Handler = new InspectionRestrictionHandler({ Manager });
-		let LocalState = null;
 
-		UseCleanup("weapon restriction example", () => {
+		const LocalState = UseCleanup("weapon restriction example", () => {
 			Handler.AddGlobalRestrictions([strRestrictedWeaponName]);
-			Handler.AddPlayerRestrictions(PlayerValue, [strRestrictedWeaponName]);
-			Handler.AddTeamRestrictions(PlayerValue.Team, [strRestrictedWeaponName]);
-			LocalState = {
-				BlockBump: Manager.OnPlayerBumpingWeapon(PlayerValue, strRestrictedWeaponName),
-				BlockPurchase: Manager.OnPlayerPurchasingWeapon(PlayerValue, strRestrictedWeaponName),
+			Handler.AddPlayerRestrictions(FirstConnectedPlayer, [strRestrictedWeaponName]);
+			Handler.AddTeamRestrictions(FirstConnectedPlayer.Team, [strRestrictedWeaponName]);
+
+			return {
+				BlockBump: Manager.OnPlayerBumpingWeapon(FirstConnectedPlayer, strRestrictedWeaponName),
+				BlockPurchase: Manager.OnPlayerPurchasingWeapon(FirstConnectedPlayer, strRestrictedWeaponName),
 				GlobalRestrictions: [...Handler.GlobalRestrictions],
 				ManagerSizeDuring: Manager.Size,
-				PlayerRestricted: Manager.IsPlayerRestricted(PlayerValue, strRestrictedWeaponName),
+				PlayerRestricted: Manager.IsPlayerRestricted(FirstConnectedPlayer, strRestrictedWeaponName),
 				PlayerRestrictions: Array.from(Handler.PlayerRestrictions, ([unUserID, setWeaponNames]) => [unUserID, [...setWeaponNames]]),
-				TeamRestricted: Manager.IsTeamRestricted(PlayerValue.Team, strRestrictedWeaponName),
+				TeamRestricted: Manager.IsTeamRestricted(FirstConnectedPlayer.Team, strRestrictedWeaponName),
 				TeamRestrictions: Array.from(Handler.TeamRestrictions, ([unTeamNumber, setWeaponNames]) => [unTeamNumber, [...setWeaponNames]]),
 				WeaponName: strRestrictedWeaponName,
 			};
@@ -1667,28 +1699,28 @@ function InspectWorld() {
 		LocalState.ManagerSizeAfter = Manager.Size;
 
 		return {
-			GlobalCanUse: CanUse(PlayerValue, strRestrictedWeaponName),
-			GlobalCanUseCurrent: CanUseCurrent(PlayerValue),
+			GlobalCanUse: CanUse(FirstConnectedPlayer, strRestrictedWeaponName),
+			GlobalCanUseCurrent: CanUseCurrent(FirstConnectedPlayer),
 			Local: LocalState,
 			Singleton: SingletonState,
 		};
 	});
 
 	LogResult("weapons/scripts current catalog", () => {
-		const vecClasses = g_GetWeaponScriptClasses();
-		const vecScripts = g_GetAllWeaponScripts();
-		const strFirstClass = vecClasses[0] ?? null;
-		const FirstScript = vecScripts[0] ?? null;
+		const vecWeaponClassNames = g_GetWeaponScriptClasses();
+		const vecWeaponScripts = g_GetAllWeaponScripts();
+		const strFirstClassName = vecWeaponClassNames[0] ?? null;
+		const FirstScript = vecWeaponScripts[0] ?? null;
 
 		return {
-			Classes: vecClasses,
-			FirstClass: (strFirstClass === null) ? null : {
-				Exists: g_HasWeaponScript(strFirstClass),
-				Path: GetScriptPath(strFirstClass),
+			Classes: vecWeaponClassNames,
+			FirstClass: (strFirstClassName === null) ? null : {
+				Exists: g_HasWeaponScript(strFirstClassName),
+				Path: GetScriptPath(strFirstClassName),
 			},
 			FirstScriptUsesCache: (FirstScript === null) ? null : g_LoadWeaponScript(FirstScript.ClassName) === FirstScript,
 			Names: g_GetWeaponScriptNames(),
-			Scripts: vecScripts.map((ScriptRecord) => ({
+			Scripts: vecWeaponScripts.map((ScriptRecord) => ({
 				ClassName: ScriptRecord.ClassName,
 				Name: ScriptRecord.Name,
 				Path: ScriptRecord.Path,
@@ -1698,6 +1730,7 @@ function InspectWorld() {
 	});
 
 	LogResult("weapons/constants selected SDK values", () => g_WeaponConstants);
+
 	LogResult("weapons/instance explicit WeaponClass", () => {
 		const FirstRecord = GetAll()[0] ?? null;
 		if (FirstRecord === null) {
@@ -1718,7 +1751,7 @@ function InspectWorld() {
 
 	LogResult("weapons/entity live facade", () => {
 		const vecCurrentWeapons = GetAllWeapons();
-		const setConnectedPlayerIndexes = new Set(GetAllPlayers().filter((Player) => Player.Connected).map((Player) => Player.Index));
+		const setConnectedPlayerIndexes = new Set(GetAllPlayers().filter((PlayerValue) => PlayerValue.Connected).map((PlayerValue) => PlayerValue.Index));
 		const SelectedWeapon = vecCurrentWeapons.find((WeaponValue) => {
 			const Owner = g_GetEntityWeaponPropertyEntity(WeaponValue, OWNER_PROPERTY);
 
@@ -1750,17 +1783,18 @@ function InspectWorld() {
 	LogResult("steam current player identities", () => {
 		const vecPlayers = GetAllPlayers();
 		const vecPlayerIdentities = [];
-		for (const Player of vecPlayers) {
-			if (!Player.Connected) {
+		for (const PlayerValue of vecPlayers) {
+			if (!PlayerValue.Connected) {
 				continue;
 			}
 
 			const PlayerIdentity = {
-				Index: Player.Index,
-				NetworkID: GetNetworkID(Player.Index),
+				Index: PlayerValue.Index,
+				NetworkID: GetNetworkID(PlayerValue.Index),
 			};
+
 			if (typeof GetXUID === "function") {
-				PlayerIdentity.XUID = GetXUID(Player.Index);
+				PlayerIdentity.XUID = GetXUID(PlayerValue.Index);
 			}
 
 			vecPlayerIdentities.push(PlayerIdentity);
@@ -1782,12 +1816,13 @@ function InspectWorld() {
 
 		const Constructed = new SteamID(42, 1, Universe.Public, AccountType.Individual);
 		const ParsedConstructed = SteamID.Parse(Constructed.ConvertSteamIDToSteamID3());
+
 		const vecPlayers = GetAllPlayers();
 
 		let ConnectedHuman = null;
-		for (const Player of vecPlayers) {
-			if (Player.Connected && !Player.FakeClient) {
-				ConnectedHuman = Player;
+		for (const PlayerValue of vecPlayers) {
+			if (PlayerValue.Connected && !PlayerValue.FakeClient) {
+				ConnectedHuman = PlayerValue;
 				break;
 			}
 		}
@@ -1875,9 +1910,9 @@ function InspectWorld() {
 		const vecPlayers = GetAllPlayers();
 
 		let ConnectedPlayer = null;
-		for (const Player of vecPlayers) {
-			if (Player.Connected) {
-				ConnectedPlayer = Player;
+		for (const PlayerValue of vecPlayers) {
+			if (PlayerValue.Connected) {
+				ConnectedPlayer = PlayerValue;
 				break;
 			}
 		}
@@ -1904,9 +1939,9 @@ function InspectWorld() {
 	const vecNetworkPlayers = GetAllPlayers();
 
 	let NetworkPlayer = null;
-	for (const Player of vecNetworkPlayers) {
-		if (Player.Connected && !Player.FakeClient) {
-			NetworkPlayer = Player;
+	for (const PlayerValue of vecNetworkPlayers) {
+		if (PlayerValue.Connected && !PlayerValue.FakeClient) {
+			NetworkPlayer = PlayerValue;
 			break;
 		}
 	}
@@ -1966,6 +2001,7 @@ function InspectWorld() {
 			TimeSinceLastReceived: Information.TimeSinceLastReceived,
 			TimingOut: Information.IsNetChannelTimingOut(),
 		};
+
 		if ("TimeoutSeconds" in Information) {
 			Metrics.TimeoutSeconds = Information.TimeoutSeconds;
 		}
@@ -1993,6 +2029,7 @@ function InspectWorld() {
 			PlayerIndex: NetworkPlayer.Index,
 			Address: Channel.Address,
 		};
+
 		if (MessageHandler !== null) {
 			ChannelInformation.MessageHandlerAddress = MessageHandler.Address;
 		}
@@ -2030,9 +2067,9 @@ function ParseVectorArgument(vecCommandArguments, unOffset) {
 		return null;
 	}
 
-	const flX = Number(vecCommandArguments[unOffset]);
-	const flY = Number(vecCommandArguments[unOffset + 1]);
-	const flZ = Number(vecCommandArguments[unOffset + 2]);
+	const flX = Number(vecCoordinates[0]);
+	const flY = Number(vecCoordinates[1]);
+	const flZ = Number(vecCoordinates[2]);
 	if (!Number.isFinite(Math.fround(flX)) || !Number.isFinite(Math.fround(flY)) || !Number.isFinite(Math.fround(flZ))) {
 		return null;
 	}
@@ -2048,16 +2085,16 @@ function RunPVSAction(vecCommandArguments) {
 			return;
 		}
 
-		const unIndex = ParseIndex(vecCommandArguments[2], 1, `${g_strCommandName} pvs net <player>`);
-		if (unIndex === null) {
+		const unPlayerIndex = ParseIndex(vecCommandArguments[2], 1, `${g_strCommandName} pvs net <player>`);
+		if (unPlayerIndex === null) {
 			return;
 		}
 
-		LogResult("engines/server.GetPlayerNetworkChannelInformation", () => GetPlayerNetworkChannelInformation(unIndex));
-		LogResult("engines/server.GetPlayerInformation", () => GetPlayerInformation(unIndex));
-		LogResult("engines/server.GetClientSteamID", () => GetClientSteamID(unIndex));
-		LogResult("engines/server.GetEntityTransmitBitsForClient", () => GetEntityTransmitBitsForClient(unIndex));
-		LogResult("engines/server.GetPreviousCheckTransmitInformation", () => GetPreviousCheckTransmitInformation(unIndex));
+		LogResult("engines/server.GetPlayerNetworkChannelInformation", () => GetPlayerNetworkChannelInformation(unPlayerIndex));
+		LogResult("engines/server.GetPlayerInformation", () => GetPlayerInformation(unPlayerIndex));
+		LogResult("engines/server.GetClientSteamID", () => GetClientSteamID(unPlayerIndex));
+		LogResult("engines/server.GetEntityTransmitBitsForClient", () => GetEntityTransmitBitsForClient(unPlayerIndex));
+		LogResult("engines/server.GetPreviousCheckTransmitInformation", () => GetPreviousCheckTransmitInformation(unPlayerIndex));
 		return;
 	}
 
@@ -2077,12 +2114,12 @@ function RunPVSAction(vecCommandArguments) {
 			return;
 		}
 
-		const unIndex = ParseIndex(vecCommandArguments[2], 0, `${g_strCommandName} pvs entity <index> confirm`);
-		if (unIndex === null) {
+		const unEntityIndex = ParseIndex(vecCommandArguments[2], 0, `${g_strCommandName} pvs entity <index> confirm`);
+		if (unEntityIndex === null) {
 			return;
 		}
 
-		const PVSInformation = BuildEntityClusterList(unIndex);
+		const PVSInformation = BuildEntityClusterList(unEntityIndex);
 		if ((PVSInformation === null) || (PVSInformation === undefined)) {
 			LogResult("engines/server.BuildEntityClusterList", () => PVSInformation);
 			return;
@@ -2090,6 +2127,7 @@ function RunPVSAction(vecCommandArguments) {
 
 		// Finish with borrowed entity storage before logging can reenter the plugin or engine.
 		const bCleaned = CleanUpEntityClusterList(PVSInformation.Address);
+
 		LogResult("engines/server.BuildEntityClusterList", () => PVSInformation);
 		LogResult("engines/server.CleanUpEntityClusterList", () => bCleaned);
 		return;
@@ -2115,7 +2153,11 @@ function RunPVSAction(vecCommandArguments) {
 	if (strAction === "portal") {
 		const nPortalNumber = Number(vecCommandArguments[2]);
 		const bOpen = vecCommandArguments[3] === "open";
-		if ((vecCommandArguments.length !== 5) || (vecCommandArguments[2].trim().length === 0) || !IsInt32(nPortalNumber) || !["open", "closed"].includes(vecCommandArguments[3]) || (vecCommandArguments[4] !== "confirm")) {
+		if ((vecCommandArguments.length !== 5)
+			|| (vecCommandArguments[2].trim().length === 0)
+			|| !IsInt32(nPortalNumber)
+			|| !["open", "closed"].includes(vecCommandArguments[3])
+			|| (vecCommandArguments[4] !== "confirm")) {
 			LogWarning(`Use "${g_strCommandName} pvs portal <number> <open|closed> confirm".`);
 			return;
 		}
@@ -2157,8 +2199,9 @@ function RunPVSAction(vecCommandArguments) {
 		const bConfirmed = vecCommandArguments[4] === "confirm";
 		const bHasPortalNumbers = Boolean(strPortalNumberText);
 		const bHasPortalStates = Boolean(strPortalStateText);
-		const bValidInput = bHasPortalNumbers && bHasPortalStates && bValidNumbers && bValidStates && bMatchingLengths && bConfirmed && (vecCommandArguments.length === 5);
-
+		const bValidInput = bHasPortalNumbers && bHasPortalStates
+			&& bValidNumbers && bValidStates && bMatchingLengths
+			&& bConfirmed && (vecCommandArguments.length === 5);
 		if (!bValidInput) {
 			LogWarning(`Use "${g_strCommandName} pvs portals <number,...> <open|closed,...> confirm".`);
 			return;
@@ -2176,7 +2219,9 @@ function RunPVSAction(vecCommandArguments) {
 	const Origin = (vecCommandArguments.length >= 5) ? ParseVectorArgument(vecCommandArguments, 2) : new Vector();
 	const nPortalKey = (vecCommandArguments.length >= 6) ? Number(vecCommandArguments[5]) : null;
 	const nHeadNode = (vecCommandArguments.length >= 7) ? Number(vecCommandArguments[6]) : null;
-	if ((Origin === null) || ((nPortalKey !== null) && ((vecCommandArguments[5].trim().length === 0) || !IsInt32(nPortalKey))) || ((nHeadNode !== null) && ((vecCommandArguments[6].trim().length === 0) || !IsInt32(nHeadNode)))) {
+	if ((Origin === null)
+		|| ((nPortalKey !== null) && ((vecCommandArguments[5].trim().length === 0) || !IsInt32(nPortalKey)))
+		|| ((nHeadNode !== null) && ((vecCommandArguments[6].trim().length === 0) || !IsInt32(nHeadNode)))) {
 		LogWarning(`Use "${g_strCommandName} pvs inspect <x> <y> <z> [portalKey] [headNode]".`);
 		return;
 	}
@@ -2215,11 +2260,13 @@ function RunPVSAction(vecCommandArguments) {
 }
 
 function AreBoundsOrdered(Minimums, Maximums) {
-	return (Minimums !== null) && (Maximums !== null) && (Minimums.X <= Maximums.X) && (Minimums.Y <= Maximums.Y) && (Minimums.Z <= Maximums.Z);
+	return (Minimums !== null) && (Maximums !== null)
+		&& (Minimums.X <= Maximums.X) && (Minimums.Y <= Maximums.Y) && (Minimums.Z <= Maximums.Z);
 }
 
 function ParseHitboxArguments(vecCommandArguments) {
-	if ((vecCommandArguments.length !== 12) || (vecCommandArguments[11] !== "confirm") || !vecCommandArguments[3].trim() || !vecCommandArguments[4].trim()) {
+	if ((vecCommandArguments.length !== 12) || (vecCommandArguments[11] !== "confirm")
+		|| !vecCommandArguments[3].trim() || !vecCommandArguments[4].trim()) {
 		return null;
 	}
 
@@ -2227,7 +2274,9 @@ function ParseHitboxArguments(vecCommandArguments) {
 	const nHitboxSetIndex = Number(vecCommandArguments[4]);
 	const Minimums = ParseVectorArgument(vecCommandArguments, 5);
 	const Maximums = ParseVectorArgument(vecCommandArguments, 8);
-	if (!IsInt32(nHitboxIndex) || (nHitboxIndex < 0) || !IsInt32(nHitboxSetIndex) || (nHitboxSetIndex < 0) || !AreBoundsOrdered(Minimums, Maximums)) {
+	if (!IsInt32(nHitboxIndex) || (nHitboxIndex < 0)
+		|| !IsInt32(nHitboxSetIndex) || (nHitboxSetIndex < 0)
+		|| !AreBoundsOrdered(Minimums, Maximums)) {
 		return null;
 	}
 
@@ -2280,7 +2329,8 @@ function RunPlayerAction(vecCommandArguments) {
 
 	const bSimpleAction = ["slay", "kick"].includes(strAction);
 	const bNumericAction = ["ban", "team"].includes(strAction);
-	if ((bSimpleAction && ((vecCommandArguments.length !== 4) || (vecCommandArguments[3] !== "confirm"))) || (bNumericAction && ((vecCommandArguments.length !== 5) || (vecCommandArguments[4] !== "confirm")))) {
+	if ((bSimpleAction && ((vecCommandArguments.length !== 4) || (vecCommandArguments[3] !== "confirm")))
+		|| (bNumericAction && ((vecCommandArguments.length !== 5) || (vecCommandArguments[4] !== "confirm")))) {
 		LogWarning(`Use "${g_strCommandName} player ${unIndex} ${strAction}${bNumericAction ? " <number>" : ""} confirm".`);
 		return;
 	}
@@ -2296,7 +2346,9 @@ function RunPlayerAction(vecCommandArguments) {
 		return;
 	}
 
-	const unActionValue = bNumericAction ? ParseIndex(vecCommandArguments[3], 0, `${g_strCommandName} player ${unIndex} ${strAction} <number> confirm`) : null;
+	const unActionValue = bNumericAction
+		? ParseIndex(vecCommandArguments[3], 0, `${g_strCommandName} player ${unIndex} ${strAction} <number> confirm`)
+		: null;
 	if (bNumericAction && (unActionValue === null)) {
 		return;
 	}
@@ -2340,7 +2392,8 @@ function RunPlayerAction(vecCommandArguments) {
 			return;
 		}
 
-		const CommandValues = new KeyValues("SourceJSExample", { Message: vecCommandArguments.slice(3, -1).join(" ") || "SourceJS ExecuteClientCommandKeyValues example" });
+		const strMessage = vecCommandArguments.slice(3, -1).join(" ") || "SourceJS ExecuteClientCommandKeyValues example";
+		const CommandValues = new KeyValues("SourceJSExample", { Message: strMessage });
 		UseCleanup("client command KeyValues", () => {
 			LogResult("engines/server.ExecuteClientCommandKeyValues", () => ExecuteClientCommandKeyValues(unIndex, CommandValues));
 		}, () => {
@@ -2416,7 +2469,7 @@ function RunPartitionAction(vecCommandArguments) {
 	}
 
 	const SpatialPartition = CreateSpatialPartition(WorldMinimum, WorldMaximum);
-	if (SpatialPartition === null) {
+	if ((SpatialPartition === null) || (SpatialPartition === undefined)) {
 		LogWarning("Unable to create the example spatial partition.");
 		return;
 	}
@@ -2432,8 +2485,8 @@ function RunPartitionAction(vecCommandArguments) {
 }
 
 function RunMovedAction(vecCommandArguments) {
-	const unIndex = ParseIndex(vecCommandArguments[1], 0, `${g_strCommandName} moved <entity> <solid|trigger> confirm`);
-	if (unIndex === null) {
+	const unEntityIndex = ParseIndex(vecCommandArguments[1], 0, `${g_strCommandName} moved <entity> <solid|trigger> confirm`);
+	if (unEntityIndex === null) {
 		return;
 	}
 
@@ -2444,13 +2497,13 @@ function RunMovedAction(vecCommandArguments) {
 	}
 
 	if (strMovementKind === "solid") {
-		LogResult("engines/server.NotifySolidMoved", () => NotifySolidMoved(unIndex));
+		LogResult("engines/server.NotifySolidMoved", () => NotifySolidMoved(unEntityIndex));
 	} else {
-		LogResult("engines/server.NotifyTriggerMoved", () => NotifyTriggerMoved(unIndex));
+		LogResult("engines/server.NotifyTriggerMoved", () => NotifyTriggerMoved(unEntityIndex));
 	}
 
-	LogResult("engines/server.NotifyEdictFlagsChange", () => NotifyEdictFlagsChange(unIndex));
-	LogResult("engines/server.GetEntityChangeAccessor", () => GetEntityChangeAccessor(unIndex));
+	LogResult("engines/server.NotifyEdictFlagsChange", () => NotifyEdictFlagsChange(unEntityIndex));
+	LogResult("engines/server.GetEntityChangeAccessor", () => GetEntityChangeAccessor(unEntityIndex));
 	LogResult("engines/server.GetSharedEdictChangeInformation", () => GetSharedEdictChangeInformation());
 }
 
@@ -2566,7 +2619,8 @@ function RunBranchAction(vecCommandArguments) {
 
 	if (vecCommandArguments[1] === "timescale") {
 		const flTimescale = Number(vecCommandArguments[2]);
-		if ((vecCommandArguments.length !== 4) || !vecCommandArguments[2].trim() || !Number.isFinite(Math.fround(flTimescale)) || (vecCommandArguments[3] !== "confirm")) {
+		if ((vecCommandArguments.length !== 4) || !vecCommandArguments[2].trim()
+			|| !Number.isFinite(Math.fround(flTimescale)) || (vecCommandArguments[3] !== "confirm")) {
 			LogWarning(`Use "${g_strCommandName} branch timescale <value> confirm".`);
 			return;
 		}
@@ -2599,7 +2653,8 @@ function RunBranchAction(vecCommandArguments) {
 
 	if (vecCommandArguments[1] === "flush") {
 		const nEntityIndex = Number(vecCommandArguments[2]);
-		if ((vecCommandArguments.length !== 4) || !vecCommandArguments[2].trim() || !IsInt32(nEntityIndex) || (nEntityIndex < 0) || (vecCommandArguments[3] !== "confirm")) {
+		if ((vecCommandArguments.length !== 4) || !vecCommandArguments[2].trim()
+			|| !IsInt32(nEntityIndex) || (nEntityIndex < 0) || (vecCommandArguments[3] !== "confirm")) {
 			LogWarning(`Use "${g_strCommandName} branch flush <entity> confirm".`);
 			return;
 		}
@@ -2611,7 +2666,8 @@ function RunBranchAction(vecCommandArguments) {
 	if (vecCommandArguments[1] === "shared") {
 		const strSpaceName = vecCommandArguments[2];
 		const nEntityIndex = (vecCommandArguments[3] === undefined) ? undefined : Number(vecCommandArguments[3]);
-		if (![3, 4].includes(vecCommandArguments.length) || !strSpaceName || ((nEntityIndex !== undefined) && (!vecCommandArguments[3].trim() || !IsInt32(nEntityIndex) || (nEntityIndex < 0)))) {
+		if (![3, 4].includes(vecCommandArguments.length) || !strSpaceName
+			|| ((nEntityIndex !== undefined) && (!vecCommandArguments[3].trim() || !IsInt32(nEntityIndex) || (nEntityIndex < 0)))) {
 			LogWarning(`Use "${g_strCommandName} branch shared <name> [entity]".`);
 			return;
 		}
@@ -2634,7 +2690,9 @@ function RunBranchAction(vecCommandArguments) {
 	if (vecCommandArguments[1] === "paint") {
 		const unMaximumPaintColor = 0xFF;
 		const nColor = Number(vecCommandArguments[2]);
-		if ((vecCommandArguments.length !== 4) || !vecCommandArguments[2].trim() || !Number.isInteger(nColor) || (nColor < 0) || (nColor > unMaximumPaintColor) || (vecCommandArguments[3] !== "confirm")) {
+		if ((vecCommandArguments.length !== 4) || !vecCommandArguments[2].trim()
+			|| !Number.isInteger(nColor) || (nColor < 0) || (nColor > unMaximumPaintColor)
+			|| (vecCommandArguments[3] !== "confirm")) {
 			LogWarning(`Use "${g_strCommandName} branch paint <color> confirm".`);
 			return;
 		}
@@ -2657,14 +2715,14 @@ function RunBranchAction(vecCommandArguments) {
 }
 
 function RunEntityAction(vecCommandArguments) {
-	const unIndex = ParseIndex(vecCommandArguments[1], 0, `${g_strCommandName} entity <index> <input|hitbox|remove>`);
-	if (unIndex === null) {
+	const unEntityIndex = ParseIndex(vecCommandArguments[1], 0, `${g_strCommandName} entity <index> <input|hitbox|remove>`);
+	if (unEntityIndex === null) {
 		return;
 	}
 
 	const strAction = vecCommandArguments[2];
 	if (!["input", "hitbox", "remove"].includes(strAction)) {
-		LogWarning(`Use "${g_strCommandName} entity ${unIndex} <input|hitbox|remove>".`);
+		LogWarning(`Use "${g_strCommandName} entity ${unEntityIndex} <input|hitbox|remove>".`);
 		return;
 	}
 
@@ -2675,14 +2733,17 @@ function RunEntityAction(vecCommandArguments) {
 	}
 
 	if ((strAction === "remove") && ((vecCommandArguments.length !== 4) || (vecCommandArguments[3] !== "confirm"))) {
-		LogWarning(`Use "${g_strCommandName} entity ${unIndex} remove confirm".`);
+		LogWarning(`Use "${g_strCommandName} entity ${unEntityIndex} remove confirm".`);
 		return;
 	}
 
 	let flDelay = 0;
+
 	if (strAction === "input") {
-		const strUsage = `Use "${g_strCommandName} entity ${unIndex} input <name> <value> <delay> confirm".`;
-		if ((vecCommandArguments.length !== 7) || !vecCommandArguments[3].trim() || !vecCommandArguments[5].trim() || (vecCommandArguments[6] !== "confirm")) {
+		const strUsage = `Use "${g_strCommandName} entity ${unEntityIndex} input <name> <value> <delay> confirm".`;
+
+		if ((vecCommandArguments.length !== 7) || !vecCommandArguments[3].trim()
+			|| !vecCommandArguments[5].trim() || (vecCommandArguments[6] !== "confirm")) {
 			LogWarning(strUsage);
 			return;
 		}
@@ -2694,9 +2755,9 @@ function RunEntityAction(vecCommandArguments) {
 		}
 	}
 
-	const EntityInstance = Entity(unIndex);
+	const EntityInstance = Entity(unEntityIndex);
 	if ((EntityInstance === null) || !EntityInstance.Valid) {
-		LogWarning(`Entity ${unIndex} was not found.`);
+		LogWarning(`Entity ${unEntityIndex} was not found.`);
 		return;
 	}
 
@@ -2727,57 +2788,58 @@ function RunWorldExample(Command) {
 		return;
 	}
 
-	if (vecCommandArguments[0] === "pvs") {
+	const strAction = vecCommandArguments[0];
+	if (strAction === "pvs") {
 		RunPVSAction(vecCommandArguments);
 		return;
 	}
 
-	if (vecCommandArguments[0] === "player") {
+	if (strAction === "player") {
 		RunPlayerAction(vecCommandArguments);
 		return;
 	}
 
-	if (vecCommandArguments[0] === "entity") {
+	if (strAction === "entity") {
 		RunEntityAction(vecCommandArguments);
 		return;
 	}
 
-	if (vecCommandArguments[0] === "sound") {
+	if (strAction === "sound") {
 		RunSoundAction(vecCommandArguments);
 		return;
 	}
 
-	if (vecCommandArguments[0] === "transition") {
+	if (strAction === "transition") {
 		RunTransitionAction(vecCommandArguments);
 		return;
 	}
 
-	if (vecCommandArguments[0] === "partition") {
+	if (strAction === "partition") {
 		RunPartitionAction(vecCommandArguments);
 		return;
 	}
 
-	if (vecCommandArguments[0] === "moved") {
+	if (strAction === "moved") {
 		RunMovedAction(vecCommandArguments);
 		return;
 	}
 
-	if (vecCommandArguments[0] === "debug") {
+	if (strAction === "debug") {
 		RunDebugAction(vecCommandArguments);
 		return;
 	}
 
-	if (vecCommandArguments[0] === "raw") {
+	if (strAction === "raw") {
 		RunRawAction(vecCommandArguments);
 		return;
 	}
 
-	if (vecCommandArguments[0] === "branch") {
+	if (strAction === "branch") {
 		RunBranchAction(vecCommandArguments);
 		return;
 	}
 
-	if (vecCommandArguments[0] === "inspect") {
+	if (strAction === "inspect") {
 		if (vecCommandArguments.length !== 1) {
 			LogWarning(`Use "${g_strCommandName} inspect".`);
 			return;
@@ -2798,13 +2860,14 @@ function Cleanup() {
 	g_bUnloading = true;
 
 	if (g_bCleanupInProgress) {
-		// The active invocation owns completion; a nested call must not repeat any release.
+		// The active invocation handles both releases.
 		return false;
 	}
 
 	g_bCleanupInProgress = true;
 	try {
 		const vecCleanupErrors = [];
+
 		try {
 			if (g_bCommandRegistered) {
 				if (!UnregisterCommand(g_strCommandName, RunWorldExample)) {

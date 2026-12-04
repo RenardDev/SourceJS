@@ -1,5 +1,6 @@
 
 // C++
+#include <cerrno>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -16,8 +17,12 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
+
+// Third-party
+#include <rapidjson/document.h>
 
 // Project
 #if defined(SOURCEJS_EXTENSION_ABI_TEST_HEADER)
@@ -25,7 +30,9 @@
 #endif
 #include "ExtensionRuntimeDouble.h"
 #include "sourcejs/ExtensionManager.h"
+#include "sourcejs/LoadPath.h"
 #include "sourcejs/ManagerManifest.h"
+#include "sourcejs/ManagerState.h"
 
 // Actual selected production bodies and ABI declarations; library/runtime/registry
 // adapters are doubles. This does not execute a DSO, V8, or a running server.
@@ -86,10 +93,13 @@ namespace {
 		unsigned int m_unUnloadCount;
 		unsigned int m_unInvalidateCount;
 		unsigned int m_unExceptionDestructionCount;
+		unsigned int m_unStateWrites;
 		bool m_bThrowUnload;
 		bool m_bRemoveFailure;
 		bool m_bNoLoadCallback;
 		bool m_bNoUnloadCallback;
+		bool m_bDirectoryMissing;
+		bool m_bDisabledState;
 
 		bool m_bDuplicateModule;
 		bool m_bRejectSecondModule;
@@ -178,7 +188,7 @@ namespace {
 
 	void UnloadExtension() {
 		++g_pState->m_unUnloadCount;
-		Require(g_pState->m_unCloseCount == 0, "unload precedes close");
+		Require(g_pState->m_unOpenCount == (g_pState->m_unCloseCount + 1), "unload precedes close");
 
 		if (g_pState->m_bThrowUnload) {
 			throw NativeFailure {};
@@ -255,6 +265,7 @@ namespace SourceJS {
 	public:
 		explicit RuntimePaths(std::filesystem::path const& PathRoot) noexcept;
 		std::filesystem::path const& GetAddonRootPath() const noexcept;
+		std::filesystem::path const& GetDataPath() const noexcept;
 
 	private:
 		std::filesystem::path const& m_PathRoot;
@@ -266,6 +277,10 @@ namespace SourceJS {
 	}
 
 	std::filesystem::path const& RuntimePaths::GetAddonRootPath() const noexcept {
+		return m_PathRoot;
+	}
+
+	std::filesystem::path const& RuntimePaths::GetDataPath() const noexcept {
 		return m_PathRoot;
 	}
 
@@ -303,6 +318,38 @@ namespace SourceJS {
 
 	// SOURCEJS_EXTENSION_METHODS
 
+	rapidjson::Document ReadManagerState(std::filesystem::path const& PathState) {
+		Require(PathState.filename() == "ExtensionsState.json", "state read identity");
+		rapidjson::Document Document {};
+		Document.SetObject();
+		rapidjson::Value Key("Fixture", Document.GetAllocator());
+		rapidjson::Value Entry(rapidjson::kObjectType);
+		Entry.AddMember("Disabled", g_pState->m_bDisabledState, Document.GetAllocator());
+		Document.AddMember(Key, Entry, Document.GetAllocator());
+
+		return Document;
+	}
+
+	bool WriteManagerState(std::filesystem::path const& PathState, rapidjson::Document const& Document) {
+		Require(PathState.filename() == "ExtensionsState.json", "state write identity");
+		auto itEntry = Document.FindMember("Fixture");
+		Require((itEntry != Document.MemberEnd()) && itEntry->value.IsObject(), "state write record");
+		auto itDisabled = itEntry->value.FindMember("Disabled");
+		Require((itDisabled != itEntry->value.MemberEnd()) && itDisabled->value.IsBool(), "state write disabled");
+		++g_pState->m_unStateWrites;
+		g_pState->m_bDisabledState = itDisabled->value.GetBool();
+
+		return true;
+	}
+
+	std::filesystem::path ExtensionManager::ResolveDirectoryByName(std::string const&, const bool) const {
+		if (g_pState->m_bDirectoryMissing) {
+			return {};
+		}
+
+		return std::filesystem::current_path();
+	}
+
 	ExtensionRecord* ExtensionManager::ResolveByName(std::string const& strName) noexcept {
 		for (auto& Record : m_vecExtensions) {
 			if (Record.m_strName == strName) {
@@ -311,14 +358,6 @@ namespace SourceJS {
 		}
 
 		return nullptr;
-	}
-
-	ExtensionRecord* ExtensionManager::Resolve(std::string const& strSelector) noexcept {
-		if ((strSelector == "1") && !m_vecExtensions.empty()) {
-			return &m_vecExtensions.front();
-		}
-
-		return ResolveByName(strSelector);
 	}
 
 	bool ExtensionManager::RemoveRecord(std::string const& strName) {
@@ -364,26 +403,20 @@ namespace SourceJS {
 		return false;
 	}
 
-	void ExtensionManager::LoadState() {
-	}
-
-	void ExtensionManager::SaveState() const {
-	}
-
-	bool ExtensionManager::IsDisabledInState(std::string const&) const noexcept {
-		return false;
-	}
-
-	bool ExtensionManager::BuildRecord(std::string const& strName, ExtensionRecord& RecordOut) const {
+	bool ExtensionManager::BuildRecord(std::string const& strName, const bool bDisabledDirectory, ExtensionRecord& RecordOut) const {
 		if (g_pState->m_Failure == FailurePoint::Build) {
 			return false;
 		}
 
+		bool bDisabled = false;
+		Require(ReadExtensionDisabledState(std::filesystem::path("ExtensionsState.json"), strName, bDisabled), "fixture state read");
 		ExtensionRecord Candidate {};
 		Candidate.m_strName = strName;
-		Candidate.m_PathBinary = "FixtureLibrary";
-		Candidate.m_bEnabled = g_pState->m_Failure != FailurePoint::Disabled;
-		Candidate.m_bAutoLoad = true;
+		Candidate.m_PathDirectory = std::filesystem::current_path();
+		Candidate.m_PathBinary = Candidate.m_PathDirectory / (std::string("FixtureLibrary") + kLibrarySuffix);
+		Candidate.m_bEnabled = !bDisabled;
+		Candidate.m_bDisabledDirectory = bDisabledDirectory;
+		Candidate.m_bAutoLoad = !bDisabledDirectory;
 		RecordOut = std::move(Candidate);
 
 		return true;
@@ -408,6 +441,7 @@ namespace {
 		FixtureState State {};
 		PrepareState(State);
 		State.m_Failure = Failure;
+		State.m_bDisabledState = Failure == FailurePoint::Disabled;
 		State.m_bThrowUnload = bThrowUnload;
 		SourceJS::RuntimePaths Paths(PathRoot);
 		SourceJS::ExtensionManager Manager {};
@@ -421,7 +455,7 @@ namespace {
 		}
 
 		const bool bExpectedAllocationFailure = (Failure == FailurePoint::RootAllocation) || (Failure == FailurePoint::ModuleAllocation);
-		const bool bExpectedOpen = (Failure != FailurePoint::Build) && (Failure != FailurePoint::Disabled);
+		const bool bExpectedOpen = Failure != FailurePoint::Build;
 		const bool bExpectedUnload = (Failure == FailurePoint::LoadThrow) || ((Failure >= FailurePoint::CountThrow) && (Failure != FailurePoint::RootAllocation));
 		const bool bExpectedNativeException = (Failure == FailurePoint::ExportThrow) || (Failure == FailurePoint::LoadThrow) || (Failure == FailurePoint::CountThrow) || (Failure == FailurePoint::ModuleThrow) || bThrowUnload;
 		Require(!bLoaded && (bAllocationFailure == bExpectedAllocationFailure), "failed load result");
@@ -436,6 +470,20 @@ namespace {
 		Require(State.m_unUnloadCount == (static_cast<unsigned int>(bExpectedUnload) + static_cast<unsigned int>(bThrowUnload)), "rollback unload contract");
 		Require(State.m_unExceptionDestructionCount == static_cast<unsigned int>(bExpectedNativeException), "native exception destruction count");
 		Require(!g_bFailNextAllocation, "allocation injection was not reached");
+		Manager.Shutdown();
+		++g_unScenarioCount;
+	}
+
+	void CheckManualLoadOfDisabledState(std::filesystem::path const& PathRoot) {
+		FixtureState State {};
+		PrepareState(State);
+		State.m_Failure = FailurePoint::Disabled;
+		State.m_bDisabledState = true;
+		SourceJS::RuntimePaths Paths(PathRoot);
+		SourceJS::ExtensionManager Manager {};
+		Manager.Initialize(&Paths, &SourceJS::g_Platform, SourceJS::InvalidateExtensionModules);
+		Require(Manager.Load("Fixture"), "disabled extension allows explicit loading");
+		Require(!Manager.GetExtensions().front().m_bEnabled, "manual disabled extension preserves disabled state");
 		Manager.Shutdown();
 		++g_unScenarioCount;
 	}
@@ -487,6 +535,43 @@ namespace {
 		Require(State.m_unUnloadCount == (static_cast<unsigned int>(unVariant != 2) + static_cast<unsigned int>(unVariant == 4)), "unload callback count");
 		Require(State.m_unExceptionDestructionCount == static_cast<unsigned int>(unVariant == 4), "unload exception destruction count");
 		Manager.Shutdown();
+		Manager.Shutdown();
+		++g_unScenarioCount;
+	}
+
+	void CheckDisabledExtensionDirectory(std::filesystem::path const& PathRoot) {
+		FixtureState State {};
+		PrepareState(State);
+		SourceJS::RuntimePaths Paths(PathRoot);
+		SourceJS::ExtensionManager Manager {};
+		Manager.Initialize(&Paths, &SourceJS::g_Platform, SourceJS::InvalidateExtensionModules);
+		Require(!Manager.Load("disabled/../Fixture"), "manual extension selector rejects traversal");
+		Require(Manager.Load("disabled/Fixture"), "manual extension selector loads the requested copy");
+		Require(Manager.GetExtensions().front().m_bDisabledDirectory && !Manager.GetExtensions().front().m_bAutoLoad, "disabled copy cannot autoload");
+		Require(!Manager.Load("Fixture"), "ordinary copy cannot reuse an active identity");
+		Require(Manager.Reload("1"), "numeric reload preserves the manual copy");
+		Require(Manager.GetExtensions().front().m_bDisabledDirectory, "directory choice survives reload");
+		Require(Manager.Unload("disabled/Fixture"), "explicit selector unloads the manual copy");
+		Require(Manager.Load("Fixture"), "ordinary copy can be loaded after manual unload");
+		Require(!Manager.Unload("disabled/Fixture"), "explicit selector cannot unload the ordinary copy");
+		Manager.Shutdown();
+		++g_unScenarioCount;
+	}
+
+	void CheckStateChangesAfterDirectoryRemoval(std::filesystem::path const& PathRoot) {
+		FixtureState State {};
+		PrepareState(State);
+		SourceJS::RuntimePaths Paths(PathRoot);
+		SourceJS::ExtensionManager Manager {};
+		Manager.Initialize(&Paths, &SourceJS::g_Platform, SourceJS::InvalidateExtensionModules);
+		Require(Manager.Load("disabled/Fixture"), "load before removing its directory");
+		State.m_bDirectoryMissing = true;
+
+		Require(Manager.Enable("1"), "enable active extension after directory removal");
+		Require((State.m_unStateWrites == 1) && !State.m_bDisabledState && (State.m_unOpenCount == 1), "enable persists without reopening active library");
+		Require(Manager.Disable("disabled/Fixture"), "disable active extension after directory removal");
+		Require((State.m_unStateWrites == 2) && State.m_bDisabledState && (State.m_unCloseCount == 1) && Manager.GetExtensions().empty(), "disable unloads and persists even after directory removal");
+		Require(!Manager.Enable("Fixture") && !Manager.Disable("Fixture") && (State.m_unStateWrites == 2), "non-active missing directories cannot change state");
 		Manager.Shutdown();
 		++g_unScenarioCount;
 	}
@@ -580,31 +665,9 @@ namespace {
 	}
 
 	void CheckFileHelpers(std::filesystem::path const& PathRoot) {
-		constexpr std::size_t kReadSizes[] = { 0, 1, 4095, 4096, 4097, 8192, 8193 };
 		constexpr std::size_t kBoundedExtensionTextByteCount = 8;
 
-		std::filesystem::path const PathFile = PathRoot / "Binary.dat";
-		for (auto const& unSize : kReadSizes) {
-			std::string strExpected = std::string(unSize, 'A');
-			if (!strExpected.empty()) {
-				strExpected[unSize / 2] = '\0';
-			}
-
-			{
-				std::ofstream OutputFile(PathFile, std::ios::binary);
-
-				OutputFile.write(strExpected.data(), static_cast<std::streamsize>(strExpected.size()));
-				Require(static_cast<bool>(OutputFile), "fixture file write");
-			}
-
-			std::string strActual = "Sentinel";
-			Require(SourceJS::ReadTextFile(PathFile, strActual) && (strActual == strExpected), "binary read boundary");
-			++g_unScenarioCount;
-		}
-
 		std::string strOutput = "Sentinel";
-		Require(!SourceJS::ReadTextFile(PathRoot / "Missing", strOutput) && (strOutput == "Sentinel"), "missing read commits output");
-		Require(!SourceJS::ReadTextFile(PathRoot, strOutput) && (strOutput == "Sentinel"), "directory read commits output");
 		Require(!SourceJS::CopyBoundedExtensionText(nullptr, kBoundedExtensionTextByteCount, strOutput), "null text");
 		Require(!SourceJS::CopyBoundedExtensionText("12345678", kBoundedExtensionTextByteCount, strOutput) && (strOutput == "Sentinel"), "unterminated boundary commits output");
 		Require(SourceJS::CopyBoundedExtensionText("1234567", kBoundedExtensionTextByteCount, strOutput) && (strOutput == "1234567"), "bounded copy");
@@ -618,13 +681,12 @@ namespace {
 
 		Require(SourceJS::IsValidExtensionModuleName("Directory/Module-1.js"), "valid module path");
 		Require(!SourceJS::IsValidExtensionModuleName(std::string(kExpectedMaximumModuleNameLength, 'A')), "module path maximum");
-		std::vector<std::string> vecNames { "First", "Second" };
-		Require(SourceJS::ContainsExtensionName(vecNames, "Second"), "contains extension");
-		SourceJS::RemoveExtensionName(vecNames, "First");
-		SourceJS::RemoveExtensionName(vecNames, "Missing");
-		Require((vecNames.size() == 1) && (vecNames.front() == "Second"), "remove extension");
-		Require(SourceJS::ReadManifestString(PathRoot / "Missing", "Binary", "Fallback") == "Fallback", "missing string fallback");
-		Require(SourceJS::ReadManifestBoolean(PathRoot / "Missing", "Autoload", true), "missing boolean fallback");
+		SourceJS::ManagerManifest Manifest {};
+		std::filesystem::path const PathFile = PathRoot / "extension.json";
+		std::string strManifestError {};
+		Require(SourceJS::ReadManagerManifest({}, SourceJS::ManagerManifestType::Extension, Manifest, strManifestError), "absent extension manifest");
+		Require(Manifest.m_PathLoadFile.empty() && Manifest.m_bAutoLoad, "absent extension manifest uses defaults");
+		Require(!SourceJS::ReadManagerManifest(PathRoot / "Missing", SourceJS::ManagerManifestType::Extension, Manifest, strManifestError), "unreadable extension manifest is rejected");
 
 		{
 			std::ofstream OutputFile(PathFile, std::ios::binary);
@@ -633,8 +695,8 @@ namespace {
 			Require(static_cast<bool>(OutputFile), "manifest fixture write");
 		}
 
-		Require(SourceJS::ReadManifestString(PathFile, "Binary", "Fallback") == "bin/Fixture", "manifest string");
-		Require(!SourceJS::ReadManifestBoolean(PathFile, "Autoload", true), "manifest boolean");
+		Require(SourceJS::ReadManagerManifest(PathFile, SourceJS::ManagerManifestType::Extension, Manifest, strManifestError), "valid extension manifest");
+		Require((Manifest.m_PathLoadFile == "bin/Fixture") && !Manifest.m_bAutoLoad, "escaped Binary and boolean Autoload");
 
 		for (auto const& pszEncodedValue : { "\"\\x\"", "\"\\u12\"", "\"\\uD800\"", "\"\\uDC00\"", "\"Unterminated" }) {
 			{
@@ -644,7 +706,8 @@ namespace {
 				Require(static_cast<bool>(OutputFile), "malformed manifest fixture write");
 			}
 
-			Require(SourceJS::ReadManifestString(PathFile, "Binary", "Fallback") == "Fallback", "malformed manifest string fallback");
+			Require(!SourceJS::ReadManagerManifest(PathFile, SourceJS::ManagerManifestType::Extension, Manifest, strManifestError), "malformed extension manifest is rejected");
+			Require((Manifest.m_PathLoadFile == "bin/Fixture") && !Manifest.m_bAutoLoad, "malformed extension manifest leaves output unchanged");
 		}
 
 		{
@@ -654,7 +717,7 @@ namespace {
 			Require(static_cast<bool>(OutputFile), "NUL manifest fixture write");
 		}
 
-		Require(SourceJS::ReadManifestString(PathFile, "Binary", "Fallback") == std::string(1, '\0'), "decoded NUL reaches path validation");
+		Require(!SourceJS::ReadManagerManifest(PathFile, SourceJS::ManagerManifestType::Extension, Manifest, strManifestError), "decoded NUL cannot truncate the binary path");
 		Require(SourceJS::BuildDefaultBinaryPath(PathRoot, "Fixture").parent_path() == (PathRoot / "bin"), "default binary fallback");
 		SourceJS::LogExtensionMessage(nullptr);
 		++g_unScenarioCount;
@@ -668,18 +731,29 @@ int main(const int nArgumentCount, char** ppszArguments) {
 	Require(nArgumentCount == kExpectedArgumentCount, "expected isolated data directory");
 	std::filesystem::path const PathRoot = ppszArguments[1];
 	Require(std::filesystem::is_directory(PathRoot), "data directory exists");
+	std::filesystem::current_path(PathRoot);
+
+	{
+		std::ofstream FixtureLibrary(PathRoot / (std::string("FixtureLibrary") + SourceJS::kLibrarySuffix));
+		Require(static_cast<bool>(FixtureLibrary), "create the file passed to the simulated library loader");
+	}
 
 	for (std::size_t unFailureIndex = 1; unFailureIndex <= static_cast<std::size_t>(FailurePoint::ModuleAllocation); ++unFailureIndex) {
-		CheckLoadFailure(PathRoot, static_cast<FailurePoint>(unFailureIndex));
+		if (unFailureIndex != static_cast<std::size_t>(FailurePoint::Disabled)) {
+			CheckLoadFailure(PathRoot, static_cast<FailurePoint>(unFailureIndex));
+		}
 	}
 
 	CheckLoadFailure(PathRoot, FailurePoint::ModuleReject, true);
+	CheckManualLoadOfDisabledState(PathRoot);
 
 	for (unsigned int unVariant = 0; unVariant < kLifecycleVariantCount; ++unVariant) {
 		CheckLifecycle(PathRoot, unVariant);
 	}
 
 	CheckModuleTable();
+	CheckDisabledExtensionDirectory(PathRoot);
+	CheckStateChangesAfterDirectoryRemoval(PathRoot);
 	CheckFileHelpers(PathRoot);
 
 	g_pState = nullptr;

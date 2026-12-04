@@ -23,9 +23,9 @@ const { LogError, LogInfo, LogWarning } = require("core/logger");
 
 | Export | Kind | Signature / behavior |
 | --- | --- | --- |
-| [`LogInfo`](#loginfo) | Function | `LogInfo(Message?)`; converts the supplied value to UTF-8 text; no argument produces an empty message. |
-| [`LogWarning`](#logwarning) | Function | `LogWarning(Message?)`; converts the supplied value to UTF-8 text; no argument produces an empty message. |
-| [`LogError`](#logerror) | Function | `LogError(Message?)`; converts the supplied value to UTF-8 text; no argument produces an empty message. |
+| [`LogInfo`](#loginfo) | Function | `LogInfo(Message?)` writes an informational record. |
+| [`LogWarning`](#logwarning) | Function | `LogWarning(Message?)` writes a warning record. |
+| [`LogError`](#logerror) | Function | `LogError(Message?)` writes an error record. |
 
 ## Examples
 
@@ -47,8 +47,8 @@ try {
 const { GetGlobalInfo } = require("core");
 const { LogInfo } = require("core/logger");
 
-const g_RuntimeInformation = GetGlobalInfo();
-LogInfo(`Logging example on ${g_RuntimeInformation.SourceEngineBranch} with SourceJS ${g_RuntimeInformation.Version}.`);
+const RuntimeInformation = GetGlobalInfo();
+LogInfo(`Logging example on ${RuntimeInformation.SourceEngineBranch} with SourceJS ${RuntimeInformation.Version}.`);
 ```
 
 ### `LogWarning`
@@ -58,13 +58,13 @@ const { LogWarning } = require("core/logger");
 const { DoesConVarExist } = require("cvars");
 
 if (!DoesConVarExist("sv_alltalk")) {
-	LogWarning("sv_alltalk is not currently registered; this example does not change voice policy.");
+	LogWarning('CheckConVar unavailable Name="sv_alltalk"');
 }
 ```
 
 ## Safe use
 
-- Each function converts only its first argument to text and forwards it to the native logger at the selected severity. Normal
+- Each function converts only its first argument to UTF-8 text and forwards it to the native logger at the selected severity. Normal
   completion returns `undefined`, not a delivery or persistence status; additional arguments are ignored.
 - Pass an already constructed string. Object conversion can execute user code and throw; the binding does not provide a
   transactional failure contract. Embedded NUL characters are rejected with an exception before the native logger is called.

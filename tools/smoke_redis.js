@@ -852,9 +852,29 @@ function VerifyReviewedNativeRequestBoundaries(strBindings) {
 	g_Assert.doesNotMatch(strSharedBooleanConverter, /v8::Number::New\(|v8::Integer::New\(/);
 
 	const setSharedConverterCallbacks = new Set(["GetRedisValueCallback", "GetRedisHashFieldCallback", "PopRedisListValue"]);
-	const setSharedInt64ConverterCallbacks = new Set(["GetRedisKeyTTLCallback", "DecrementRedisValueCallback", "IncrementRedisValueByAmountCallback", "DeleteRedisHashFieldsCallback", "GetRedisHashFieldCountCallback", "PushRedisListValues", "AddOrRemoveRedisSetMembers", "PublishRedisMessageCallback"]);
-	const setSharedBooleanConverterCallbacks = new Set(["SetMultipleRedisValuesCallback", "DoesRedisHashFieldExistCallback"]);
-	const setSharedStringArrayConverterCallbacks = new Set(["GetRedisListRangeCallback", "GetRedisSetMembersCallback"]);
+	const setSharedInt64ConverterCallbacks = new Set([
+		"DeleteRedisKeyCallback",
+		"IncrementRedisValueCallback",
+		"SetRedisHashFieldCallback",
+		"GetRedisDatabaseSizeCallback",
+		"GetRedisKeyTTLCallback",
+		"DecrementRedisValueCallback",
+		"IncrementRedisValueByAmountCallback",
+		"DeleteRedisHashFieldsCallback",
+		"GetRedisHashFieldCountCallback",
+		"PushRedisListValues",
+		"AddOrRemoveRedisSetMembers",
+		"PublishRedisMessageCallback",
+	]);
+	const setSharedBooleanConverterCallbacks = new Set([
+		"SetRedisValueCallback",
+		"DoesRedisKeyExistCallback",
+		"ExpireRedisKeyCallback",
+		"PersistRedisKeyCallback",
+		"SetMultipleRedisValuesCallback",
+		"DoesRedisHashFieldExistCallback",
+	]);
+	const setSharedStringArrayConverterCallbacks = new Set(["GetRedisKeysCallback", "GetRedisListRangeCallback", "GetRedisSetMembersCallback"]);
 
 	// This inventory covers only callbacks and shared request helpers already reviewed chunk by chunk.
 	const vecReviewedCallbackNames = [
@@ -1012,8 +1032,8 @@ function VerifyNativeStringConversion(strBindings) {
 	g_Assert.doesNotMatch(strArrayHelper, /LocalArray->Set\(/, "native string-array results must not invoke inherited indexed setters");
 
 	const strHashCallback = ExtractNativeCallbackSource(strBindings, "GetAllRedisHashFieldsCallback");
-	g_Assert.match(strHashCallback, /LocalRedisHashFieldName = MakeString\(pResultIsolate, itRedisHashField->first\);/, "native hash names preserve their full string length");
-	g_Assert.match(strHashCallback, /LocalRedisHashFieldValue = MakeString\(pResultIsolate, itRedisHashField->second\);/, "native hash values preserve their full string length");
+	g_Assert.match(strHashCallback, /LocalRedisHashFieldName = MakeString\(pResultIsolate, RedisHashField\.first\);/, "native hash names preserve their full string length");
+	g_Assert.match(strHashCallback, /LocalRedisHashFieldValue = MakeString\(pResultIsolate, RedisHashField\.second\);/, "native hash values preserve their full string length");
 	g_Assert.match(strHashCallback, /CreateDataProperty\(LocalResultContext, LocalRedisHashFieldName, LocalRedisHashFieldValue\)\.FromMaybe\(false\)/, "native hash conversion creates own data properties using the length-aware key and value");
 	g_Assert.match(strHashCallback, /LocalNullPrototype = v8::Null\(pResultIsolate\);/, "native hash conversion creates the checked null prototype");
 	g_Assert.match(strHashCallback, /SetPrototypeV2\(LocalResultContext, LocalNullPrototype\)\.FromMaybe\(false\)/, "native hash conversion retains a null prototype for raw user keys");
@@ -1031,7 +1051,7 @@ function VerifyNativeStringGuardMutations(strBindings) {
 		{ From: "strValue.data(), v8::NewStringType::kNormal, static_cast<int>(unValueByteCount)", To: "strValue.c_str(), v8::NewStringType::kNormal" },
 		{ From: "if (!pIsolate || (unValueByteCount > kMaximumStringByteCount))", To: "if (!pIsolate)" },
 		{ From: "const std::size_t unValueByteCount = strValue.size();", To: "const std::size_t unValueByteCount = 0;" },
-		{ From: "LocalRedisHashFieldName = MakeString(pResultIsolate, itRedisHashField->first);", To: "LocalRedisHashFieldName = MakeString(pResultIsolate, itRedisHashField->first.c_str());" },
+		{ From: "LocalRedisHashFieldName = MakeString(pResultIsolate, RedisHashField.first);", To: "LocalRedisHashFieldName = MakeString(pResultIsolate, RedisHashField.first.c_str());" },
 		{ From: "LocalRedisHashFieldsObject->CreateDataProperty(", To: "LocalRedisHashFieldsObject->Set(" },
 		{ From: "LocalNullPrototype = v8::Null(pResultIsolate);", To: "LocalNullPrototype = v8::Object::New(pResultIsolate);" },
 		{ From: "return std::string(pszEncodedValue, static_cast<std::size_t>(UTF8Value.length()));", To: "return pszEncodedValue;" },

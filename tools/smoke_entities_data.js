@@ -2764,7 +2764,7 @@ function RequireGameDataDocumentation(strModuleName) {
 }
 
 for (const [unBlockIndex, strDocumentationBlock] of g_vecGameDataDocumentationBlocks.entries()) {
-	g_Assert.doesNotMatch(strDocumentationBlock, /^(?:const|let) (?!g_|[A-Z][A-Z0-9_]*\s*=)[A-Za-z]\w*\s*=/m, "documentation module implementation state retains g_ and its actual value category");
+	g_Assert.doesNotMatch(strDocumentationBlock, /^(?:const|let) (?!g_|(?:b|fl|dbl|n|un|str|vec|arr|map|set|it)[A-Z])[a-z][A-Za-z0-9_]*\s*=/m, "documentation locals must use a category prefix or a semantic PascalCase role");
 	g_VM.runInNewContext('"use strict";\n' + strDocumentationBlock, {
 		console: {
 			log() {

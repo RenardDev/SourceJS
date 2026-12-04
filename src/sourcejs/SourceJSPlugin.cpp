@@ -3,6 +3,7 @@
 // General
 #include "eiface.h"
 #include "icvar.h"
+#include "igameevents.h"
 #if defined(ENGINE_BRANCH_CSGO) || defined(ENGINE_BRANCH_BLADE)
 #include "interfaces/interfaces.h"
 #endif
@@ -14,7 +15,6 @@
 #else
 #error "The selected Source SDK does not provide an interface header."
 #endif
-
 #if !defined(ENGINE_BRANCH_CSGO) && !defined(ENGINE_BRANCH_BLADE)
 #include "tier1/tier1.h"
 #endif
@@ -22,13 +22,15 @@
 // C++
 #include <cstddef>
 #include <cstring>
+#include <exception>
 #include <utility>
 
 // STL
 #include <array>
-#include <exception>
 #include <limits>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Project
@@ -41,17 +43,41 @@
 // memdbgon must be the last include file in a .cpp file.
 #include "tier0/memdbgon.h"
 
-// ----------------------------------------------------------------
+// ================================================================
 // VSP export
-// ----------------------------------------------------------------
+// ================================================================
 
 // The SDK export requires this static singleton; its constructor only establishes local defaults.
 CSourceJSPlugin g_SourceJSPlugin;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CSourceJSPlugin, IServerPluginCallbacks, INTERFACEVERSION_ISERVERPLUGINCALLBACKS, g_SourceJSPlugin);
 
-// ----------------------------------------------------------------
+#ifndef SOURCEJS_OLD_CONSOLE_API
+// VSP 003 requires the two-argument ClientCommand slot; some SDKs label a legacy ABI 002.
+namespace {
+
+	constexpr char kEdictCallbackInterfaceVersion[] = "ISERVERPLUGINCALLBACKS003";
+	constexpr bool kUsesVSPVersionTwo = std::string_view(INTERFACEVERSION_ISERVERPLUGINCALLBACKS) == "ISERVERPLUGINCALLBACKS002";
+
+	void* GetSourceJSPluginInterface() {
+		return static_cast<IServerPluginCallbacks*>(&g_SourceJSPlugin);
+	}
+
+	std::optional<InterfaceReg> RegisterEdictCallbackInterface() {
+		if constexpr (kUsesVSPVersionTwo) {
+			// Construct in place: the SDK links the registration's address into the factory list.
+			return std::optional<InterfaceReg>(std::in_place, GetSourceJSPluginInterface, kEdictCallbackInterfaceVersion);
+		}
+
+		return {};
+	}
+
+	std::optional<InterfaceReg> const g_EdictCallbackInterface = RegisterEdictCallbackInterface();
+} // namespace
+#endif
+
+// ================================================================
 // Command helpers
-// ----------------------------------------------------------------
+// ================================================================
 
 namespace {
 
@@ -62,6 +88,8 @@ namespace {
 #ifndef SOURCEJS_OLD_CONSOLE_API
 	constexpr std::size_t kSquadSayCommandIndex = 2;
 #endif
+
+	constexpr char kClientFullyConnectedGameEvent[] = "player_connect_full";
 
 	// Engine callbacks cannot propagate C++ failures into the SDK caller.
 	template <typename TCallback>
@@ -95,17 +123,17 @@ namespace {
 	}
 #endif
 
-	std::string JoinCommandArguments(std::vector<std::string> const& vecArguments, const std::size_t unStart) {
-		std::string strResult {};
-		for (std::size_t unArgumentIndex = unStart; unArgumentIndex < vecArguments.size(); ++unArgumentIndex) {
-			if (unArgumentIndex > unStart) {
-				strResult += " ";
+	std::string JoinCommandArguments(std::vector<std::string> const& vecArguments, const std::size_t unFirstArgument) {
+		std::string strJoinedArguments {};
+		for (std::size_t unArgumentIndex = unFirstArgument; unArgumentIndex < vecArguments.size(); ++unArgumentIndex) {
+			if (unArgumentIndex > unFirstArgument) {
+				strJoinedArguments += ' ';
 			}
 
-			strResult += vecArguments[unArgumentIndex];
+			strJoinedArguments += vecArguments[unArgumentIndex];
 		}
 
-		return strResult;
+		return strJoinedArguments;
 	}
 
 	void DispatchSourceJSCommand(std::vector<std::string> const& vecArguments) {
@@ -143,10 +171,83 @@ namespace {
 		return (nEntityIndex >= 0) ? nEntityIndex : 0;
 	}
 
+	template <typename TCallbacks>
+	constexpr bool HasNativeClientFullyConnect() noexcept {
+		return requires(TCallbacks& Callbacks, edict_t* const pEdict) { Callbacks.ClientFullyConnect(pEdict); };
+	}
+
+	class ClientConnectionListener final : public IGameEventListener2 {
+	public:
+		void FireGameEvent(IGameEvent* pEvent) override;
+#if defined(EVENT_DEBUG_ID_INIT)
+		int GetEventDebugID() noexcept override;
+#endif
+	};
+
+	void ClientConnectionListener::FireGameEvent(IGameEvent* const pEvent) {
+		if (!pEvent) {
+			return;
+		}
+
+		InvokeEngineCallback("SourceJSPlugin.ClientFullyConnect", [pEvent]() {
+			const int nUserID = pEvent->GetInt("userid", 0);
+			if (nUserID <= 0) {
+				return;
+			}
+
+			SourceJS::EngineInterfaces& InterfaceSet = SourceJS::g_Application.GetEngineInterfaces();
+			auto* const pEngine = InterfaceSet.GetEngine();
+			auto* const pGlobals = InterfaceSet.GetGlobalVariables();
+			if (!pEngine || !pGlobals) {
+				return;
+			}
+
+			for (int nClientIndex = 1; nClientIndex <= pGlobals->maxClients; ++nClientIndex) {
+				auto* const pEdict = InterfaceSet.GetEdict(nClientIndex);
+				if (pEdict && !pEdict->IsFree() && (pEngine->GetPlayerUserId(pEdict) == nUserID)) {
+					SourceJS::g_Application.ClientFullyConnect(nClientIndex);
+					return;
+				}
+			}
+		});
+	}
+
+#if defined(EVENT_DEBUG_ID_INIT)
+	int ClientConnectionListener::GetEventDebugID() noexcept {
+		return EVENT_DEBUG_ID_INIT;
+	}
+#endif
+
+	ClientConnectionListener& GetClientConnectionListener() {
+		static ClientConnectionListener s_Listener;
+
+		return s_Listener;
+	}
+
+	void InstallClientConnectionListener() {
+		if constexpr (!HasNativeClientFullyConnect<IServerPluginCallbacks>()) {
+			auto* const pEvents = SourceJS::g_Application.GetEngineInterfaces().GetGameEventManager();
+			ClientConnectionListener& Listener = GetClientConnectionListener();
+			if (pEvents && !pEvents->FindListener(&Listener, kClientFullyConnectedGameEvent)) {
+				// Event definitions may not be available until the first map activates.
+				pEvents->AddListener(&Listener, kClientFullyConnectedGameEvent, true);
+			}
+		}
+	}
+
+	void RemoveClientConnectionListener() {
+		if constexpr (!HasNativeClientFullyConnect<IServerPluginCallbacks>()) {
+			auto* const pEvents = SourceJS::g_Application.GetEngineInterfaces().GetGameEventManager();
+			if (pEvents) {
+				pEvents->RemoveListener(&GetClientConnectionListener());
+			}
+		}
+	}
+
 	std::size_t FindSayCommandIndex(std::string const& strCommandName) {
-		for (std::size_t unIndex = 0; unIndex < kSayCommandCount; ++unIndex) {
-			if (strCommandName == kSayCommandNames[unIndex]) {
-				return unIndex;
+		for (std::size_t unCommandIndex = 0; unCommandIndex < kSayCommandCount; ++unCommandIndex) {
+			if (strCommandName == kSayCommandNames[unCommandIndex]) {
+				return unCommandIndex;
 			}
 		}
 
@@ -162,8 +263,8 @@ namespace {
 		ConCommand* m_pCommand;
 	};
 
-	SayDispatchRecord* GetSayDispatchRecords() {
-		static SayDispatchRecord s_arrRecords[kSayCommandCount] {};
+	std::array<SayDispatchRecord, kSayCommandCount>& GetSayDispatchRecords() {
+		static std::array<SayDispatchRecord, kSayCommandCount> s_arrRecords {};
 
 		return s_arrRecords;
 	}
@@ -179,12 +280,14 @@ namespace {
 	template <std::size_t unSlot>
 	void DispatchSayCommand(ConCommand* const pCommand, CCommand const& Command) {
 #endif
-		auto const* const pRecords = GetSayDispatchRecords();
-		const fnOriginalSayDispatch OriginalDispatch = reinterpret_cast<fnOriginalSayDispatch>(pRecords[unSlot].m_Hook.GetOriginal());
+		static_assert(unSlot < kSayCommandCount);
+
+		auto const& arrRecords = GetSayDispatchRecords();
+		fnOriginalSayDispatch const OriginalDispatch = reinterpret_cast<fnOriginalSayDispatch>(arrRecords[unSlot].m_Hook.GetOriginal());
 		const int nClientIndex = g_SourceJSPlugin.GetCommandClient();
 		std::size_t unCommandIndex = 0;
 
-		while ((unCommandIndex < kSayCommandCount) && (pCommand != pRecords[unCommandIndex].m_pCommand)) {
+		while ((unCommandIndex < kSayCommandCount) && (pCommand != arrRecords[unCommandIndex].m_pCommand)) {
 			++unCommandIndex;
 		}
 
@@ -207,14 +310,14 @@ namespace {
 	using fnSayDispatch = decltype(&DispatchSayCommand<kGlobalSayCommandIndex>);
 
 	template <std::size_t... unSlots>
-	std::array<fnSayDispatch, sizeof...(unSlots)> GetSayDispatchCallbacks(std::index_sequence<unSlots...>) {
+	constexpr std::array<fnSayDispatch, sizeof...(unSlots)> GetSayDispatchCallbacks(std::index_sequence<unSlots...>) noexcept {
 		return { &DispatchSayCommand<unSlots>... };
 	}
 
 	void UninstallSayDispatch() {
-		auto* const pRecords = GetSayDispatchRecords();
+		auto& arrRecords = GetSayDispatchRecords();
 		for (std::size_t unSlot = kSayCommandCount; unSlot > 0; --unSlot) {
-			SayDispatchRecord& Record = pRecords[unSlot - 1];
+			SayDispatchRecord& Record = arrRecords[unSlot - 1];
 			Record.m_pCommand = nullptr;
 
 			if (Record.m_ppVTable && !Record.m_Hook.Release()) {
@@ -227,17 +330,18 @@ namespace {
 	}
 
 	void InstallSayDispatch() {
+		constexpr std::array<fnSayDispatch, kSayCommandCount> arrCallbacks = GetSayDispatchCallbacks(std::make_index_sequence<kSayCommandCount> {});
+
 		const int nDispatchIndex = SourceJS::ResolveConCommandDispatchIndex();
 		if (nDispatchIndex < 0) {
 			SourceJS::LogWarning("SourceJSPlugin.InstallSayDispatch failed: ConCommand::Dispatch slot is unavailable.");
 			return;
 		}
 
-		auto* const pRecords = GetSayDispatchRecords();
-		std::array<fnSayDispatch, kSayCommandCount> const arrCallbacks = GetSayDispatchCallbacks(std::make_index_sequence<kSayCommandCount> {});
+		auto& arrRecords = GetSayDispatchRecords();
 
 		for (std::size_t unSlot = 0; unSlot < kSayCommandCount; ++unSlot) {
-			SayDispatchRecord& Record = pRecords[unSlot];
+			SayDispatchRecord& Record = arrRecords[unSlot];
 			if (Record.m_pCommand) {
 				continue;
 			}
@@ -260,19 +364,22 @@ namespace {
 
 			auto* const pCommand = static_cast<ConCommand*>(pBase);
 			void** ppVTable = nullptr;
+
+			// These Source SDK ABIs put the primary vtable pointer at the start of ConCommand.
 			std::memcpy(&ppVTable, pCommand, sizeof(ppVTable));
 			if (!ppVTable) {
 				continue;
 			}
 
 			std::size_t unOwnerSlot = 0;
-			while ((unOwnerSlot < kSayCommandCount) && (ppVTable != pRecords[unOwnerSlot].m_ppVTable)) {
+			while ((unOwnerSlot < kSayCommandCount) && (ppVTable != arrRecords[unOwnerSlot].m_ppVTable)) {
 				++unOwnerSlot;
 			}
 
 			if (unOwnerSlot < kSayCommandCount) {
-				if (pRecords[unOwnerSlot].m_pCommand) {
+				if (arrRecords[unOwnerSlot].m_pCommand) {
 					Record.m_pCommand = pCommand;
+					SourceJS::LogInfo("SourceJSPlugin.InstallSayDispatch hooked Command=\"%s\" SharedVTableWith=\"%s\"", kSayCommandNames[unSlot], kSayCommandNames[unOwnerSlot]);
 				}
 
 				continue;
@@ -306,7 +413,7 @@ namespace {
 			return PLUGIN_CONTINUE;
 		}
 
-		std::string const& strCommandName = vecArguments[0];
+		std::string const& strCommandName = vecArguments.front();
 		const int nEntityIndex = GetEntityIndex(pEntity);
 		if (nEntityIndex <= 0) {
 			return PLUGIN_CONTINUE;
@@ -317,38 +424,42 @@ namespace {
 			return PLUGIN_STOP;
 		}
 
-		if (SourceJS::g_Application.GetRuntime().DispatchClientCommand(nEntityIndex, vecArguments)) {
+		auto& Runtime = SourceJS::g_Application.GetRuntime();
+		if (Runtime.DispatchClientCommand(nEntityIndex, vecArguments)) {
 			return PLUGIN_STOP;
 		}
 
-		if (SourceJS::g_Application.GetRuntime().OwnsRegisteredCommand(strCommandName)) {
+		if (Runtime.OwnsRegisteredCommand(strCommandName)) {
 			// The client path already ran, even if no callback requested a block.
 			return PLUGIN_STOP;
 		}
 
 		const std::size_t unSayCommandIndex = FindSayCommandIndex(strCommandName);
-		if (unSayCommandIndex < kSayCommandCount) {
-			const bool bTeamOnly = unSayCommandIndex != kGlobalSayCommandIndex;
+		if (unSayCommandIndex >= kSayCommandCount) {
+			return PLUGIN_CONTINUE;
+		}
+
 #ifndef SOURCEJS_OLD_CONSOLE_API
-			// The stock command hook is authoritative for the native dispatch path.
-			auto const* const pRecords = GetSayDispatchRecords();
-			if (pRecords[unSayCommandIndex].m_pCommand) {
-				return PLUGIN_CONTINUE;
-			}
+		// The stock command hook is authoritative for the native dispatch path.
+		auto const& arrRecords = GetSayDispatchRecords();
+		if (arrRecords[unSayCommandIndex].m_pCommand) {
+			return PLUGIN_CONTINUE;
+		}
 #endif
-			std::string const strText = JoinCommandArguments(vecArguments, 1);
-			if (SourceJS::g_Application.GetRuntime().DispatchSayCommand(nEntityIndex, strText, bTeamOnly)) {
-				return PLUGIN_STOP;
-			}
+
+		const bool bTeamOnly = unSayCommandIndex != kGlobalSayCommandIndex;
+		std::string const strText = JoinCommandArguments(vecArguments, 1);
+		if (Runtime.DispatchSayCommand(nEntityIndex, strText, bTeamOnly)) {
+			return PLUGIN_STOP;
 		}
 
 		return PLUGIN_CONTINUE;
 	}
 } // namespace
 
-// ----------------------------------------------------------------
+// ================================================================
 // CSourceJSPlugin
-// ----------------------------------------------------------------
+// ================================================================
 
 CSourceJSPlugin::CSourceJSPlugin() {
 	m_pCommandCVar = nullptr;
@@ -361,7 +472,8 @@ bool CSourceJSPlugin::RegisterConsoleVariables(CreateInterfaceFn const Interface
 	constexpr int kInterfaceFactoryCount = 2;
 
 	if (!m_bSDKLibrariesConnected) {
-		CreateInterfaceFn arrInterfaceFactories[] = { InterfaceFactory, GameServerFactory };
+		CreateInterfaceFn arrInterfaceFactories[kInterfaceFactoryCount] = { InterfaceFactory, GameServerFactory };
+
 		// Connection may throw after initializing only part of the SDK globals.
 		m_bSDKLibrariesConnected = true;
 #if defined(ENGINE_BRANCH_CSGO) || defined(ENGINE_BRANCH_BLADE)
@@ -416,6 +528,45 @@ void CSourceJSPlugin::UnregisterConsoleVariables(const bool bUnregisterVariables
 	}
 }
 
+bool CSourceJSPlugin::RegisterConsoleCommands(ICvar* const pCVar) {
+	if (!pCVar) {
+		SourceJS::LogWarning("SourceJSPlugin.RegisterConsoleCommands failed: ICvar is unavailable.");
+		return false;
+	}
+
+	auto* const pExistingCommand = SourceJS::g_Application.GetEngineInterfaces().FindCommandBase("sjs");
+	if (pExistingCommand && (pExistingCommand != m_pSourceJSCommand.get())) {
+		m_pCommandCVar = nullptr;
+		SourceJS::LogInfo("SourceJSPlugin.RegisterConsoleCommands completed: sjs is already registered.");
+		return true;
+	}
+
+	if (!m_pSourceJSCommand) {
+		m_pSourceJSCommand = std::make_unique<ConCommand>("sjs", HandleSourceJSCommand, "SourceJS runtime command tree.", SourceJS::kSourceJSOwnedCommandFlag);
+	}
+
+	// The SDK can register during construction; retain the unregister route if bookkeeping throws.
+	m_pCommandCVar = pCVar;
+	if (!SourceJS::g_Application.GetEngineInterfaces().RegisterConCommand(m_pSourceJSCommand.get())) {
+		SourceJS::LogError("SourceJSPlugin.RegisterConsoleCommands failed: ICvar rejected sjs registration.");
+		m_pCommandCVar = nullptr;
+		return false;
+	}
+
+	SourceJS::LogInfo("SourceJSPlugin.RegisterConsoleCommands completed: sjs registered.");
+
+	return true;
+}
+
+void CSourceJSPlugin::UnregisterConsoleCommands() {
+	if (m_pSourceJSCommand && m_pCommandCVar) {
+		SourceJS::g_Application.GetEngineInterfaces().UnregisterConCommand(m_pSourceJSCommand.get());
+	}
+
+	// The SDK pending lists may borrow m_pSourceJSCommand until DLL teardown.
+	m_pCommandCVar = nullptr;
+}
+
 bool CSourceJSPlugin::Load(CreateInterfaceFn InterfaceFactory, CreateInterfaceFn GameServerFactory) {
 	if (!InterfaceFactory || !GameServerFactory) {
 		SourceJS::LogError("SourceJSPlugin.Load failed: interface factories are required.");
@@ -427,19 +578,22 @@ bool CSourceJSPlugin::Load(CreateInterfaceFn InterfaceFactory, CreateInterfaceFn
 	const bool bSDKLibrariesWereConnected = m_bSDKLibrariesConnected;
 	const bool bCVarsWereRegistered = m_bCVarsRegistered;
 	bool bLoaded = false;
+
 	InvokeEngineCallback("SourceJSPlugin.Load", [this, InterfaceFactory, GameServerFactory, &bLoaded]() {
 		if (!RegisterConsoleVariables(InterfaceFactory, GameServerFactory)) {
 			return;
 		}
 
-		ICvar* pEarlyCVar = nullptr;
 #if defined(CVAR_INTERFACE_VERSION)
-		pEarlyCVar = static_cast<ICvar*>(InterfaceFactory(CVAR_INTERFACE_VERSION, nullptr));
+		ICvar* const pEarlyCVar = static_cast<ICvar*>(InterfaceFactory(CVAR_INTERFACE_VERSION, nullptr));
 #elif defined(VENGINE_CVAR_INTERFACE_VERSION)
-		pEarlyCVar = static_cast<ICvar*>(InterfaceFactory(VENGINE_CVAR_INTERFACE_VERSION, nullptr));
+		ICvar* const pEarlyCVar = static_cast<ICvar*>(InterfaceFactory(VENGINE_CVAR_INTERFACE_VERSION, nullptr));
+#else
+		ICvar* const pEarlyCVar = nullptr;
 #endif
 
 		SourceJS::g_Application.GetEngineInterfaces().SetEarlyCVar(pEarlyCVar);
+
 		// Registration may be retried after Application::Load resolves the final ICvar.
 		RegisterConsoleCommands(pEarlyCVar);
 
@@ -454,11 +608,13 @@ bool CSourceJSPlugin::Load(CreateInterfaceFn InterfaceFactory, CreateInterfaceFn
 #ifndef SOURCEJS_OLD_CONSOLE_API
 		InvokeEngineCallback("SourceJSPlugin.Load.InstallSayDispatch", InstallSayDispatch);
 #endif
+		InvokeEngineCallback("SourceJSPlugin.Load.InstallClientConnectionListener", InstallClientConnectionListener);
 
 		bLoaded = true;
 	});
+
 	if (!bLoaded) {
-		// Roll back only this attempt; never unload a previously running application.
+		// Roll back resources acquired by this attempt.
 		if (!bCommandWasRegistered) {
 			InvokeEngineCallback("SourceJSPlugin.Load.UnregisterConsoleCommands", [this]() {
 				UnregisterConsoleCommands();
@@ -486,13 +642,16 @@ void CSourceJSPlugin::Unload() {
 #ifndef SOURCEJS_OLD_CONSOLE_API
 	InvokeEngineCallback("SourceJSPlugin.Unload.UninstallSayDispatch", UninstallSayDispatch);
 #endif
+	InvokeEngineCallback("SourceJSPlugin.Unload.RemoveClientConnectionListener", RemoveClientConnectionListener);
 
 	InvokeEngineCallback("SourceJSPlugin.Unload.UnregisterConsoleCommands", [this]() {
 		UnregisterConsoleCommands();
 	});
+
 	InvokeEngineCallback("SourceJSPlugin.Unload", []() {
 		SourceJS::g_Application.Unload();
 	});
+
 	InvokeEngineCallback("SourceJSPlugin.Unload.UnregisterConsoleVariables", [this]() {
 		UnregisterConsoleVariables();
 	});
@@ -519,7 +678,7 @@ void CSourceJSPlugin::UnPause() {
 }
 
 char const* CSourceJSPlugin::GetPluginDescription() {
-	return "SourceJS, JavaScript V8 runtime for Source Engine.";
+	return "SourceJS, JavaScript V8 runtime for Source Engine by RenardDev.";
 }
 
 void CSourceJSPlugin::LevelInit(char const* const pszMapName) {
@@ -532,6 +691,7 @@ void CSourceJSPlugin::ServerActivate(edict_t*, const int nEdictCount, const int 
 #ifndef SOURCEJS_OLD_CONSOLE_API
 	InvokeEngineCallback("SourceJSPlugin.ServerActivate.InstallSayDispatch", InstallSayDispatch);
 #endif
+	InvokeEngineCallback("SourceJSPlugin.ServerActivate.InstallClientConnectionListener", InstallClientConnectionListener);
 
 	InvokeEngineCallback("SourceJSPlugin.ServerActivate", [nEdictCount, nMaximumClients]() {
 		SourceJS::g_Application.ServerActivate(nEdictCount, nMaximumClients);
@@ -575,8 +735,8 @@ void CSourceJSPlugin::ClientPutInServer(edict_t* const pEntity, char const* cons
 	});
 }
 
-void CSourceJSPlugin::SetCommandClient(const int nClientIndex) {
-	m_nCommandClientSlot = nClientIndex;
+void CSourceJSPlugin::SetCommandClient(const int nClientSlot) {
+	m_nCommandClientSlot = nClientSlot;
 }
 
 void CSourceJSPlugin::ClientSettingsChanged(edict_t* const pEdict) {
@@ -586,11 +746,12 @@ void CSourceJSPlugin::ClientSettingsChanged(edict_t* const pEdict) {
 }
 
 PLUGIN_RESULT CSourceJSPlugin::ClientConnect(bool* const pbAllowConnectOut, edict_t* const pEntity, char const* const pszName, char const* const pszAddress, char* const pszRejectOut, const int nMaximumRejectLength) {
-	// Failure must not bypass a connection veto or expose unwritten rejection text.
+	// Keep the default veto and clear the rejection text if the callback throws.
 	bool bAllowed = false;
 	const bool bCompleted = InvokeEngineCallback("SourceJSPlugin.ClientConnect", [&bAllowed, pEntity, pszName, pszAddress, pszRejectOut, nMaximumRejectLength]() {
 		bAllowed = SourceJS::g_Application.ClientConnect(GetEntityIndex(pEntity), pszName, pszAddress, pszRejectOut, nMaximumRejectLength);
 	});
+
 	if (!bCompleted && pszRejectOut && (nMaximumRejectLength > 0)) {
 		pszRejectOut[0] = '\0';
 	}
@@ -604,57 +765,23 @@ PLUGIN_RESULT CSourceJSPlugin::ClientConnect(bool* const pbAllowConnectOut, edic
 
 #ifdef SOURCEJS_OLD_CONSOLE_API
 PLUGIN_RESULT CSourceJSPlugin::ClientCommand(edict_t* const pEntity) {
-	PLUGIN_RESULT Result = PLUGIN_CONTINUE;
-	InvokeEngineCallback("SourceJSPlugin.ClientCommand", [pEntity, &Result]() {
-		Result = HandleClientCommand(pEntity, BuildCommandArguments());
+	PLUGIN_RESULT CommandResult = PLUGIN_CONTINUE;
+	InvokeEngineCallback("SourceJSPlugin.ClientCommand", [pEntity, &CommandResult]() {
+		CommandResult = HandleClientCommand(pEntity, BuildCommandArguments());
 	});
 
-	return Result;
+	return CommandResult;
 }
 #else
 PLUGIN_RESULT CSourceJSPlugin::ClientCommand(edict_t* const pEntity, CCommand const& Command) {
-	PLUGIN_RESULT Result = PLUGIN_CONTINUE;
-	InvokeEngineCallback("SourceJSPlugin.ClientCommand", [pEntity, &Command, &Result]() {
-		Result = HandleClientCommand(pEntity, BuildCommandArguments(Command));
+	PLUGIN_RESULT CommandResult = PLUGIN_CONTINUE;
+	InvokeEngineCallback("SourceJSPlugin.ClientCommand", [pEntity, &Command, &CommandResult]() {
+		CommandResult = HandleClientCommand(pEntity, BuildCommandArguments(Command));
 	});
 
-	return Result;
+	return CommandResult;
 }
 #endif
-
-void CSourceJSPlugin::ClientFullyConnect(edict_t* const pEntity) {
-	InvokeEngineCallback("SourceJSPlugin.ClientFullyConnect", [pEntity]() {
-		SourceJS::g_Application.ClientFullyConnect(GetEntityIndex(pEntity));
-	});
-}
-
-void CSourceJSPlugin::OnEdictAllocated(edict_t* pEdict) {
-	InvokeEngineCallback("SourceJSPlugin.OnEdictAllocated", [pEdict]() {
-		SourceJS::g_Application.EdictAllocated(GetEntityIndex(pEdict));
-	});
-}
-
-void CSourceJSPlugin::OnEdictFreed(edict_t const* pEdict) {
-	InvokeEngineCallback("SourceJSPlugin.OnEdictFreed", [pEdict]() {
-		SourceJS::g_Application.EdictFreed(pEdict);
-	});
-}
-
-bool CSourceJSPlugin::BNetworkCryptKeyCheckRequired(const uint32, const uint16, const uint32, const bool) {
-	return false;
-}
-
-bool CSourceJSPlugin::BNetworkCryptKeyValidate(const uint32, const uint16, const uint32, const int, const int, byte* const, byte* const) {
-	return false;
-}
-
-int CSourceJSPlugin::GetCommandClient() const noexcept {
-	if ((m_nCommandClientSlot < 0) || (m_nCommandClientSlot == std::numeric_limits<int>::max())) {
-		return 0;
-	}
-
-	return m_nCommandClientSlot + 1;
-}
 
 PLUGIN_RESULT CSourceJSPlugin::NetworkIDValidated(char const* const pszUserName, char const* const pszNetworkID) {
 	InvokeEngineCallback("SourceJSPlugin.NetworkIDValidated", [pszUserName, pszNetworkID]() {
@@ -672,41 +799,36 @@ void CSourceJSPlugin::OnQueryCvarValueFinished(const QueryCvarCookie_t nQueryCoo
 }
 #endif
 
-bool CSourceJSPlugin::RegisterConsoleCommands(ICvar* const pCVar) {
-	if (!pCVar) {
-		SourceJS::LogWarning("SourceJSPlugin.RegisterConsoleCommands failed: ICvar is unavailable.");
-		return false;
-	}
-
-	auto* const pExistingCommand = SourceJS::g_Application.GetEngineInterfaces().FindCommandBase("sjs");
-	if (pExistingCommand && (pExistingCommand != m_pSourceJSCommand.get())) {
-		m_pCommandCVar = nullptr;
-		SourceJS::LogInfo("SourceJSPlugin.RegisterConsoleCommands completed: sjs is already registered.");
-		return true;
-	}
-
-	if (!m_pSourceJSCommand) {
-		m_pSourceJSCommand = std::make_unique<ConCommand>("sjs", HandleSourceJSCommand, "SourceJS runtime command tree.", SourceJS::kSourceJSOwnedCommandFlag);
-	}
-
-	// The SDK can register during construction; retain the unregister route if bookkeeping throws.
-	m_pCommandCVar = pCVar;
-	if (!SourceJS::g_Application.GetEngineInterfaces().RegisterConCommand(m_pSourceJSCommand.get())) {
-		SourceJS::LogError("SourceJSPlugin.RegisterConsoleCommands failed: ICvar rejected sjs registration.");
-		m_pCommandCVar = nullptr;
-		return false;
-	}
-
-	SourceJS::LogInfo("SourceJSPlugin.RegisterConsoleCommands completed: sjs registered.");
-
-	return true;
+void CSourceJSPlugin::OnEdictAllocated(edict_t* const pEdict) {
+	InvokeEngineCallback("SourceJSPlugin.OnEdictAllocated", [pEdict]() {
+		SourceJS::g_Application.EdictAllocated(GetEntityIndex(pEdict));
+	});
 }
 
-void CSourceJSPlugin::UnregisterConsoleCommands() {
-	if (m_pSourceJSCommand && m_pCommandCVar) {
-		SourceJS::g_Application.GetEngineInterfaces().UnregisterConCommand(m_pSourceJSCommand.get());
+void CSourceJSPlugin::OnEdictFreed(edict_t const* const pEdict) {
+	InvokeEngineCallback("SourceJSPlugin.OnEdictFreed", [pEdict]() {
+		SourceJS::g_Application.EdictFreed(pEdict);
+	});
+}
+
+void CSourceJSPlugin::ClientFullyConnect(edict_t* const pEntity) {
+	InvokeEngineCallback("SourceJSPlugin.ClientFullyConnect", [pEntity]() {
+		SourceJS::g_Application.ClientFullyConnect(GetEntityIndex(pEntity));
+	});
+}
+
+bool CSourceJSPlugin::BNetworkCryptKeyCheckRequired(const uint32, const uint16, const uint32, const bool) {
+	return false;
+}
+
+bool CSourceJSPlugin::BNetworkCryptKeyValidate(const uint32, const uint16, const uint32, const int, const int, byte* const, byte* const) {
+	return false;
+}
+
+int CSourceJSPlugin::GetCommandClient() const noexcept {
+	if ((m_nCommandClientSlot < 0) || (m_nCommandClientSlot == std::numeric_limits<int>::max())) {
+		return 0;
 	}
 
-	// SDK pending lists can still borrow this object; keep it alive until DLL teardown.
-	m_pCommandCVar = nullptr;
+	return m_nCommandClientSlot + 1;
 }

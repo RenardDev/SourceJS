@@ -70,13 +70,13 @@ function AssertCVarContracts(strSource) {
 
 	for (const strCallback of ["FindConVarCallback", "GetConVarCallback", "RequireConVarCallback", "CreateConVarCallback", "FindPublicConVarCallback"]) {
 		const strOwner = ExtractFunction(strSource, "void " + strCallback + "(");
-		g_Assert.match(strOwner, /if \(ConstructionFailure\.HasCaught\(\) \|\| Local(?:ConVar|Value)\.IsEmpty\(\)\) \{\s*if \(!ConstructionFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kConstructionError\);\s*}\s*ConstructionFailure\.ReThrow\(\);\s*return;/);
+		g_Assert.match(strOwner, /if \(ConstructionFailure\.HasCaught\(\) \|\| LocalConVar(?:Value)?\.IsEmpty\(\)\) \{\s*if \(!ConstructionFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kConstructionError\);\s*}\s*ConstructionFailure\.ReThrow\(\);\s*return;/);
 	}
 
-	const strAppend = ExtractFunction(strSource, "bool CVarsAppendList(");
+	const strAppend = ExtractFunction(strSource, "bool AppendConCommandBaseRecords(");
 	g_Assert.match(strAppend, /if \(unCommandBaseIndexOut >= kMaximumRecordCount\)/);
 	g_Assert.match(strAppend, /if \(RecordFailure\.HasCaught\(\)\) \{\s*RecordFailure\.ReThrow\(\);\s*return false;/);
-	g_Assert.match(strAppend, /if \(LocalRecord\.IsEmpty\(\) \|\| !LocalArray->CreateDataProperty\(LocalContext, unCommandBaseIndexOut, LocalRecord\)\.FromMaybe\(false\)\)/);
+	g_Assert.match(strAppend, /if \(LocalRecord\.IsEmpty\(\) \|\| !LocalCommandRecords->CreateDataProperty\(LocalContext, unCommandBaseIndexOut, LocalRecord\)\.FromMaybe\(false\)\)/);
 	g_Assert.match(strAppend, /RecordFailure\.ReThrow\(\);\s*return false;\s*}\s*(?:\+\+unCommandBaseIndexOut|unCommandBaseIndexOut\+\+);\s*return true;/);
 	g_Assert.match(strAppend, /AppendCommandBase\(pCommandBase\)/);
 	g_Assert.match(strAppend, /for \(auto const\* pCommandBase = pCVar->GetCommands\(\); pCommandBase; pCommandBase = pCommandBase->GetNext\(\)\)/);
@@ -85,9 +85,9 @@ function AssertCVarContracts(strSource) {
 
 	const strNameReader = ExtractFunction(strSource, "bool ReadConVarName(");
 	g_Assert.match(strNameReader, /if \(!pszEncodedName\) \{\s*ThrowError\(pIsolate, kConversionError\);\s*ConversionFailure\.ReThrow\(\);\s*return false;/);
-	g_Assert.match(strNameReader, /const std::size_t unEncodedNameLength = static_cast<std::size_t>\(UTF8Value\.length\(\)\);/);
-	g_Assert.match(strNameReader, /if \(std::memchr\(pszEncodedName, '\\0', unEncodedNameLength\)\) \{\s*ThrowError\(pIsolate, kEmbeddedNULNameError\);\s*ConversionFailure\.ReThrow\(\);\s*return false;/);
-	g_Assert.ok(strNameReader.includes("strConVarNameOut.assign(pszEncodedName, unEncodedNameLength);") && (strNameReader.indexOf("strConVarNameOut.assign(") > strNameReader.indexOf("if (std::memchr(")), "Commit name output only after complete NUL validation.");
+	g_Assert.match(strNameReader, /const std::size_t unEncodedNameByteCount = static_cast<std::size_t>\(UTF8Value\.length\(\)\);/);
+	g_Assert.match(strNameReader, /if \(std::memchr\(pszEncodedName, '\\0', unEncodedNameByteCount\)\) \{\s*ThrowError\(pIsolate, kEmbeddedNULNameError\);\s*ConversionFailure\.ReThrow\(\);\s*return false;/);
+	g_Assert.ok(strNameReader.includes("strConVarNameOut.assign(pszEncodedName, unEncodedNameByteCount);") && (strNameReader.indexOf("strConVarNameOut.assign(") > strNameReader.indexOf("if (std::memchr(")), "Commit name output only after complete NUL validation.");
 
 	for (const strCallback of ["FindConVarCallback", "DoesConVarExistCallback", "GetConVarCallback", "CreateConVarCallback", "SetConVarPublicCallback", "IsConVarPublicCallback", "FindPublicConVarCallback"]) {
 		const strOwner = ExtractFunction(strSource, "void " + strCallback + "(");
@@ -97,12 +97,12 @@ function AssertCVarContracts(strSource) {
 		g_Assert.doesNotMatch(strOwner, /ValueToString/);
 	}
 
-	const strRequiredConVar = ExtractFunction(strSource, "ConVar* CVarsRequireConVarFromArguments(");
+	const strRequiredConVar = ExtractFunction(strSource, "ConVar* RequireConVarFromArguments(");
 	g_Assert.match(strRequiredConVar, /if \(!ReadConVarName\(pIsolate, CallbackInformation\[kNameArgumentIndex\], strConVarName\)\) \{\s*return nullptr;/);
 	g_Assert.ok(strRequiredConVar.indexOf("ReadConVarName(") < strRequiredConVar.indexOf("pCVar->FindVar("));
 	g_Assert.doesNotMatch(strRequiredConVar, /ValueToString/);
 
-	const strRequiredCommandBase = ExtractFunction(strSource, "ConCommandBase* CVarsRequireConCommandBaseFromArguments(");
+	const strRequiredCommandBase = ExtractFunction(strSource, "ConCommandBase* RequireConCommandBaseFromArguments(");
 	g_Assert.match(strRequiredCommandBase, /if \(!ReadCommandName\(CallbackInformation, kNameArgumentIndex, strCommandBaseName\)\) \{\s*return nullptr;/);
 	g_Assert.ok(strRequiredCommandBase.indexOf("ReadCommandName(") < strRequiredCommandBase.indexOf("FindCommandBase("));
 	g_Assert.doesNotMatch(strRequiredCommandBase, /ValueToString/);
@@ -116,12 +116,12 @@ function AssertCVarContracts(strSource) {
 	g_Assert.match(strFactory, /} catch \(\.\.\.\) \{\s*if \(PropertyInstallationFailure\.HasCaught\(\)\) \{\s*PropertyInstallationFailure\.ReThrow\(\);\s*}\s*throw;/);
 
 	const strConversion = ExtractFunction(strSource, "bool ReadConVarString(");
-	g_Assert.match(strConversion, /if \(!LocalValue->ToString\(LocalContext\)\.ToLocal\(&LocalString\)\) \{\s*if \(!ConversionFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kConversionError\);\s*}\s*ConversionFailure\.ReThrow\(\);\s*return false;/);
-	g_Assert.match(strConversion, /if \(ConversionFailure\.HasCaught\(\) \|\| !pszValue\) \{\s*if \(!ConversionFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kConversionError\);\s*}\s*ConversionFailure\.ReThrow\(\);\s*return false;/);
+	g_Assert.match(strConversion, /if \(!LocalValue->ToString\(LocalContext\)\.ToLocal\(&LocalConvertedString\)\) \{\s*if \(!ConversionFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kConversionError\);\s*}\s*ConversionFailure\.ReThrow\(\);\s*return false;/);
+	g_Assert.match(strConversion, /if \(ConversionFailure\.HasCaught\(\) \|\| !pszEncodedValue\) \{\s*if \(!ConversionFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kConversionError\);\s*}\s*ConversionFailure\.ReThrow\(\);\s*return false;/);
 
 	const strSetter = ExtractFunction(strSource, "void SetConVarCallback(");
-	g_Assert.match(strSetter, /GetFloatArgument\(pIsolate, LocalContext, CallbackInformation\[kValueArgumentIndex\], kNumericValueError, flValue\)/);
-	g_Assert.match(strSetter, /if \(!ReadConVarString\(pIsolate, LocalContext, CallbackInformation\[kValueArgumentIndex\], strValue\)\) \{\s*return;/);
+	g_Assert.match(strSetter, /GetFloatArgument\(pIsolate, LocalContext, LocalConVarValue, kNumericValueError, flNumericValue\)/);
+	g_Assert.match(strSetter, /if \(!ReadConVarString\(pIsolate, LocalContext, LocalConVarValue, strNativeValue\)\) \{\s*return;/);
 
 	const strCreation = ExtractFunction(strSource, "void CreateConVarCallback(");
 	g_Assert.equal((strCreation.match(/!ReadConVarString\(/g) ?? []).length, 2);
@@ -142,15 +142,15 @@ function AssertCVarContracts(strSource) {
 	g_Assert.ok(strSource.includes("std::unique_ptr<ConVar> m_pConVar;"));
 
 	const strTagsGetter = ExtractFunction(strSource, "void GetServerTagsStringCallback(");
-	g_Assert.match(strTagsGetter, /if \(ConstructionFailure\.HasCaught\(\) \|\| LocalString\.IsEmpty\(\)\) \{\s*if \(!ConstructionFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kConstructionError\);\s*}\s*ConstructionFailure\.ReThrow\(\);\s*return;/);
+	g_Assert.match(strTagsGetter, /if \(ConstructionFailure\.HasCaught\(\) \|\| LocalTagList\.IsEmpty\(\)\) \{\s*if \(!ConstructionFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kConstructionError\);\s*}\s*ConstructionFailure\.ReThrow\(\);\s*return;/);
 
 	for (const strCallback of ["SetServerTagsStringCallback", "HasServerTagCallback", "AddServerTagCallback", "RemoveServerTagCallback"]) {
 		const strOwner = ExtractFunction(strSource, "void " + strCallback + "(");
-		g_Assert.match(strOwner, /if \(!ReadConVarString\(pIsolate, LocalContext, CallbackInformation\[k(?:Value|Tag)ArgumentIndex\], str(?:Value|RawTag)\)\) \{\s*return;/);
+		g_Assert.match(strOwner, /if \(!ReadConVarString\(pIsolate, LocalContext, CallbackInformation\[k(?:Value|Tag)ArgumentIndex\], str(?:TagList|RawTag)\)\) \{\s*return;/);
 	}
 
 	const strTagsArray = ExtractFunction(strSource, "void GetServerTagsCallback(");
-	g_Assert.match(strTagsArray, /if \(vecTags\.size\(\) > kMaximumTagCount\) \{\s*ThrowError\(pIsolate, kTagCountError\);\s*return;/);
+	g_Assert.match(strTagsArray, /const std::size_t unTagCount = vecTags\.size\(\);\s*if \(unTagCount > kMaximumTagCount\) \{\s*ThrowError\(pIsolate, kTagCountError\);\s*return;/);
 	g_Assert.match(strTagsArray, /if \(ConstructionFailure\.HasCaught\(\) \|\| LocalArray\.IsEmpty\(\)\) \{\s*if \(!ConstructionFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kConstructionError\);\s*}\s*ConstructionFailure\.ReThrow\(\);\s*return;/);
 	g_Assert.match(strTagsArray, /if \(ConstructionFailure\.HasCaught\(\)\) \{\s*ConstructionFailure\.ReThrow\(\);\s*return;/);
 	g_Assert.match(strTagsArray, /if \(LocalTag\.IsEmpty\(\) \|\| !LocalArray->CreateDataProperty\(LocalContext, static_cast<std::uint32_t>\(unTagIndex\), LocalTag\)\.FromMaybe\(false\)\) \{\s*if \(!ConstructionFailure\.HasCaught\(\)\) \{\s*ThrowError\(pIsolate, kConstructionError\);\s*}\s*ConstructionFailure\.ReThrow\(\);\s*return;/);
@@ -172,27 +172,27 @@ for (const strCallback of ["FindConVarCallback", "GetConVarCallback", "RequireCo
 	AssertRegression("void " + strCallback + "(", "ConstructionFailure.ReThrow();", "");
 }
 
-AssertRegression("bool CVarsAppendList(", "if (unCommandBaseIndexOut >= kMaximumRecordCount)", "if (false)");
-AssertRegression("bool CVarsAppendList(", "RecordFailure.ReThrow();", "");
-AssertRegression("bool CVarsAppendList(", "LocalRecord.IsEmpty() || ", "");
-AssertRegression("bool CVarsAppendList(", "LocalArray->CreateDataProperty(", "LocalArray->Set(");
-AssertRegression("bool CVarsAppendList(", "++unCommandBaseIndexOut;", "");
-AssertRegression("bool CVarsAppendList(", "for (auto const* pCommandBase = pCVar->GetCommands();", "for (auto* pCommandBase = pCVar->GetCommands();");
-AssertRegression("bool CVarsAppendList(", "AppendCommandBase(pCommandBase)", "AppendCommandBase(const_cast<ConCommandBase*>(pCommandBase))");
-AssertRegression("bool CVarsAppendList(", "RecordFailure.ReThrow();\n\t\t\t\t\t}\n\n\t\t\t\t\tthrow;", "throw;\n\t\t\t\t\t}\n\n\t\t\t\t\tthrow;");
+AssertRegression("bool AppendConCommandBaseRecords(", "if (unCommandBaseIndexOut >= kMaximumRecordCount)", "if (false)");
+AssertRegression("bool AppendConCommandBaseRecords(", "RecordFailure.ReThrow();", "");
+AssertRegression("bool AppendConCommandBaseRecords(", "LocalRecord.IsEmpty() || ", "");
+AssertRegression("bool AppendConCommandBaseRecords(", "LocalCommandRecords->CreateDataProperty(", "LocalCommandRecords->Set(");
+AssertRegression("bool AppendConCommandBaseRecords(", "++unCommandBaseIndexOut;", "");
+AssertRegression("bool AppendConCommandBaseRecords(", "for (auto const* pCommandBase = pCVar->GetCommands();", "for (auto* pCommandBase = pCVar->GetCommands();");
+AssertRegression("bool AppendConCommandBaseRecords(", "AppendCommandBase(pCommandBase)", "AppendCommandBase(const_cast<ConCommandBase*>(pCommandBase))");
+AssertRegression("bool AppendConCommandBaseRecords(", "RecordFailure.ReThrow();\n\t\t\t\t\t}\n\n\t\t\t\t\tthrow;", "throw;\n\t\t\t\t\t}\n\n\t\t\t\t\tthrow;");
 AssertRegression("bool ReadConVarName(", "ThrowError(pIsolate, kConversionError);", "");
 AssertRegression("bool ReadConVarName(", "ConversionFailure.ReThrow();", "");
 AssertRegression("bool ReadConVarName(", "static_cast<std::size_t>(UTF8Value.length())", "std::strlen(pszEncodedName)");
 AssertRegression("bool ReadConVarName(", "UTF8Value.length()", "UTF8ValueXlength()");
-AssertRegression("bool ReadConVarName(", "if (std::memchr(pszEncodedName, '\\0', unEncodedNameLength))", "if (false)");
-AssertRegression("bool ReadConVarName(", "const std::size_t unEncodedNameLength =", "strConVarNameOut.assign(pszEncodedName, static_cast<std::size_t>(UTF8Value.length()));\n\t\t\tconst std::size_t unEncodedNameLength =");
+AssertRegression("bool ReadConVarName(", "if (std::memchr(pszEncodedName, '\\0', unEncodedNameByteCount))", "if (false)");
+AssertRegression("bool ReadConVarName(", "const std::size_t unEncodedNameByteCount =", "strConVarNameOut.assign(pszEncodedName, static_cast<std::size_t>(UTF8Value.length()));\n\t\t\tconst std::size_t unEncodedNameByteCount =");
 
 for (const strCallback of ["FindConVarCallback", "DoesConVarExistCallback", "GetConVarCallback", "CreateConVarCallback", "SetConVarPublicCallback", "IsConVarPublicCallback", "FindPublicConVarCallback"]) {
 	AssertRegression("void " + strCallback + "(", "if (!ReadConVarName(pIsolate, CallbackInformation[kNameArgumentIndex], strConVarName))", "if (false)");
 }
 
-AssertRegression("ConVar* CVarsRequireConVarFromArguments(", "if (!ReadConVarName(pIsolate, CallbackInformation[kNameArgumentIndex], strConVarName))", "if (false)");
-AssertRegression("ConCommandBase* CVarsRequireConCommandBaseFromArguments(", "if (!ReadCommandName(CallbackInformation, kNameArgumentIndex, strCommandBaseName))", "if (false)");
+AssertRegression("ConVar* RequireConVarFromArguments(", "if (!ReadConVarName(pIsolate, CallbackInformation[kNameArgumentIndex], strConVarName))", "if (false)");
+AssertRegression("ConCommandBase* RequireConCommandBaseFromArguments(", "if (!ReadCommandName(CallbackInformation, kNameArgumentIndex, strCommandBaseName))", "if (false)");
 
 for (const strCallback of ["FindConVarCallback", "GetConVarCallback", "RequireConVarCallback", "CreateConVarCallback", "FindPublicConVarCallback", "GetServerTagsStringCallback", "GetServerTagsCallback"]) {
 	AssertRegression("void " + strCallback + "(", "ConstructionFailure.ReThrow();\n\t\t\t\t}\n\n\t\t\t\tthrow;", "throw;\n\t\t\t\t}\n\n\t\t\t\tthrow;");
@@ -200,8 +200,8 @@ for (const strCallback of ["FindConVarCallback", "GetConVarCallback", "RequireCo
 
 AssertRegression("v8::Local<v8::Object> MakeConVarObject(", "PropertyInstallationFailure.ReThrow();\n\t\t\t\t\t}\n\n\t\t\t\t\tthrow;", "throw;\n\t\t\t\t\t}\n\n\t\t\t\t\tthrow;");
 AssertRegression("bool ReadConVarString(", "ConversionFailure.ReThrow();", "");
-AssertRegression("bool ReadConVarString(", "!pszValue", "false");
-AssertRegression("void SetConVarCallback(", "if (!ReadConVarString(pIsolate, LocalContext, CallbackInformation[kValueArgumentIndex], strValue))", "if (false)");
+AssertRegression("bool ReadConVarString(", "!pszEncodedValue", "false");
+AssertRegression("void SetConVarCallback(", "if (!ReadConVarString(pIsolate, LocalContext, LocalConVarValue, strNativeValue))", "if (false)");
 AssertRegression("void SetConVarCallback(", "GetFloatArgument(", "GetNumberArgument(");
 AssertRegression("void CreateConVarCallback(", "!ReadConVarString(", "!IgnoredConversion(");
 AssertRegression("ConVar* CreateOrRegisterOwnedConVar(", "vecCreatedConVars.push_back(std::move(pStorage));", "");
@@ -214,13 +214,13 @@ AssertRegression("void CreateConVarCallback(", "pCurrentCommandBase && pCurrentC
 AssertRegression("void UnregisterCreatedConVars(", "FindCommandBase(pStorage->m_strName) == pConVar", "true");
 AssertRegression("void UnregisterCreatedConVars(", "g_Application.GetEngineInterfaces().UnregisterConCommand(pConVar);", "");
 AssertRegression("void GetServerTagsStringCallback(", "ConstructionFailure.ReThrow();", "");
-AssertRegression("void GetServerTagsStringCallback(", "LocalString.IsEmpty()", "false");
+AssertRegression("void GetServerTagsStringCallback(", "LocalTagList.IsEmpty()", "false");
 
 for (const strCallback of ["SetServerTagsStringCallback", "HasServerTagCallback", "AddServerTagCallback", "RemoveServerTagCallback"]) {
 	AssertRegression("void " + strCallback + "(", "!ReadConVarString(", "!IgnoredConversion(");
 }
 
-AssertRegression("void GetServerTagsCallback(", "vecTags.size() > kMaximumTagCount", "false");
+AssertRegression("void GetServerTagsCallback(", "unTagCount > kMaximumTagCount", "false");
 AssertRegression("void GetServerTagsCallback(", "LocalArray.IsEmpty()", "false");
 AssertRegression("void GetServerTagsCallback(", "if (ConstructionFailure.HasCaught())", "if (false)");
 AssertRegression("void GetServerTagsCallback(", "LocalTag.IsEmpty()", "false");

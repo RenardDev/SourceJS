@@ -7,8 +7,7 @@ const { GetAll: g_GetAllWeaponScripts } = require("weapons/scripts");
 
 const g_NativeWeaponFilters = GetModule("filters/weapons");
 const g_NativeWeapons = GetModule("weapons");
-const g_mapRegisteredWeaponTagFilters = new Map();
-const g_setWeaponIteratorClasses = new Set();
+
 const g_mapWeaponMetadataFields = new Map([
 	["BaseName", "BaseWeaponName"],
 	["ClassName", "ClassName"],
@@ -30,6 +29,9 @@ const g_mapWeaponMetadataFields = new Map([
 	["Slot", "WeaponSlot"],
 	["Type", "WeaponType"],
 ]);
+
+const g_mapRegisteredWeaponTagFilters = new Map();
+const g_setWeaponIteratorClasses = new Set();
 
 function GetWeaponNameFromClassName(strWeaponClassName) {
 	const strWeaponClassPrefix = "weapon_";
@@ -86,7 +88,7 @@ function CollectWeaponClassInformation() {
 		mapWeaponClassesByName.set(strWeaponClassName, CreateWeaponClassInformation(strWeaponClassName, WeaponDataRecord));
 	}
 
-	const vecNativeWeaponClassNames = g_NativeWeapons.Classes();
+	const vecNativeWeaponClassNames = g_NativeWeapons.GetClasses();
 	for (const strNativeWeaponClassName of vecNativeWeaponClassNames) {
 		if (!mapWeaponClassesByName.has(strNativeWeaponClassName)) {
 			mapWeaponClassesByName.set(strNativeWeaponClassName, CreateMinimalWeaponClassInformation(strNativeWeaponClassName));
@@ -134,7 +136,7 @@ function RequireWeaponTags(vecWeaponTags, strValueName) {
 	return vecWeaponTags;
 }
 
-function WeaponHasTag(WeaponValue, strWeaponTag) {
+function HasWeaponTag(WeaponValue, strWeaponTag) {
 	if ((WeaponValue === null) || (WeaponValue === undefined) || (typeof WeaponValue !== "object")) {
 		return false;
 	}
@@ -185,7 +187,7 @@ function SynchronizeWeaponTagFilters(IteratorClass, setWeaponTags) {
 			continue;
 		}
 
-		const FilterCallback = (WeaponValue) => WeaponHasTag(WeaponValue, strWeaponTag);
+		const FilterCallback = (WeaponValue) => HasWeaponTag(WeaponValue, strWeaponTag);
 		IteratorClass.RegisterFilter(strWeaponTag, FilterCallback);
 		mapRegisteredTagFilters.set(strWeaponTag, FilterCallback);
 	}

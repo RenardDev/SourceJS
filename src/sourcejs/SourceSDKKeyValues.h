@@ -18,6 +18,9 @@ namespace SourceJS {
 	// Serialization commits only on success; false preserves strOutputOut, and a valid empty result clears it.
 	bool ConvertSourceSDKKeyValuesToString(KeyValues* const pKeyValues, std::string& strOutputOut);
 
+	// Preserve lines and quoted text when passing SourceMod's GameData to the SDK parser.
+	std::string StripSourceModGameDataComments(std::string const& strSource);
+
 	// Text/paths use the SDK's null-terminated interfaces; parse/file status and mutation semantics are preserved.
 	// Missing required SDK objects return false before applying escape options or performing file operations.
 	bool LoadSourceSDKKeyValuesFromBuffer(KeyValues* const pKeyValues, IFileSystem* const pFileSystem, std::string const& strBuffer, const bool bUsesEscapeSequences);

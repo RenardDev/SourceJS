@@ -8,7 +8,9 @@
 // STL
 #include <exception>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string_view>
 
 // Engine/application doubles: only the generated plugin methods are production code.
 using CreateInterfaceFn = void*(*)(char const*, int*);
@@ -61,6 +63,7 @@ namespace Fixture {
 		bool m_bReturnCommandFailure;
 		bool m_bCVarsLive;
 		bool m_bSDKLive;
+		bool m_bClientConnectionListenerInstalled;
 		std::size_t m_unSDKConnectCalls;
 		std::size_t m_unSDKDisconnectCalls;
 		ConCommand* m_pRegisteredCommand;
@@ -285,7 +288,11 @@ void DisconnectTier1Libraries() {
 	g_pCVar = nullptr;
 }
 
-class CSourceJSPlugin {
+// Only factory pointer identity matters here, not the layout of the SDK's virtual table.
+struct IServerPluginCallbacks {
+};
+
+class CSourceJSPlugin : public IServerPluginCallbacks {
 public:
 	CSourceJSPlugin();
 
@@ -319,16 +326,49 @@ bool CSourceJSPlugin::HasCVars() const {
 	return m_bCVarsRegistered;
 }
 
-#ifndef SOURCEJS_OLD_CONSOLE_API
 namespace {
+
+	// The fixture checks attachment and detachment order without a game event manager.
+	void InstallClientConnectionListener() {
+		Fixture::Require(SourceJS::g_Application.m_bLoaded && Fixture::g_State.m_pRegisteredCommand, "connection listener attaches after engine and command acquisition");
+		Fixture::g_State.m_bClientConnectionListenerInstalled = true;
+	}
+
+	void RemoveClientConnectionListener() {
+		if (Fixture::g_State.m_bClientConnectionListenerInstalled) {
+			Fixture::Require(SourceJS::g_Application.m_bLoaded, "connection listener detaches before engine release");
+			Fixture::g_State.m_bClientConnectionListenerInstalled = false;
+		}
+	}
+
+#ifndef SOURCEJS_OLD_CONSOLE_API
 	// This fixture substitutes chat registration to test the plugin lifecycle in isolation.
 	void InstallSayDispatch() {
 	}
 
 	void UninstallSayDispatch() {
 	}
-} // namespace
 #endif
+} // namespace
+
+using fnInstantiateInterface = void*(*)();
+
+struct InterfaceReg {
+	InterfaceReg(fnInstantiateInterface Instantiate, char const* pszName);
+
+	fnInstantiateInterface m_Instantiate;
+	char const* m_pszName;
+};
+
+constinit InterfaceReg* g_pRegisteredEdictInterface = nullptr;
+CSourceJSPlugin g_SourceJSPlugin;
+
+InterfaceReg::InterfaceReg(fnInstantiateInterface Instantiate, char const* const pszName) :
+	m_Instantiate(Instantiate),
+	m_pszName(pszName)
+{
+	g_pRegisteredEdictInterface = this;
+}
 
 void CSourceJSPlugin::SetCommandClient(const int nClientIndex) {
 	m_nCommandClientSlot = nClientIndex;
@@ -344,7 +384,34 @@ int CSourceJSPlugin::GetCommandClientSlot() const {
 #define CVAR_INTERFACE_VERSION "FixtureCVar"
 #define SOURCEJS_LIFECYCLE_FIXTURE_OWNS_CVAR_INTERFACE_VERSION
 #endif
+#ifndef INTERFACEVERSION_ISERVERPLUGINCALLBACKS
+#if defined(SOURCEJS_LIFECYCLE_FIXTURE_VSP003)
+#define INTERFACEVERSION_ISERVERPLUGINCALLBACKS "ISERVERPLUGINCALLBACKS003"
+#else
+#define INTERFACEVERSION_ISERVERPLUGINCALLBACKS "ISERVERPLUGINCALLBACKS002"
+#endif
+#define SOURCEJS_LIFECYCLE_FIXTURE_OWNS_CALLBACK_VERSION
+#endif
 #include "SourceJSPluginLifecycleMethods.h"
+
+namespace {
+
+	void CheckEdictCallbackRegistration() {
+#ifndef SOURCEJS_OLD_CONSOLE_API
+		if (std::string_view(INTERFACEVERSION_ISERVERPLUGINCALLBACKS) == "ISERVERPLUGINCALLBACKS002") {
+			Fixture::Require(g_pRegisteredEdictInterface && (std::string_view(g_pRegisteredEdictInterface->m_pszName) == "ISERVERPLUGINCALLBACKS003"), "modern VSP 002 registers its edict callback alias");
+			Fixture::Require(g_pRegisteredEdictInterface->m_Instantiate() == static_cast<IServerPluginCallbacks*>(&g_SourceJSPlugin), "VSP alias retains address of the original plugin");
+			return;
+		}
+#endif
+
+		Fixture::Require(!g_pRegisteredEdictInterface, "legacy and already-003 SDKs add no VSP alias");
+	}
+} // namespace
+#if defined(SOURCEJS_LIFECYCLE_FIXTURE_OWNS_CALLBACK_VERSION)
+#undef INTERFACEVERSION_ISERVERPLUGINCALLBACKS
+#undef SOURCEJS_LIFECYCLE_FIXTURE_OWNS_CALLBACK_VERSION
+#endif
 #if defined(SOURCEJS_LIFECYCLE_FIXTURE_OWNS_CVAR_INTERFACE_VERSION)
 #undef CVAR_INTERFACE_VERSION
 #undef SOURCEJS_LIFECYCLE_FIXTURE_OWNS_CVAR_INTERFACE_VERSION
@@ -360,7 +427,7 @@ namespace Fixture {
 	}
 
 	bool IsReleased(CSourceJSPlugin const& Plugin) {
-		return !Plugin.HasCommand() && !Plugin.HasCVars() && !g_State.m_bSDKLive && !g_pCVar && !g_State.m_bCVarsLive && !g_State.m_pRegisteredCommand && (g_State.m_unDestroyedRegisteredCommands == 0) && !SourceJS::g_Application.m_bLoaded && !SourceJS::g_Application.m_bRuntimeInitialized && !SourceJS::g_Application.m_EngineInterfaces.m_pCVar;
+		return !Plugin.HasCommand() && !Plugin.HasCVars() && !g_State.m_bSDKLive && !g_pCVar && !g_State.m_bCVarsLive && !g_State.m_bClientConnectionListenerInstalled && !g_State.m_pRegisteredCommand && (g_State.m_unDestroyedRegisteredCommands == 0) && !SourceJS::g_Application.m_bLoaded && !SourceJS::g_Application.m_bRuntimeInitialized && !SourceJS::g_Application.m_EngineInterfaces.m_pCVar;
 	}
 } // namespace Fixture
 
@@ -379,18 +446,21 @@ int main() {
 	};
 
 	try {
+		CheckEdictCallbackRegistration();
 		Fixture::Reset();
 		CSourceJSPlugin Plugin {};
 		Fixture::Require(Plugin.GetCommandClientSlot() == -1, "actual constructor establishes client sentinel");
 		Fixture::Require(!Plugin.Load(nullptr, Fixture::InterfaceFactory) && !Plugin.Load(Fixture::InterfaceFactory, nullptr) && !Plugin.Load(nullptr, nullptr), "null factories rejected");
 		Fixture::Require((Fixture::g_State.m_unFactoryCalls == 0) && (Fixture::g_State.m_unRegisterCVarCalls == 0) && (Fixture::g_State.m_unApplicationLoadCalls == 0), "null factory guard precedes all acquisitions");
 		Fixture::Require(Plugin.Load(Fixture::InterfaceFactory, Fixture::GameServerFactory), "initial load succeeds");
+		Fixture::Require(Fixture::g_State.m_bClientConnectionListenerInstalled, "successful load attaches the connection listener");
 		Fixture::Require(Plugin.Load(Fixture::InterfaceFactory, Fixture::GameServerFactory), "repeated load succeeds");
 		Fixture::Require(Fixture::g_State.m_unRegisterCVarCalls == Fixture::kCVarRegistrationCount, "repeated load does not register CVars twice");
 		Fixture::Require(Fixture::g_State.m_unRegisterCommandCalls == 1, "repeated load does not register command twice");
 
 		Fixture::g_State.m_FailureStage = Fixture::FailureStage::Factory;
 		Fixture::Require(!Plugin.Load(Fixture::InterfaceFactory, Fixture::GameServerFactory), "failed repeat reports failure");
+		Fixture::Require(Fixture::g_State.m_bClientConnectionListenerInstalled, "failed repeat preserves the existing connection listener");
 		Fixture::Require(Plugin.HasCommand() && (Plugin.HasCVars() == Fixture::kUsesModuleCVars) && (Fixture::g_State.m_bCVarsLive == Fixture::kUsesModuleCVars) && SourceJS::g_Application.m_bLoaded, "failed repeat preserves prior resources");
 		Fixture::Require((Fixture::g_State.m_unUnregisterCommandCalls == 0) && (Fixture::g_State.m_unUnregisterCVarCalls == 0) && (Fixture::g_State.m_unApplicationUnloadCalls == 0), "failed repeat does not clean prior resources");
 		Fixture::g_State.m_FailureStage = Fixture::FailureStage::None;

@@ -2205,48 +2205,65 @@ try {
 	}
 
 	function CreateRestrictionDocumentationFixture(Options = {}) {
-		const FirstWeapon = { Index: 101 };
-		const SecondWeapon = { Index: 102 };
-		const setRestricted = new Set(Options.PreviouslyRestricted ? [SecondWeapon] : []);
-		const vecRemovedWeapons = [];
+		const strFirstWeaponName = "pistol";
+		const strSecondWeaponName = "rifle";
+		const setRestricted = new Set(Options.PreviouslyRestricted ? [strSecondWeaponName] : []);
+		const vecRemovedWeaponNames = [];
+		let bRestrictionsApplied = false;
+
+		const MakeWeapon = (unWeaponIndex, strWeaponName) => ({
+			Index: unWeaponIndex,
+			get Weapon() {
+				g_Assert.equal(bRestrictionsApplied, false, "capture the live weapon name before applying restrictions");
+
+				return strWeaponName;
+			},
+		});
+		const FirstWeapon = MakeWeapon(101, strFirstWeaponName);
+		const SecondWeapon = MakeWeapon(102, strSecondWeaponName);
+
 		const Overrides = {
 			GetAllPlayers: () => [{ Index: 1 }],
 
 			GetWeapons: () => [FirstWeapon, SecondWeapon],
 
-			IsWeaponRestricted: (PlayerReference, WeaponReference) => {
+			IsWeaponRestricted: (PlayerReference, strWeaponName) => {
 				g_Assert.equal(PlayerReference.Index, 1);
+				g_Assert.equal(typeof strWeaponName, "string");
 
-				return setRestricted.has(WeaponReference);
+				return setRestricted.has(strWeaponName);
 			},
 
-			RestrictWeapons: (PlayerReference, ...vecWeapons) => {
+			RestrictWeapons: (PlayerReference, ...vecWeaponNames) => {
 				g_Assert.equal(PlayerReference.Index, 1);
+				bRestrictionsApplied = true;
 
-				for (const WeaponReference of vecWeapons) {
-					setRestricted.add(WeaponReference);
+				for (const strWeaponName of vecWeaponNames) {
+					g_Assert.equal(typeof strWeaponName, "string");
+					setRestricted.add(strWeaponName);
 				}
 
 				return Options.Restrict ? Options.Restrict() : true;
 			},
 
-			UnrestrictWeapons: (PlayerReference, WeaponReference) => {
+			UnrestrictWeapons: (PlayerReference, strWeaponName) => {
 				g_Assert.equal(PlayerReference.Index, 1);
-				vecRemovedWeapons.push(WeaponReference);
-				setRestricted.delete(WeaponReference);
+				g_Assert.equal(typeof strWeaponName, "string");
+				vecRemovedWeaponNames.push(strWeaponName);
+				setRestricted.delete(strWeaponName);
 
-				return Options.Remove ? Options.Remove(WeaponReference, FirstWeapon) : true;
+				return Options.Remove ? Options.Remove(strWeaponName, strFirstWeaponName) : true;
 			},
 		};
 
-		return { Overrides, FirstWeapon, SecondWeapon, Restricted: setRestricted, RemovedWeapons: vecRemovedWeapons };
+		return { Overrides, FirstWeaponName: strFirstWeaponName, SecondWeaponName: strSecondWeaponName, Restricted: setRestricted, RemovedWeaponNames: vecRemovedWeaponNames };
 	}
 
 	VerifyRootDocumentationCase("temporary restrictions do not remove pre-existing ownership", () => {
 		const Fixture = CreateRestrictionDocumentationFixture({ PreviouslyRestricted: true });
 		ExecuteRootDocumentation(g_DocumentationBlockIndexes.Restrictions, Fixture.Overrides);
-		g_Assert.deepEqual(Fixture.RemovedWeapons, [Fixture.FirstWeapon]);
-		g_Assert.deepEqual([...Fixture.Restricted], [Fixture.SecondWeapon]);
+		g_Assert.deepEqual(Fixture.RemovedWeaponNames, [Fixture.FirstWeaponName]);
+		g_Assert.deepEqual([...Fixture.Restricted], [Fixture.SecondWeaponName]);
 	});
 
 	for (const OperationFailure of [new Error("restriction update fault"), null]) {
@@ -2257,7 +2274,7 @@ try {
 				},
 			});
 			g_Assert.equal(CaptureRootDocumentationFailure(() => ExecuteRootDocumentation(g_DocumentationBlockIndexes.Restrictions, Fixture.Overrides)), OperationFailure);
-			g_Assert.deepEqual(Fixture.RemovedWeapons, [Fixture.FirstWeapon, Fixture.SecondWeapon]);
+			g_Assert.deepEqual(Fixture.RemovedWeaponNames, [Fixture.FirstWeaponName, Fixture.SecondWeaponName]);
 			g_Assert.equal(Fixture.Restricted.size, 0);
 		});
 
@@ -2268,8 +2285,8 @@ try {
 					throw OperationFailure;
 				},
 
-				Remove: (WeaponReference, FirstWeapon) => {
-					if (WeaponReference === FirstWeapon) {
+				Remove: (strWeaponName, strFirstWeaponName) => {
+					if (strWeaponName === strFirstWeaponName) {
 						throw CleanupFailure;
 					}
 
@@ -2279,15 +2296,15 @@ try {
 			const Failure = CaptureRootDocumentationFailure(() => ExecuteRootDocumentation(g_DocumentationBlockIndexes.Restrictions, Fixture.Overrides));
 			g_Assert.ok(Failure instanceof AggregateError);
 			g_Assert.deepEqual(Failure.errors, [OperationFailure, CleanupFailure]);
-			g_Assert.deepEqual(Fixture.RemovedWeapons, [Fixture.FirstWeapon, Fixture.SecondWeapon]);
+			g_Assert.deepEqual(Fixture.RemovedWeaponNames, [Fixture.FirstWeaponName, Fixture.SecondWeaponName]);
 		});
 	}
 
 	for (const InvalidStatus of [undefined, null, false, 1, "true"]) {
 		VerifyRootDocumentationCase("temporary restriction cleanup rejects non-true results and continues", () => {
-			const Fixture = CreateRestrictionDocumentationFixture({ Remove: (WeaponReference, FirstWeapon) => (WeaponReference === FirstWeapon) ? InvalidStatus : true });
+			const Fixture = CreateRestrictionDocumentationFixture({ Remove: (strWeaponName, strFirstWeaponName) => (strWeaponName === strFirstWeaponName) ? InvalidStatus : true });
 			g_Assert.throws(() => ExecuteRootDocumentation(g_DocumentationBlockIndexes.Restrictions, Fixture.Overrides), /could not be restored/);
-			g_Assert.deepEqual(Fixture.RemovedWeapons, [Fixture.FirstWeapon, Fixture.SecondWeapon]);
+			g_Assert.deepEqual(Fixture.RemovedWeaponNames, [Fixture.FirstWeaponName, Fixture.SecondWeaponName]);
 		});
 	}
 
@@ -2336,35 +2353,58 @@ try {
 		g_Assert.ok(vecMatch, "world player inspection callback must remain available");
 
 		const vecSnapshots = Players.GetAllPlayers().map((Player) => ({ Connected: Player.IsConnected(), Index: Player.Index }));
-		g_Assert.ok(vecSnapshots.some((Player) => Player.Connected), "world player profile must contain a connected client");
+		const FirstPlayer = vecSnapshots.find((Player) => Player.Connected);
+		g_Assert.ok(FirstPlayer, "world player profile must contain a connected client");
 
-		for (const vecPlayers of [[], vecSnapshots]) {
-			let Result = undefined;
-			g_VM.runInNewContext(vecMatch[0], {
-				Player: Players.Player,
+		const FirstPlayerState = GetPlayerState(FirstPlayer.Index);
+		const bOriginalFakeClient = FirstPlayerState.FakeClient;
+		const vecScenarios = [
+			{ Players: [], FakeClient: false },
+			{ Players: vecSnapshots, FakeClient: false },
+			{ Players: vecSnapshots, FakeClient: true },
+		];
 
-				GetAllPlayers: () => vecPlayers,
+		for (const Scenario of vecScenarios) {
+			const vecClientCVarReads = [];
+			let Result;
 
-				GetClientCVarValue: Players.GetClientCVarValue,
+			FirstPlayerState.FakeClient = Scenario.FakeClient;
+			try {
+				g_VM.runInNewContext(vecMatch[0], {
+					Player: Players.Player,
 
-				GetPlayerInformationFromUserID: (unUserID) => g_PlayersRuntime.GetPlayerFromUserID(unUserID),
+					GetAllPlayers: () => Scenario.Players,
 
-				LogResult: (strLabel, Callback) => {
-					g_Assert.equal(strLabel, "players/entity.Player");
-					Result = Callback();
-				},
-			}, { filename: strExamplePath, timeout: unScriptTimeoutMilliseconds });
+					GetClientCVarValue: (Player, strConVarName) => {
+						vecClientCVarReads.push(strConVarName);
 
-			if (vecPlayers.length === 0) {
+						return Players.GetClientCVarValue(Player, strConVarName);
+					},
+
+					GetPlayerInformationFromUserID: (unUserID) => g_PlayersRuntime.GetPlayerFromUserID(unUserID),
+
+					LogResult: (strLabel, Callback) => {
+						g_Assert.equal(strLabel, "players/entity.Player");
+						Result = Callback();
+					},
+				}, { filename: strExamplePath, timeout: unScriptTimeoutMilliseconds });
+			} finally {
+				FirstPlayerState.FakeClient = bOriginalFakeClient;
+			}
+
+			if (Scenario.Players.length === 0) {
 				g_Assert.equal(Result.Connected, false);
+				g_Assert.deepEqual(vecClientCVarReads, []);
 				continue;
 			}
 
-			const FirstPlayer = vecPlayers.find((Player) => Player.Connected);
 			g_Assert.equal(Result.Index, FirstPlayer.Index);
 			g_Assert.equal(Result.IndexFromUserID, FirstPlayer.Index);
 			g_Assert.equal(Result.Connected, true);
-			g_Assert.equal(Result.ClientRate, "30000");
+			g_Assert.equal(Result.FakeClient, Scenario.FakeClient);
+			g_Assert.equal(Result.Language, Scenario.FakeClient ? null : g_HelperRuntime.GetClientLanguage(FirstPlayer.Index));
+			g_Assert.equal(Result.ClientRate, Scenario.FakeClient ? null : "30000");
+			g_Assert.deepEqual(vecClientCVarReads, Scenario.FakeClient ? [] : ["rate"]);
 			g_Assert.equal(Array.isArray(Result.Spectators) && Array.isArray(Result.Weapons), true);
 			g_Assert.equal(Array.isArray(Result.EyeLocation) && Array.isArray(Result.ViewVector), true);
 		}
@@ -2377,7 +2417,7 @@ try {
 			return strExample.slice(nStart, nEnd);
 		});
 
-		const unPlayerIndex = vecSnapshots.find((Player) => Player.Connected).Index;
+		const unPlayerIndex = FirstPlayer.Index;
 		const unOriginalActionCount = g_vecActionCalls.length;
 
 		try {

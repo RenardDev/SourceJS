@@ -1,10 +1,17 @@
 # `require("players/teams")`
 
-> AI processing note: this page documents the selected-SDK team profile. Read the profile and mapping sections before writing branch-portable team logic.
+> AI navigation: read Selected Profile and Names And Numbers before using
+> team selectors across SDK branches.
 
-The `players/teams` module loads the packaged team profile for the current Source 1 SDK and exposes current name/number/class maps, team-manager class names, player filtering, and native team changes. It deliberately does not export game-specific constants such as `SURVIVOR`, `INFECTED`, `RED`, or `BLUE`.
+`players/teams` uses the selected Source 1 SDK's profile for team names,
+numbers, classes, and team-manager class names. It also filters players and
+calls the SDK to change teams. It does not export game-specific constants
+such as `SURVIVOR`, `INFECTED`, `RED`, or `BLUE`.
 
-The public entry lives in [`packages/sourcejs/players/teams.js`](../../packages/sourcejs/players/teams.js) and returns the exact native module object. Profile data comes from the current runtime data path, normally `addons/sourcejs/data/sourcejs/teams/<profile>.ini`. Profile queries reload that file; numeric selectors do not read it. The module does not keep a JavaScript profile cache.
+Profile queries read the current file, normally at
+`addons/sourcejs/data/sourcejs/teams/<profile>.ini`. Numeric selectors bypass
+the file. The CommonJS entry returns the native module object. See
+[`packages/sourcejs/players/teams.js`](../../packages/sourcejs/players/teams.js).
 
 ## Contents
 
@@ -19,6 +26,9 @@ The public entry lives in [`packages/sourcejs/players/teams.js`](../../packages/
 - [Related Modules](#related-modules)
 
 ## Import
+
+`InspectTeamProfile()` checks the installed branch and profile against the
+current file. It returns `{ DataProfile, ProfileFromDisk, SDKBranch }`.
 
 ```js
 const {
@@ -51,9 +61,10 @@ module.exports = { InspectTeamProfile };
 | `SDKBranch` | `string` | Build-time HL2SDK branch used by this binary. |
 | `DataProfile` | `string` | Team-profile name selected when the module is installed. |
 | `GetTeamProfile()` | `string` | Load the current file and return the profile name selected by this binary's SDK branch. |
-| `GetTeamSupportedBranches()` | string array | Return the binary's static Source 1 branch list without reading the profile; Source 2 branches are absent. |
+| `GetTeamSupportedBranches()` | string array | Return the binary's static Source 1 branch list without reading the profile. |
 
-Profile mappings account for repository/Valve naming differences, for example `l4d2` uses `left4dead2.ini`, `css` uses `cstrike.ini`, and `tf2` uses `tf.ini`.
+Some branch identifiers map to Valve game names in filenames. `l4d2` uses
+`left4dead2.ini`, `css` uses `cstrike.ini`, and `tf2` uses `tf.ini`.
 
 ## Selected Profile
 
@@ -66,13 +77,22 @@ Profile mappings account for repository/Valve naming differences, for example `l
 | `GetTeamClassesByNumber()` | object | Return integer class to public player-class name mappings. |
 | `GetTeamManagers()` | string array | Return configured team-manager entity class names. |
 
-Each call returns a new JavaScript object or array built from current profile data. Mutating the returned value does not edit the INI file or another call's result.
+Each call builds a fresh object or array from the current profile. Changes
+to a returned value stay in that JavaScript object.
 
-Native mapping entries, manager-array indices, and the five `GetTeamData()` fields are own writable, enumerable, configurable data properties; inherited setters are not invoked. Name/class keys use the native PascalCase conversion of configured names; reverse-map signed numeric keys are converted to strings. SDK branch strings retain their exported identifiers. `GetTeamSupportedBranches()` likewise returns an array with own index properties.
+Mapping entries, manager-array indexes, and the five `GetTeamData()` fields
+are own writable, enumerable, configurable data properties. Definition
+bypasses inherited setters. The binding converts team and class names to
+PascalCase keys and reverse-map signed numbers to string keys. Manager class
+names and SDK branch identifiers keep their original spelling.
 
-Profile-loading errors propagate their diagnostic before a result is built. Native construction stops if a mapping key or value cannot be created, without returning a partially populated result. These are plain objects/arrays, not `Map` instances; use own keys rather than inherited properties. Manager class names are exact engine strings.
+Use own keys on the returned plain objects and arrays.
+`GetTeamSupportedBranches()` also returns an array with own index properties.
+Profile-loading errors propagate, and native construction publishes the
+result after all fields have been created.
 
-The example below compares separate file reads, not an atomic snapshot. Use it while the profile remains unchanged; concurrent file edits can legitimately produce a mismatch. Native parsing skips unrecognized or malformed entries, so a successfully loaded profile is not proof that every line was valid.
+The example compares separate reads of the profile. Concurrent edits can
+produce a mismatch. Parsing skips unrecognized or malformed entries.
 
 ```js
 const {
@@ -131,9 +151,15 @@ module.exports = { InspectTeamData };
 | `GetTeamNumber(Team)` | signed Int32 `number` | Pass a primitive Int32 through without profile I/O, or load the profile to resolve a string. Missing, `undefined`, `null`, and unknown strings produce `-1`. |
 | `GetTeamName(nTeamIndex)` | `string` | Require a primitive Int32 and load the profile to resolve its name. Unmapped numbers, including negative values, produce `""`. |
 
-String lookup is ASCII case-insensitive and ignores `_`, `-`, and ordinary spaces; tabs and other characters are not ignored. Returned names follow native PascalCase conversion: separators are removed, the initial character and the character after each separator are capitalized, and other characters retain their spelling. Numeric strings are names, not coerced numbers. Booleans, BigInts, boxed values, fractions, non-finite numbers, and numbers outside Int32 are rejected.
+String lookup folds ASCII case and ignores `_`, `-`, and ordinary spaces.
+It treats numeric strings as names. The native PascalCase conversion removes
+those separators and capitalizes the initial character and each character
+following a separator. Numeric selectors require a primitive signed 32-bit
+integer.
 
-Profile numbers are signed. Duplicate or normalization-colliding names/numbers need not form a one-to-one mapping; the inspection examples intentionally reject non-reversible configuration instead of claiming the parser rejects it.
+Profile numbers are signed. Duplicate names, numbers, or normalized names
+can break round trips. `InspectTeamMappings()` checks that the current
+mappings are reversible and returns `{ Name, Number }` entries.
 
 ```js
 const {
@@ -143,22 +169,22 @@ const {
 } = require("players/teams");
 
 function InspectTeamMappings() {
-	const vecMappings = [];
+	const vecTeamMappings = [];
 
 	for (const [strTeamName, nTeamNumber] of Object.entries(GetTeamNames())) {
-		const strNormalizedName = strTeamName.replace(/[A-Z]/g, (strCharacter) => `_${strCharacter.toLowerCase()}`);
+		const strTeamNameWithSeparators = strTeamName.replace(/[A-Z]/g, (strCharacter) => `_${strCharacter.toLowerCase()}`);
 		const strResolvedName = GetTeamName(nTeamNumber);
 		const nResolvedNumber = GetTeamNumber(strTeamName);
-		const nNormalizedNumber = GetTeamNumber(strNormalizedName);
+		const nNumberFromSeparatedName = GetTeamNumber(strTeamNameWithSeparators);
 
-		if ((strResolvedName !== strTeamName) || (nResolvedNumber !== nTeamNumber) || (nNormalizedNumber !== nTeamNumber)) {
+		if ((strResolvedName !== strTeamName) || (nResolvedNumber !== nTeamNumber) || (nNumberFromSeparatedName !== nTeamNumber)) {
 			throw new Error(`Team mapping is not reversible: ${strTeamName}=${nTeamNumber}.`);
 		}
 
-		vecMappings.push({ Name: strResolvedName, Number: nResolvedNumber });
+		vecTeamMappings.push({ Name: strResolvedName, Number: nResolvedNumber });
 	}
 
-	return vecMappings;
+	return vecTeamMappings;
 }
 
 module.exports = { InspectTeamMappings };
@@ -166,7 +192,10 @@ module.exports = { InspectTeamMappings };
 
 ## Classes And Managers
 
-Class maps may be empty for games without a configured player-class concept. Manager names are entity server-class names, not JavaScript managers.
+Class maps can be empty when the profile defines no player classes.
+`InspectTeamClasses()` checks that each class number maps back to its name and returns
+`{ ByName, ByNumber, ManagerClasses }`. `ManagerClasses` contains engine
+server-class names.
 
 ```js
 const {
@@ -176,18 +205,18 @@ const {
 } = require("players/teams");
 
 function InspectTeamClasses() {
-	const ByName = GetTeamClassesByName();
-	const ByNumber = GetTeamClassesByNumber();
+	const ClassesByName = GetTeamClassesByName();
+	const ClassesByNumber = GetTeamClassesByNumber();
 
-	for (const [strClassName, nClassNumber] of Object.entries(ByName)) {
-		if (ByNumber[nClassNumber] !== strClassName) {
+	for (const [strClassName, nClassNumber] of Object.entries(ClassesByName)) {
+		if (ClassesByNumber[nClassNumber] !== strClassName) {
 			throw new Error(`Player-class mapping is not reversible: ${strClassName}=${nClassNumber}.`);
 		}
 	}
 
 	return {
-		ByName,
-		ByNumber,
+		ByName: ClassesByName,
+		ByNumber: ClassesByNumber,
 		ManagerClasses: GetTeamManagers(),
 	};
 }
@@ -201,9 +230,16 @@ module.exports = { InspectTeamClasses };
 | --- | --- | --- |
 | `GetPlayersByTeam(Team?)` | native player array | Resolve an Int32 or configured name; include connected matching players. Omitted, `undefined`, `null`, unknown names, and **every negative Int32** select all connected players. |
 
-`GetPlayersByTeam()` includes both human players and bots, skips disconnected/free slots, and enumerates in ascending entity-index order. A non-negative number absent from the profile is still a numeric filter. Only string selectors read the profile. Use [`players/bots`](players-bots.md) or [`filters/players`](filters-players.md) when fake-client filtering is required.
+`GetPlayersByTeam()` enumerates connected humans and bots in ascending
+entity-index order and skips free slots. A nonnegative Int32 filters by
+team number even if that number is absent from the profile. String selectors
+read the profile. To filter fake clients, use [`players/bots`](players-bots.md)
+or [`filters/players`](filters-players.md).
 
-Validate a configured name and its non-negative result before filtering; otherwise an unknown/negative selector broadens the query to all connected players. The example treats negative configured numbers as invalid plugin policy.
+`InspectTeamRosters()` validates each configured name and its nonnegative
+number before filtering. This prevents an unknown or negative selector from
+broadening the query. It returns `Rosters` by team name and `AllConnected`
+for the unfiltered query. Both contain player indexes.
 
 ```js
 const {
@@ -244,15 +280,20 @@ module.exports = { InspectTeamRosters };
 | --- | --- | --- |
 | `ChangePlayerTeam(nEntityIndex, Team)` | `true` | Resolve an index or index-bearing player record, then a primitive Int32 or configured name; require a non-negative result and valid player information on a non-free edict before `IPlayerInfo::ChangeTeam()`. A throwing `Index` getter aborts before team resolution or the gameplay action. |
 
-For the example, select a target name from `GetTeamNames()` or plugin configuration validated through `GetTeamNumber()`. The native API also accepts a non-negative Int32 directly, without profile membership checks or profile I/O. `true` means the void SDK `ChangeTeam()` call returned, not that the game accepted or retained the requested team. Team changes can trigger game-specific side effects; `Changed` below compares the previous team with the requested target, not a post-change verification.
+`MovePlayerToTeam(unPlayerIndex, strConfiguredTeamName)` resolves the name
+with `GetTeamNumber()` before requesting the change. The native call also
+accepts a nonnegative Int32 directly and bypasses the profile in that case.
+`true` reports that the void SDK `ChangeTeam()` call returned. The game
+decides the resulting team and any side effects. The example's `Changed`
+field compares `PreviousTeam` with `TargetTeam`.
 
 ```js
 const { Player } = require("players/entity");
 const { ChangePlayerTeam, GetTeamNumber } = require("players/teams");
 
 function MovePlayerToTeam(unPlayerIndex, strConfiguredTeamName) {
-	const nMinimumInt32Value = -2147483648;
-	const nMaximumInt32Value = 2147483647;
+	const nMinimumInt32Value = -2_147_483_648;
+	const nMaximumInt32Value = 2_147_483_647;
 
 	if (!Number.isInteger(unPlayerIndex) || (unPlayerIndex <= 0) || (unPlayerIndex > nMaximumInt32Value)) {
 		throw new TypeError("unPlayerIndex must be a positive Int32.");
@@ -314,22 +355,47 @@ module.exports = { MovePlayerToTeam };
 
 ## Errors
 
-- Never hard-code team or class constants in a plugin intended for multiple SDK branches. Read `GetTeamNames()` and `GetTeamClassesByName()` or validate configured names through `GetTeamNumber()`.
-- `GetPlayersByTeam()` has no boolean bot-inclusion argument; it returns all connected matching players.
-- Unknown names resolve to `-1` in `GetTeamNumber()`; only `GetTeamName()` returns `""` for an unmapped numeric input. `GetTeamNumber()` passes any primitive Int32 through, including negatives. In `GetPlayersByTeam()`, all negative selectors (not only `-1`) disable team filtering.
-- Native team-number/name, player-by-team, profile/data/class/manager/branch enumeration and `ChangePlayerTeam()` callbacks catch C++ exceptions and attempt to raise JavaScript errors while preserving these sentinels and filters. Player-index getter exceptions propagate unchanged, including during C++ unwinding. Failed result construction does not publish partial records or an empty native profile-string handle. SDK and profile failures still propagate; the guards do not pin the roster or engine interfaces through reentrant lifecycle changes or guarantee Error-object allocation, termination recovery or allocator/OOM recovery.
-- `ChangePlayerTeam()` requires valid player information on a non-free edict and rejects negative numbers or unknown configured names with a native error. It does not itself test `IsConnected()`; that is the example's additional precondition. A non-negative numeric team is passed directly to the selected game even when it is absent from the profile.
-- A missing/unreadable profile or a profile with no usable `[names]` entries throws with its path; unavailable runtime paths also fail. Malformed individual lines may be skipped rather than rejected. SourceJS does not install a generic fallback profile. Profile-dependent queries can fail even for an unknown name/number.
+- For multi-SDK plugins, read `GetTeamNames()` and `GetTeamClassesByName()`
+  or validate configured team names with `GetTeamNumber()`.
+- `GetPlayersByTeam()` has no boolean bot-inclusion argument. It includes
+  connected humans and bots that match the selector.
+- `GetTeamNumber()` returns `-1` for an unknown name. It passes through
+  primitive Int32 values, including negatives. `GetTeamName()` returns `""`
+  for an unmapped number. Each negative selector disables filtering in
+  `GetPlayersByTeam()`.
+- The native callbacks attempt to convert C++ failures to JavaScript
+  errors and preserve existing getter exceptions. Results are published
+  after construction. Profile and SDK errors still propagate.
+- `ChangePlayerTeam()` requires player information on a non-free edict.
+  Negative numbers and unknown configured names throw. The example also
+  checks `IsConnected()` before making the request. Nonnegative numeric
+  teams are forwarded directly to the game DLL.
+- A missing or unreadable profile, a profile with no usable `[names]`
+  entries, or an unavailable runtime directory causes a profile lookup to
+  fail. File errors include the attempted path. Parsing may skip malformed
+  lines.
 
 ## Lifecycle
 
-Profile queries (`GetTeamData`, mapping/manager getters, `GetTeamName`, `GetTeamProfile`, and string name resolution) load the selected file each time. `DataProfile`/`SDKBranch` are installation metadata; `GetTeamSupportedBranches()` returns a fresh static-list array. Numeric/null/omitted selector resolution does not load the file. Edit the owning INI file to persist configuration; repeated calls are independent reads, not a synchronized snapshot.
+Profile accessors and string team lookups read the selected INI on every
+call. Edit that file to persist configuration. `DataProfile` and `SDKBranch`
+are installation metadata. `GetTeamSupportedBranches()` returns a fresh
+array from the static branch list. Numeric, nullish, and omitted selectors
+bypass file reads.
 
-`GetPlayersByTeam()` resolves the connected roster when called. `ChangePlayerTeam()` immediately delegates to `IPlayerInfo::ChangeTeam()` and does not provide automatic rollback on plugin unload or map transition.
+`GetPlayersByTeam()` reads the connected roster at call time.
+`ChangePlayerTeam()` invokes `IPlayerInfo::ChangeTeam()` immediately. The
+plugin owns any restoration while the same player remains valid.
 
-Run SDK player operations on the game thread after player interfaces/globals are initialized. Native player records borrow live engine state, and indices can be reused after disconnect; a roster is neither an immutable snapshot nor a lifetime pin. Use a controlled game phase without disconnect, map transition, or reentrant hooks invalidating the player between checks and mutation; the example cannot enforce that lifetime guarantee. There is no worker-thread or automatic rollback contract here.
+Run player operations on the game thread after player interfaces and globals
+are initialized. Player records borrow live engine state. Use the example
+while the player stays in the same slot between validation and mutation.
+Resolve the player again after disconnect, map transition, or callbacks
+that can replace the slot occupant.
 
-The examples export functions without invoking them at plugin load. The plugin owner chooses when to inspect current data or request a team change. Errors from profile reads, player getters/methods, and the native change propagate unchanged; the example passes its checked numeric target to avoid a second name/profile lookup.
+Call the exported helpers when you need to inspect team data or request a
+change. They propagate read and mutation errors. The change helper uses its
+checked numeric target directly, so it reads the name mapping once.
 
 ## Related Modules
 

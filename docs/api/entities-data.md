@@ -1,8 +1,12 @@
 # `require("entities/data")`
 
-> AI-processing note: this page is a hand-maintained reference for the complete entity-profile loader. The returned records are live cached JavaScript objects, not native entity instances or immutable documentation snapshots.
+> Navigation: read Ownership and lifecycle before editing cached records. Files and SDK routing explains which profiles load for a branch. Descriptor records defines the metadata returned by the lookup functions.
 
-The [`entities/data` package](../../packages/sourcejs/entities/data.js) loads SourceJS entity metadata from `addons/sourcejs/data/sourcejs/entities`. It merges the required common files with the groups selected for one exact Source 1 SDK branch and exposes the resulting class, property, input, KeyValue, function, virtual-function, instance-attribute, and based-attribute descriptors.
+The [`entities/data` package](../../packages/sourcejs/entities/data.js) loads
+entity metadata from `addons/sourcejs/data/sourcejs/entities`. It merges the
+required common files with the groups selected for one Source 1 SDK branch.
+The lookup functions expose the resulting class and member descriptors as
+mutable cached JavaScript records.
 
 ## Table of contents
 
@@ -43,26 +47,37 @@ const {
 
 ## Ownership and lifecycle
 
-The module owns two module-local caches inside the current isolated plugin context:
+Each plugin context has its own module caches:
 
-- one parsed `index.json` object;
-- one merged class map per SDK branch.
+- One index record loaded from `index.json`.
+- One merged class map per loaded SDK branch.
 
-`LoadEntityData(strSDKBranch)` returns the same live object until `ClearEntityDataCache()` is called. `GetEntityClassData()`, `GetEntityDataSection()`, and every descriptor getter return references inside that object. Changes are immediately visible through later reads in the same plugin context.
+`LoadEntityData(strSDKBranch)` returns the cached object for that branch until
+the cache is cleared. A successful `GetEntityClassData()`, `GetEntityDataSection()`,
+or descriptor lookup returns a record from that object. That plugin's later
+reads see any mutations to the record immediately.
 
-Index and profile cache misses perform synchronous filesystem reads. The loader does not schedule background work; coordinate reload timing with the consumers that must reacquire their records.
+Index and profile cache misses read files synchronously. Coordinate reloads
+with the consumers that will reacquire their records.
 
-`ClearEntityDataCache()` removes the module's references to every branch map and the parsed index. It does not mutate objects already held by plugin code. The next index- or branch-backed read reparses the required files from disk; object-returning APIs then expose new objects.
+`ClearEntityDataCache()` drops the module's references to every branch map
+and the cached index. Objects already held by plugin code retain their contents. The next
+index or branch lookup reads the files it needs and constructs new records.
 
-Use cache edits for deliberate runtime metadata overrides. Restore temporary edits in `finally`, and call `ClearEntityDataCache()` only when every consumer is ready to reacquire its records.
+Restore temporary metadata edits in `finally` so later lookups in the same
+context recover the prior values.
 
 ## Files and SDK routing
 
 ### Data root
 
-`GetEntityDataPath(strEntityDataPath = "index.json")` joins `paths.SOURCE_DATA_ROOT`, `entities`, and `strEntityDataPath` with forward slashes.
+`GetEntityDataPath(strEntityDataPath = "index.json")` returns a string made by
+joining `paths.SOURCE_DATA_ROOT`, `entities`, and `strEntityDataPath` with forward
+slashes.
 
-The join normalizes slashes while preserving a valid leading UNC pair (`//server/share`); it does not reject `..` or establish containment within the entity-data directory. Supply trusted relative profile paths rather than untrusted fragments.
+The join preserves a valid leading UNC pair such as `//server/share`. It formats
+the path and leaves containment to the caller. Supply trusted relative profile
+paths.
 
 Typical installed paths are:
 
@@ -73,11 +88,13 @@ addons/sourcejs/data/sourcejs/entities/orangebox/CBaseEntity.ini
 addons/sourcejs/data/sourcejs/entities/csgo/CCSPlayer.ini
 ```
 
-The index and every group and INI file on the selected branch route are mandatory. A missing selected entry or file throws; there is no empty-profile fallback. Files belonging only to unselected groups are not read during that load.
+On a cache miss the loader reads the index and the INI files for the selected
+groups. A missing index entry for that route or a missing selected file throws.
 
 ### Supported branches
 
-`GetSupportedEntityDataSDKBranches()` returns the frozen canonical branch array:
+`GetSupportedEntityDataSDKBranches()` returns the shared, frozen array of Source 1
+SDK branch names supported by the loader.
 
 ```text
 bgt, blade, bms, contagion, csgo, css, darkm, dods, doi, episode1,
@@ -85,11 +102,12 @@ eye, gmod, hl2dm, insurgency, l4d, l4d2, mcv, nucleardawn,
 orangebox, portal2, pvkii, sdk2013, swarm, tf2
 ```
 
-Source 2 branches are not accepted because this project is a Source 1 VSP.
-
 ### Group order
 
-`GetEntityDataGroups(strSDKBranch)` always prepends `common`, then appends the exact groups configured for the branch. Files are merged in that order, so later game-specific fields override matching common fields.
+`GetEntityDataGroups(strSDKBranch?)` trims and lowercases the branch name. It
+uses the active branch when omitted and throws for an unsupported branch. The
+returned array starts with `common`, followed by the configured groups. The
+loader merges files in that order, so later groups can override common fields.
 
 | Branches | Groups after `common` |
 | --- | --- |
@@ -104,17 +122,19 @@ Source 2 branches are not accepted because this project is a Source 1 VSP.
 | `tf2` | `orangebox`, `orangebox/tf` |
 | Other supported branches | no branch-specific group |
 
-`GetSupportedEntityDataGroups()` returns every group key currently defined in `index.json`, including groups that are not selected by one of the active branch routes.
+`GetSupportedEntityDataGroups()` returns a new array of all group keys from
+the cached index, including groups unused by the installed branch routes.
 
 ## Class records
 
-`LoadEntityData(strSDKBranch)` returns an object keyed by SDK class name. Every class record has this shape:
+`LoadEntityData(strSDKBranch?)` returns a null-prototype object keyed by SDK
+class name. Each class record has the following fields.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `ClassName` | string | Class name derived from the INI filename. |
-| `Binary` | string | Binary used by function descriptors; defaults to `server`. |
-| `ServerCheckEnabled` | boolean | Whether server-side signature checking is enabled; defaults to `true`. |
+| `Binary` | string | Profile binary for function descriptors. Defaults to `server`. |
+| `ServerCheckEnabled` | boolean | Profile setting for server-side signature checking. Defaults to `true`. |
 | `BasedAttributes` | object | Normalized `based_attribute` descriptors. |
 | `Functions` | object | Signature/symbol-based function descriptors. |
 | `Inputs` | object | Entity input names and optional type metadata. |
@@ -123,34 +143,45 @@ Source 2 branches are not accepted because this project is a Source 1 VSP.
 | `Properties` | object | Sendprop/datamap property paths. |
 | `VirtualFunctions` | object | Virtual-table offsets and call metadata. |
 
-The seven descriptor containers are always objects, even when the selected profile contributes no members to one section.
+Each of the seven descriptor maps has a null prototype. It is empty when the
+selected profile contributes no members to that section.
 
-For example, the TF2 `CBaseEntity` record merges the common, `orangebox`, and `orangebox/tf` files in that order. The common file contributes inputs and KeyValues, `orangebox/CBaseEntity.ini` adds virtual functions and another input, and `orangebox/tf/CBaseEntity.ini` overrides TF2-specific virtual-function offsets.
+For example, the TF2 `CBaseEntity` record merges the common, `orangebox`, and
+`orangebox/tf` files in that order. The common file contributes inputs and
+KeyValues. `orangebox/CBaseEntity.ini` adds virtual functions and another input.
+`orangebox/tf/CBaseEntity.ini` supplies TF2-specific virtual-function offsets.
 
-Descriptor maps merge by name, and matching descriptors merge shallowly: later supplied fields replace earlier fields while omitted fields remain. Class-level `Binary` and `ServerCheckEnabled` are different: every contributing file assigns them after applying its own defaults. A later file that omits these settings resets them to `server` and `true`; it does not inherit an earlier file's values.
+The loader merges descriptor maps by name. When two descriptors share a name,
+later fields replace earlier fields and omitted fields retain their earlier
+values. Each file assigns the class-level `Binary` and `ServerCheckEnabled`
+values after applying defaults. A later file that omits these settings resets
+them to `server` and `true`.
 
 ## Descriptor records
 
-`#` starts a comment only outside a double-quoted value. Inside quotes, escaped quotes do not end the value; `\"` and `\\` decode to `"` and `\`, respectively. A comment after the closing quote is discarded.
+Outside double quotes, `#` starts a comment and the rest of the line is discarded.
+Inside a quoted value, `\"` represents a quote and `\\` represents a backslash.
 
 ### Simple entries
 
-An INI entry such as:
+Use a nonempty string value when the descriptor only needs a name.
 
 ```ini
 [input]
 	AddContext = AddContext
 ```
 
-becomes:
+The loader uses the INI key to look up this input and stores the value in
+the descriptor's `Name` field.
 
 ```js
-const g_InputDescriptor = { Name: "AddContext", Section: "Input" };
+const InputDescriptor = { Name: "AddContext", Section: "Input" };
 ```
 
 ### Nested entries
 
-Nested INI fields are converted to their documented PascalCase API names and retained on one live descriptor. For example:
+Use a nested section for a descriptor with multiple fields. The loader maps
+recognized INI fields to the PascalCase names on the cached record.
 
 ```ini
 [virtual_function]
@@ -160,13 +191,20 @@ Nested INI fields are converted to their documented PascalCase API names and ret
 		arguments = string
 ```
 
-becomes:
+The loader produces this record.
 
 ```js
-const g_VirtualFunctionDescriptor = { Name: "SetModel", Section: "VirtualFunction", Arguments: ["string"], OffsetLinux: 27, OffsetWindows: 26 };
+const VirtualFunctionDescriptor = {
+	Name: "SetModel",
+	Section: "VirtualFunction",
+	Arguments: ["string"],
+	OffsetLinux: 27,
+	OffsetWindows: 26,
+};
 ```
 
-Every normalized descriptor contains `Name` and `Section`. The remaining fields are present only when the INI entry supplies their source values:
+Every normalized descriptor contains `Name` and `Section`. The loader adds
+the remaining fields when the INI entry supplies their values.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -183,13 +221,16 @@ Every normalized descriptor contains `Name` and `Section`. The remaining fields 
 | `Base` | string | Base property used by a based attribute. |
 | `Offset` | number | Byte offset relative to `Base` for a based attribute, or relative to the entity instance for an instance attribute. |
 
-Normalized descriptors expose only the documented fields above. Unknown INI fields are not retained.
-
-The types above describe valid profile metadata, not comprehensive validation of every field. The loader validates data-type names, argument lists, and instance-attribute offsets, but passes through other descriptor metadata such as function identifiers, based-attribute offsets, and virtual-table offsets. Validate the selected metadata against the current platform and native ABI before using it for a memory call.
+The loader discards unknown fields. It validates data-type names, argument
+lists, and instance-attribute offsets. It copies fields such as identifiers and
+based-attribute or virtual-table offsets as parsed. Check the selected values
+against the current platform and native ABI before using them.
 
 ### Instance attributes
 
-The `[instance_attribute]` source section exposes typed fields at fixed offsets from an entity's native address. For example, the CS:GO sensor grenade timer uses:
+The `[instance_attribute]` section describes typed fields at byte offsets
+relative to the entity. This profile describes the CS:GO sensor grenade timer
+on both platforms.
 
 ```ini
 [instance_attribute]
@@ -203,24 +244,32 @@ The `[instance_attribute]` source section exposes typed fields at fixed offsets 
 const { GetEntityInstanceAttributeDescriptor } = require("entities/data");
 const { LogInfo } = require("loggers");
 
-const g_TimerInstanceAttributeDescriptor = GetEntityInstanceAttributeDescriptor("CSensorGrenadeProjectile", "Timer", "csgo");
-if (g_TimerInstanceAttributeDescriptor === null) {
+const TimerInstanceAttributeDescriptor = GetEntityInstanceAttributeDescriptor("CSensorGrenadeProjectile", "Timer", "csgo");
+if (TimerInstanceAttributeDescriptor === null) {
 	throw new Error("The CS:GO sensor grenade profile has no Timer descriptor.");
 }
 
 LogInfo("%j", {
 	Operation: "InspectEntityInstanceAttribute",
-	LinuxByteOffset: g_TimerInstanceAttributeDescriptor.OffsetLinux,
-	Type: g_TimerInstanceAttributeDescriptor.Type,
-	WindowsByteOffset: g_TimerInstanceAttributeDescriptor.OffsetWindows,
+	LinuxByteOffset: TimerInstanceAttributeDescriptor.OffsetLinux,
+	Type: TimerInstanceAttributeDescriptor.Type,
+	WindowsByteOffset: TimerInstanceAttributeDescriptor.OffsetWindows,
 });
 ```
 
-Instance-attribute offsets accept nonnegative safe-integer numbers or hexadecimal integer strings and are returned as numbers. Negative, fractional, non-finite, malformed, and out-of-range values throw. These offsets count bytes, not virtual-table slots or absolute addresses; convert an offset to `BigInt` before adding it to a native address. The loader returns metadata only: it does not read entity memory, validate an entity's allocation bounds, or extend its lifetime. Select the current platform's offset and keep the entity alive before using a memory API.
+The loader accepts `number` values and hexadecimal integer strings for offsets.
+It returns a nonnegative safe-integer `number` for each supplied offset. Other
+input forms throw `TypeError`. Negative, fractional, non-finite, or out-of-range
+numbers throw `RangeError`.
+
+Each value counts bytes relative to the entity. Check the current platform,
+entity lifetime, and field bounds before using this metadata for native access.
 
 ### Type normalization
 
-Project-owned profiles use the compact lowercase descriptor values below as type names, such as `short` and `string`. The loader also accepts the exact legacy profile spellings for imported data. Section tags and nested metadata keys retain their existing file-format spelling.
+Use the compact lowercase names for new profiles. The loader trims whitespace,
+accepts the exact legacy names below, and returns the canonical value. Preserve
+the file-format spelling of section tags and nested keys.
 
 | Legacy profile type | Canonical profile type / descriptor value |
 | --- | --- |
@@ -236,9 +285,14 @@ Project-owned profiles use the compact lowercase descriptor values below as type
 | `UINT` | `uint` |
 | `Vector` | `vector` |
 
-Unknown type names throw while the profile is loading. Function and virtual-function argument lists are normalized to arrays in declared order.
+An unknown type name throws `TypeError` during loading. The loader accepts an
+array or comma-separated string for argument types, discards empty entries,
+and returns the remaining canonical names in declaration order.
 
-The CS:GO `CBaseEntity.Teleport` virtual-function descriptor declares `["address", "address", "address", "bool"]`: position, angles, velocity, and the engine's fourth boolean parameter. This is a native ABI requirement, not a fourth coordinate. Callers of the CS:GO raw descriptor must provide it explicitly; do not reuse a three-argument descriptor from an older SDK branch. This metadata does not supply a default value.
+The CS:GO `CBaseEntity.Teleport` virtual-function descriptor declares `["address", "address", "address", "bool"]`
+for position, angles, velocity, and the engine's boolean parameter.
+Callers of the CS:GO raw descriptor must provide it explicitly. Select the
+descriptor for the active branch.
 
 ## API reference
 
@@ -246,30 +300,37 @@ The CS:GO `CBaseEntity.Teleport` virtual-function descriptor declares `["address
 
 | Function | Result |
 | --- | --- |
-| `GetEntityDataPath(strEntityDataPath = "index.json")` | Joined Source filesystem path using the entity-data prefix; not a containment check. |
-| `ClearEntityDataCache()` | Evicts every cached branch map and drops the parsed-index reference; returns `undefined`. |
+| `GetEntityDataPath(strEntityDataPath = "index.json")` | Joined path string with the entity-data prefix. See [Data root](#data-root) for the path contract. |
+| `ClearEntityDataCache()` | Drops the cached index and branch maps. Returns `undefined`. |
 
 ### Inventory and loading
 
 | Function | Result |
 | --- | --- |
-| `GetSupportedEntityDataSDKBranches()` | Frozen array of all 24 supported Source 1 branch names. |
-| `GetSupportedEntityDataGroups()` | Current group names from the required index. |
-| `GetEntityDataGroups(strSDKBranch?)` | Ordered `common` plus branch-specific groups. |
-| `LoadEntityData(strSDKBranch?)` | Live merged class map for the branch. |
-| `GetEntityClassDataNames(strSDKBranch?)` | Current class-map keys. |
+| `GetSupportedEntityDataSDKBranches()` | Shared frozen array of all 24 supported Source 1 branch names. |
+| `GetSupportedEntityDataGroups()` | New array of group names from the cached index. |
+| `GetEntityDataGroups(strSDKBranch?)` | New array containing `common` followed by the configured branch groups. |
+| `LoadEntityData(strSDKBranch?)` | Shared merged class map for the branch. |
+| `GetEntityClassDataNames(strSDKBranch?)` | New array of keys in the current class map. |
 
-When `strSDKBranch` is omitted, the active global SDK branch is used. Branch arguments are trimmed and lowercased before lookup. Non-string or empty normalized names throw `TypeError`; other unsupported normalized names throw `RangeError`. Use `l4d2`, not `left4dead2`.
+Omitting `strSDKBranch` selects the active global SDK branch. The loader trims
+and lowercases the name. A non-string or empty result throws `TypeError`. An
+unsupported name throws `RangeError`. For Left 4 Dead 2, the branch name is
+`l4d2`.
 
 ### Class and section lookup
 
 | Function | Result |
 | --- | --- |
-| `HasEntityClassData(strEntityClassName, strSDKBranch?)` | Whether the merged map owns the exact class key. |
+| `HasEntityClassData(strEntityClassName, strSDKBranch?)` | Boolean indicating whether the merged map owns the exact class key. |
 | `GetEntityClassData(strEntityClassName, strSDKBranch?)` | Live class record or `null`. |
-| `GetEntityDataSection(strEntityClassName, strEntityDataSectionName, strSDKBranch?)` | Live section object or `null`. Recognized logical names are `BasedAttributes`, `Functions`, `Inputs`, `InstanceAttributes`, `KeyValues`, `Properties`, and `VirtualFunctions`; snake-case inputs normalize to those names. |
+| `GetEntityDataSection(strEntityClassName, strEntityDataSectionName, strSDKBranch?)` | Live section object or `null`. |
 
-Class names are case-sensitive and are not trimmed or otherwise normalized. Class and section lookup names must be non-empty strings; an unknown class or logical section returns `null`. Only the registered own section names above are recognized; inherited aliases cannot select a section or another class-record field.
+Use the exact case-sensitive class key. Class and section lookup names must be
+nonempty strings. A missing class or unknown logical section returns `null`.
+The registered section names are `BasedAttributes`, `Functions`, `Inputs`,
+`InstanceAttributes`, `KeyValues`, `Properties`, and `VirtualFunctions`. A
+snake-case name such as `virtual_functions` normalizes to the same section.
 
 ### Descriptor lookup
 
@@ -283,11 +344,17 @@ Class names are case-sensitive and are not trimmed or otherwise normalized. Clas
 | `GetEntityPropertyDescriptor(strEntityClassName, strEntityDataDescriptorName, strSDKBranch?)` | `Properties` | Live descriptor or `null`. |
 | `GetEntityVirtualFunctionDescriptor(strEntityClassName, strEntityDataDescriptorName, strSDKBranch?)` | `VirtualFunctions` | Live descriptor or `null`. |
 
-Descriptor lookup names are trimmed, leading underscores are removed, and snake-case segments are converted to PascalCase. Prefer the canonical public names returned by `Object.keys(EntityDataSection)`.
+The lookup trims the input, removes leading underscores, and converts
+snake-case segments to PascalCase. It then tests for an own key in the section.
+Use the keys returned by `Object.keys(EntityDataSection)` when listing available
+descriptors. A descriptor's `Name` field can differ from its key.
 
 ## Practical workflows
 
 ### Inspect installed paths and profile coverage
+
+Run this diagnostic to see the index path, all available groups, and the
+specific routes selected for L4D2 and TF2.
 
 ```js
 const {
@@ -298,18 +365,21 @@ const {
 } = require("entities/data");
 const { LogInfo } = require("loggers");
 
-const g_vecSDKBranches = GetSupportedEntityDataSDKBranches();
+const vecSDKBranches = GetSupportedEntityDataSDKBranches();
 LogInfo("%j", {
 	Operation: "InspectEntityDataCoverage",
 	EntityDataGroups: GetSupportedEntityDataGroups(),
 	IndexPath: GetEntityDataPath(),
 	L4D2EntityDataGroups: GetEntityDataGroups("l4d2"),
-	SDKBranchCount: g_vecSDKBranches.length,
+	SDKBranchCount: vecSDKBranches.length,
 	TF2EntityDataGroups: GetEntityDataGroups("tf2"),
 });
 ```
 
 ### Load one branch and inspect its classes
+
+This example loads the TF2 profile explicitly and checks that the class lookup
+returns the same record as the branch map.
 
 ```js
 const {
@@ -320,23 +390,28 @@ const {
 } = require("entities/data");
 const { LogInfo } = require("loggers");
 
-const g_EntityClasses = LoadEntityData("tf2");
-const g_vecEntityClassNames = GetEntityClassDataNames("tf2");
-const g_BaseEntity = GetEntityClassData("CBaseEntity", "tf2");
-if (!HasEntityClassData("CBaseEntity", "tf2") || !g_BaseEntity) {
+const strSDKBranch = "tf2";
+const strEntityClassName = "CBaseEntity";
+const EntityClasses = LoadEntityData(strSDKBranch);
+const vecEntityClassNames = GetEntityClassDataNames(strSDKBranch);
+const EntityClassData = GetEntityClassData(strEntityClassName, strSDKBranch);
+if (!HasEntityClassData(strEntityClassName, strSDKBranch) || !EntityClassData) {
 	throw new Error("The required CBaseEntity profile is missing.");
 }
 
 LogInfo("%j", {
 	Operation: "InspectEntityClassData",
-	Binary: g_BaseEntity.Binary,
-	EntityClassCount: g_vecEntityClassNames.length,
-	SameRecord: g_EntityClasses.CBaseEntity === g_BaseEntity,
-	ServerCheckEnabled: g_BaseEntity.ServerCheckEnabled,
+	Binary: EntityClassData.Binary,
+	EntityClassCount: vecEntityClassNames.length,
+	SameRecord: EntityClasses[strEntityClassName] === EntityClassData,
+	ServerCheckEnabled: EntityClassData.ServerCheckEnabled,
 });
 ```
 
 ### Read input, KeyValue, property, and section metadata
+
+Descriptor lookups take a class key, a member key, and an optional branch.
+Check each returned record before reading its fields.
 
 ```js
 const {
@@ -347,24 +422,29 @@ const {
 } = require("entities/data");
 const { LogInfo } = require("loggers");
 
-const g_EntityInputs = GetEntityDataSection("CBaseEntity", "Inputs", "tf2");
-const g_AddContextDescriptor = GetEntityInputDescriptor("CBaseEntity", "AddContext", "tf2");
-const g_RenderAmountDescriptor = GetEntityKeyValueDescriptor("CBaseEntity", "RenderAmount", "tf2");
-const g_MaximumSpeedDescriptor = GetEntityPropertyDescriptor("CFuncRotating", "MaximumSpeed", "l4d2");
-if (!g_EntityInputs || !g_AddContextDescriptor || !g_RenderAmountDescriptor || !g_MaximumSpeedDescriptor) {
+const strBaseEntityClassName = "CBaseEntity";
+const strTF2SDKBranch = "tf2";
+const EntityInputs = GetEntityDataSection(strBaseEntityClassName, "Inputs", strTF2SDKBranch);
+const AddContextDescriptor = GetEntityInputDescriptor(strBaseEntityClassName, "AddContext", strTF2SDKBranch);
+const RenderAmountDescriptor = GetEntityKeyValueDescriptor(strBaseEntityClassName, "RenderAmount", strTF2SDKBranch);
+const MaximumSpeedDescriptor = GetEntityPropertyDescriptor("CFuncRotating", "MaximumSpeed", "l4d2");
+if (!EntityInputs || !AddContextDescriptor || !RenderAmountDescriptor || !MaximumSpeedDescriptor) {
 	throw new Error("The required TF2/L4D2 entity descriptors are incomplete.");
 }
 
 LogInfo("%j", {
 	Operation: "InspectEntityDescriptors",
-	AddContextDescriptor: g_AddContextDescriptor,
-	InputCount: Object.keys(g_EntityInputs).length,
-	MaximumSpeedDescriptor: g_MaximumSpeedDescriptor,
-	RenderAmountDescriptor: g_RenderAmountDescriptor,
+	AddContextDescriptor,
+	InputCount: Object.keys(EntityInputs).length,
+	MaximumSpeedDescriptor,
+	RenderAmountDescriptor,
 });
 ```
 
 ### Resolve function and based-attribute metadata
+
+This diagnostic reads the argument lists, platform-specific identifiers and
+indices, and the base property and byte offset for a based attribute.
 
 ```js
 const {
@@ -374,105 +454,132 @@ const {
 } = require("entities/data");
 const { LogInfo } = require("loggers");
 
-const g_SwitchTeamFunctionDescriptor = GetEntityFunctionDescriptor("CCSPlayer", "SwitchTeam", "csgo");
-const g_ScoreBasedAttributeDescriptor = GetEntityBasedAttributeDescriptor("CCSPlayer", "Score", "csgo");
-const g_SetModelVirtualFunctionDescriptor = GetEntityVirtualFunctionDescriptor("CBaseEntity", "SetModel", "tf2");
-if (!g_SwitchTeamFunctionDescriptor || !g_ScoreBasedAttributeDescriptor || !g_SetModelVirtualFunctionDescriptor) {
+const strPlayerClassName = "CCSPlayer";
+const strCSGOSDKBranch = "csgo";
+const SwitchTeamFunctionDescriptor = GetEntityFunctionDescriptor(strPlayerClassName, "SwitchTeam", strCSGOSDKBranch);
+const ScoreBasedAttributeDescriptor = GetEntityBasedAttributeDescriptor(strPlayerClassName, "Score", strCSGOSDKBranch);
+const SetModelVirtualFunctionDescriptor = GetEntityVirtualFunctionDescriptor("CBaseEntity", "SetModel", "tf2");
+if (!SwitchTeamFunctionDescriptor || !ScoreBasedAttributeDescriptor || !SetModelVirtualFunctionDescriptor) {
 	throw new Error("The selected entity metadata is incomplete.");
 }
 
 LogInfo("%j", {
 	Operation: "InspectEntityCallableMetadata",
-	ScoreBase: g_ScoreBasedAttributeDescriptor.Base,
-	ScoreOffset: g_ScoreBasedAttributeDescriptor.Offset,
-	SetModelArguments: g_SetModelVirtualFunctionDescriptor.Arguments,
-	SetModelOffsets: { Linux: g_SetModelVirtualFunctionDescriptor.OffsetLinux, Windows: g_SetModelVirtualFunctionDescriptor.OffsetWindows },
-	SwitchTeamArguments: g_SwitchTeamFunctionDescriptor.Arguments,
-	SwitchTeamLinuxIdentifier: g_SwitchTeamFunctionDescriptor.IdentifierLinux,
+	ScoreBase: ScoreBasedAttributeDescriptor.Base,
+	ScoreOffset: ScoreBasedAttributeDescriptor.Offset,
+	SetModelArguments: SetModelVirtualFunctionDescriptor.Arguments,
+	SetModelOffsets: { Linux: SetModelVirtualFunctionDescriptor.OffsetLinux, Windows: SetModelVirtualFunctionDescriptor.OffsetWindows },
+	SwitchTeamArguments: SwitchTeamFunctionDescriptor.Arguments,
+	SwitchTeamLinuxIdentifier: SwitchTeamFunctionDescriptor.IdentifierLinux,
 });
 ```
 
-These descriptors are metadata, not callable functions or properties. A consumer must select the current platform's function identifier or virtual-table index, or resolve the based property plus byte offset, and pass the required fields to a memory API or higher-level entity wrapper.
+Each lookup returns a record from the selected profile. A consumer that uses
+it for native access must validate the platform, SDK, and ABI first.
 
 ### Apply a temporary live metadata override
+
+The class map and descriptor lookup expose the same cached records. This
+example changes a documentation field and restores its previous value or
+absence in `finally`.
 
 ```js
 const { GetEntityVirtualFunctionDescriptor, LoadEntityData } = require("entities/data");
 const { LogInfo } = require("loggers");
 
-const g_EntityClassMap = LoadEntityData("tf2");
-const g_SetModelVirtualFunctionDescriptor = GetEntityVirtualFunctionDescriptor("CBaseEntity", "SetModel", "tf2");
-if (!g_SetModelVirtualFunctionDescriptor) {
+const strSDKBranch = "tf2";
+const strEntityClassName = "CBaseEntity";
+const strVirtualFunctionName = "SetModel";
+const EntityClassMap = LoadEntityData(strSDKBranch);
+const SetModelVirtualFunctionDescriptor = GetEntityVirtualFunctionDescriptor(strEntityClassName, strVirtualFunctionName, strSDKBranch);
+if (!SetModelVirtualFunctionDescriptor) {
 	throw new Error("The TF2 CBaseEntity.SetModel descriptor is unavailable.");
 }
 
-const g_bHadSetModelDocumentation = Object.hasOwn(g_SetModelVirtualFunctionDescriptor, "Documentation");
-const g_PreviousSetModelDocumentation = g_bHadSetModelDocumentation ? g_SetModelVirtualFunctionDescriptor.Documentation : undefined;
+const bHadSetModelDocumentation = Object.hasOwn(SetModelVirtualFunctionDescriptor, "Documentation");
+const PreviousSetModelDocumentation = bHadSetModelDocumentation ? SetModelVirtualFunctionDescriptor.Documentation : undefined;
 
 try {
-	g_SetModelVirtualFunctionDescriptor.Documentation = "Temporary plugin-local note";
-	if (g_EntityClassMap.CBaseEntity.VirtualFunctions.SetModel.Documentation !== g_SetModelVirtualFunctionDescriptor.Documentation) {
+	SetModelVirtualFunctionDescriptor.Documentation = "Temporary plugin-local note";
+
+	const CachedDescriptor = EntityClassMap[strEntityClassName].VirtualFunctions[strVirtualFunctionName];
+	if (CachedDescriptor.Documentation !== SetModelVirtualFunctionDescriptor.Documentation) {
 		throw new Error("Entity metadata is no longer a live cache view.");
 	}
 
-	LogInfo("%j", { Operation: "OverrideEntityMetadata", Documentation: g_SetModelVirtualFunctionDescriptor.Documentation });
+	LogInfo("%j", { Operation: "OverrideEntityMetadata", Documentation: SetModelVirtualFunctionDescriptor.Documentation });
 } finally {
-	if (!g_bHadSetModelDocumentation) {
-		delete g_SetModelVirtualFunctionDescriptor.Documentation;
+	if (!bHadSetModelDocumentation) {
+		delete SetModelVirtualFunctionDescriptor.Documentation;
 	} else {
-		g_SetModelVirtualFunctionDescriptor.Documentation = g_PreviousSetModelDocumentation;
+		SetModelVirtualFunctionDescriptor.Documentation = PreviousSetModelDocumentation;
 	}
 }
 ```
 
 ### Re-read profile files after clearing all entity-data caches
 
+After clearing the cache, load the branch again to obtain a new class map.
+Reacquire any descriptors needed for later work from that map.
+
 ```js
 const { ClearEntityDataCache, LoadEntityData } = require("entities/data");
 const { LogInfo } = require("loggers");
 
-const g_PreviousEntityClassMap = LoadEntityData("blade");
+const strSDKBranch = "blade";
+const PreviousEntityClassMap = LoadEntityData(strSDKBranch);
 
 ClearEntityDataCache();
 
-const g_CurrentEntityClassMap = LoadEntityData("blade");
-if (g_CurrentEntityClassMap === g_PreviousEntityClassMap) {
+const CurrentEntityClassMap = LoadEntityData(strSDKBranch);
+if (CurrentEntityClassMap === PreviousEntityClassMap) {
 	throw new Error("ClearEntityDataCache() did not evict the branch-cache entry.");
 }
 
-LogInfo("%j", { Operation: "ReloadEntityMetadata", ClassNames: Object.keys(g_CurrentEntityClassMap) });
+LogInfo("%j", { Operation: "ReloadEntityMetadata", ClassNames: Object.keys(CurrentEntityClassMap) });
 ```
 
 ### Require metadata before installing a feature
+
+Check required descriptors before installing the feature. Include the branch,
+class, and descriptor name in a missing-record error.
 
 ```js
 const { GetEntityFunctionDescriptor, GetEntityVirtualFunctionDescriptor } = require("entities/data");
 const { LogInfo } = require("loggers");
 
-const g_RequireEntityDataDescriptor = function RequireEntityDataDescriptor(EntityDataDescriptor, strDescriptorLabel) {
+function RequireEntityDataDescriptor(EntityDataDescriptor, strDescriptorLabel) {
 	if (!EntityDataDescriptor) {
 		throw new Error(`Required entity descriptor is missing: ${strDescriptorLabel}`);
 	}
 
 	return EntityDataDescriptor;
-};
+}
 
-const g_SwitchTeamFunctionDescriptor = g_RequireEntityDataDescriptor(GetEntityFunctionDescriptor("CCSPlayer", "SwitchTeam", "csgo"), "csgo/CCSPlayer.SwitchTeam");
-const g_SetModelVirtualFunctionDescriptor = g_RequireEntityDataDescriptor(GetEntityVirtualFunctionDescriptor("CBaseEntity", "SetModel", "tf2"), "tf2/CBaseEntity.SetModel");
-LogInfo("%j", { Operation: "RequireEntityMetadata", SetModelVirtualFunctionDescriptor: g_SetModelVirtualFunctionDescriptor, SwitchTeamFunctionDescriptor: g_SwitchTeamFunctionDescriptor });
+const SwitchTeamFunctionDescriptor = RequireEntityDataDescriptor(GetEntityFunctionDescriptor("CCSPlayer", "SwitchTeam", "csgo"), "csgo/CCSPlayer.SwitchTeam");
+const SetModelVirtualFunctionDescriptor = RequireEntityDataDescriptor(GetEntityVirtualFunctionDescriptor("CBaseEntity", "SetModel", "tf2"), "tf2/CBaseEntity.SetModel");
+LogInfo("%j", {
+	Operation: "RequireEntityMetadata",
+	SetModelVirtualFunctionDescriptor,
+	SwitchTeamFunctionDescriptor,
+});
 ```
 
 ## Errors and common mistakes
 
-- Do not use a Source 2 branch or an unsupported game alias; only values that normalize to one of the 24 supported Source 1 branch identifiers are accepted. Input is trimmed and lowercased.
-- Do not assume every branch has a game-specific group; `common` can be the complete route.
-- Do not treat `GetSupportedEntityDataGroups()` as the active branch route; use `GetEntityDataGroups(strSDKBranch)` for that.
-- Do not mutate the frozen array returned by `GetSupportedEntityDataSDKBranches()`.
-- Do not treat `LoadEntityData()` or descriptor getters as snapshots; they return shared live cache objects.
-- Do not keep using cache records after a coordinated `ClearEntityDataCache()` when identity matters; reacquire them.
-- Do not call a function or virtual-function descriptor directly; resolve it through the owning memory/entity API.
-- Do not silently continue after a missing required descriptor. Throw during feature initialization.
-- Do not add unknown type names to INI files; profile loading rejects them.
-- Do not edit installed profile files for temporary runtime behavior; mutate and restore the plugin-local cache instead.
+- Choose a branch from the frozen array returned by
+  `GetSupportedEntityDataSDKBranches()`. Use `GetEntityDataGroups(strSDKBranch)`
+  for its load order. Some branches load only `common`.
+- Reacquire class and descriptor records after `ClearEntityDataCache()` when
+  later work depends on the new cache.
+- Treat function and virtual-function descriptors as metadata. Check required
+  records before starting the feature that needs them.
+- Use a supported type name in each INI descriptor. Unknown types fail profile
+  loading.
+- Keep temporary changes in the plugin-local cache and restore them in
+  `finally`.
 
-Related modules: [`entities/datamaps`](entities-datamaps.md), [`entities/outputs`](entities-outputs.md), [`entities/props`](entities-props.md), [`memory/gamedata`](memory-gamedata.md), and [`memory/manager`](memory-manager.md).
+See [`entities/datamaps`](entities-datamaps.md), [`entities/outputs`](entities-outputs.md),
+and [`entities/props`](entities-props.md) for runtime entity data. See
+[`memory/gamedata`](memory-gamedata.md) and [`memory/manager`](memory-manager.md)
+for the separate native metadata APIs.

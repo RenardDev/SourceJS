@@ -1,12 +1,20 @@
 # `require("engines/sound")`
 
-> Warning: this page documents the exact SourceJS runtime contract. Use the table of contents, and do not infer fallback stubs, universal DSP values, or APIs that the selected HL2SDK branch does not expose.
+> Use the export and constants sections to check availability and values for the selected Source SDK.
 
-[`engines/sound`](../../packages/sourcejs/engines/sound.js) is a JavaScript package over the native sound module registered in [`ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp). Package functions prepare arguments before calling the native bindings for the selected Source 1 SDK's `IEngineSound`. `Sound` and `StreamSound` are higher-level helpers; their resource and playback contracts are described below.
+[`engines/sound`](../../packages/sourcejs/engines/sound.js) prepares arguments
+for the selected Source SDK's `IEngineSound` bindings in
+[`ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp).
+`Sound` and `StreamSound` manage higher-level playback state.
 
-Use this module when a plugin needs to inspect, precache, emit, route, or stop engine sounds. Use [messages](messages.md) for chat or HUD text and [effects](effects.md) for temporary entities.
+Use this module to inspect, precache, emit, route, or stop engine sounds.
+Chat and HUD text use [messages](messages.md). Temporary entities use
+[effects](effects.md).
 
-Native sound calls dispatch synchronously and are confined to the game thread. Dedicated Redis/HTTP/SQL/socket request workers do not execute engine sound calls; invoke these APIs from game-thread callbacks while the relevant interfaces, map, and clients remain valid.
+Native sound calls dispatch synchronously on the game thread. Invoke them
+from game-thread callbacks while the relevant interfaces, map, and clients
+remain valid. For work initiated by Redis, HTTP, SQL or socket requests,
+dispatch engine sound operations from the game thread.
 
 ## Table of contents
 
@@ -25,18 +33,21 @@ Native sound calls dispatch synchronously and are confined to the game thread. D
 
 ## Import and capabilities
 
-Import the package directly:
+Import the functions you need directly.
 
 ```js
 const { EmitSound, PrecacheSound, StopSound } = require("engines/sound");
 ```
 
-After successful package loading, the module object provides 19 unconditional package exports. Export presence does not establish runtime interface readiness or argument validity: package validation may fail before a native call, and native calls requiring an unavailable `IEngineSound` interface throw an error. Two additional functions are selected-SDK capability-dependent:
+The package provides 19 unconditional exports after loading. Package
+validation can fail before native dispatch. Calls that require
+`IEngineSound` throw when its interface is unavailable. Two additional
+functions depend on the selected SDK.
 
 - `IsLoopingSound` exists only when `IEngineSound::IsLoopingSound` is declared by the selected SDK.
 - `PrecacheSoundSentenceGroup` exists only when `IEngineSound::PrecacheSentenceGroup` is declared by the selected SDK.
 
-Check the property before using a capability-dependent operation:
+Check the export with `typeof` before using a capability-dependent operation.
 
 ```js
 const { IsLoopingSound } = require("engines/sound");
@@ -46,21 +57,20 @@ if (typeof IsLoopingSound !== "function") {
 	throw new Error("This SDK does not expose IEngineSound::IsLoopingSound.");
 }
 
-const g_bLoops = IsLoopingSound("ambient/alarms/klaxon1.wav");
-LogInfo("%j", { Operation: "IsLoopingSound", Sample: "ambient/alarms/klaxon1.wav", Loops: g_bLoops });
+const strSample = "ambient/alarms/klaxon1.wav";
+const bLooping = IsLoopingSound(strSample);
+LogInfo("%j", { Operation: "IsLoopingSound", Sample: strSample, Loops: bLooping });
 ```
-
-For the two capability-dependent functions above, an absent capability is an absent JavaScript property. Unconditional functions remain present, but package validation may reject arguments before native interface checks. Export presence is not proof that a call can succeed.
 
 ## Exports
 
-The complete possible surface contains 21 exports. Nineteen are always present; the two marked **capability** are omitted when the SDK declaration is absent.
+Rows marked **capability** require the corresponding SDK declaration.
 
 | Export | Kind | Contract |
 | --- | --- | --- |
 | [`Attenuation`](#attenuation) | Namespace | Canonical attenuation constants. |
 | [`Channel`](#channel) | Namespace | Engine sound-channel constants. |
-| `MAX_ATTENUATION` | Number | Exported value `3.98`. Native `EmitSound` requires supplied attenuation to convert to a finite, native-float-range value; it does not enforce this constant as a maximum. |
+| `MAX_ATTENUATION` | Number | Exported convention `3.98`. Native `EmitSound` accepts attenuation across the finite native float range. |
 | [`Pitch`](#pitch) | Namespace | Normal, low, and high pitch constants. |
 | `SOUND_FROM_LOCAL_PLAYER` | Number | Entity sentinel for recipient-local playback. |
 | `SOUND_FROM_WORLD` | Number | World entity index used for non-entity sound. |
@@ -73,18 +83,25 @@ The complete possible surface contains 21 exports. Nineteen are always present; 
 | `PrefetchSound(strSample)` | Function | Calls `IEngineSound::PrefetchSound`, discards its SDK result, and returns `true` after dispatch. |
 | [`IsLoopingSound(strSample)`](#isloopingsound) | Function, **capability** | Reads loop metadata and returns a boolean. |
 | `GetSoundDuration(strSample)` | Function | Returns engine-reported duration in seconds. |
-| `EmitSound(Options)` | Function | Copies the options object and normalizes its sample before native emission; `true` reports dispatch, not audibility or completion. |
-| [`StopSound(Options)`](#stopsound) | Function | Copies the options object and normalizes its sample before native stop dispatch; `true` does not prove a matching sound existed or stopped. |
+| `EmitSound(Options)` | Function | Copies the options and normalizes the sample before calling the native emission operation. `true` confirms dispatch. |
+| [`StopSound(Options)`](#stopsound) | Function | Copies the options and normalizes the sample before calling the native stop operation. `true` confirms dispatch. |
 | `SetSoundRoomType(Recipients, nRoomType, bReliable = false)` | Function | Routes an integer room type, discards the SDK result, and returns `true` after dispatch. |
 | `SetPlayerDSP(Recipients, nDSPType, bFastReset = false)` | Function | Routes an integer DSP preset, discards the SDK result, and returns `true` after dispatch. |
 | [`GetDistanceGainFromSoundLevel(nSoundLevel, flDistance)`](#getdistancegainfromsoundlevel) | Function | Requires a primitive signed 32-bit integer `nSoundLevel` from `0` through `255` and a distance converting to a finite native-range float. Returns `IEngineSound::GetDistGainFromSoundLevel` unchanged. |
-| [`PrecacheSoundSentenceGroup(strGroupName)`](#precachesoundsentencegroup) | Function, **capability** | Normalizes a nonempty group name before native precache dispatch. The package rejects a missing argument; it does not expose the native callback's no-argument `undefined` result. Native dispatch returns `true`, not loading completion; unavailable `IEngineSound` reports an error. If exposed on Dark Messiah, the callback reports unsupported operation. |
+| [`PrecacheSoundSentenceGroup(strGroupName)`](#precachesoundsentencegroup) | Function, **capability** | Requires and normalizes a nonempty group name. `true` confirms precache dispatch. An installed Dark Messiah callback throws an unsupported-operation error. |
 
-Package sample and sentence-group arguments must be nonempty primitive strings; backslashes are normalized to forward slashes. Native operations also require a nonempty UTF-8 prefix before the first NUL; JavaScript nonemptiness alone does not satisfy that requirement. Numeric representation checks, optional defaults, and null handling depend on the operation, as detailed below. Native-float conversion also checks float range; representation checks do not validate SDK-specific sound levels, room types, or DSP presets.
+Pass nonempty primitive strings for samples and sentence-group names. The
+package normalizes backslashes to forward slashes. The native bindings require
+a nonempty UTF-8 prefix before the first NUL. See each operation for numeric
+conversion, defaults and null handling. Use the selected SDK's definitions
+to interpret sound levels, room types and DSP presets.
 
 ## Constants
 
-The top-level scalar constants, the `Channel`, `Attenuation`, `SoundFlags`, and `Pitch` records, and all entries in those records are own writable, enumerable, configurable data properties. Their installation does not invoke inherited setters; all four records retain ordinary object prototypes. Established uppercase names and published numeric values are preserved.
+The scalar exports, the four constant records, and their entries are own
+writable, enumerable, configurable data properties. `Channel`, `Attenuation`,
+`SoundFlags`, and `Pitch` have ordinary object prototypes. Installation
+bypasses inherited setters.
 
 ### `Channel`
 
@@ -98,8 +115,11 @@ The top-level scalar constants, the `Channel`, `Attenuation`, `SoundFlags`, and 
 | `BODY` | `4` | Body and movement sounds. |
 | `STREAM` | `5` | Streamed audio. |
 | `STATIC` | `6` | Static or ambient world sound. |
-| `VOICE_BASE` | `7` | Current binding value, not a portable network-voice boundary: the pinned TF2 SDK defines `CHAN_VOICE_BASE` as `8`. |
-| `USER_BASE` | `135` | Current binding value, not a portable user-channel boundary: the pinned TF2 SDK defines `CHAN_USER_BASE` as `136`. |
+| `VOICE_BASE` | `7` | The pinned L4D2 SDK starts network voice channels at `7`. The pinned TF2 SDK starts them at `8`. |
+| `USER_BASE` | `135` | The pinned L4D2 SDK starts game-defined channels at `135`. The pinned TF2 SDK starts them at `136`. |
+
+Use the selected SDK's channel boundaries when choosing numeric channels
+outside the common entries.
 
 ### `Attenuation`
 
@@ -111,13 +131,15 @@ The top-level scalar constants, the `Channel`, `Attenuation`, `SoundFlags`, and 
 | `STATIC` | `1.25` | Static world sound. |
 | `RICOCHET` | `1.5` | Shorter-range impact sound. |
 | `IDLE` | `2` | Short-range idle sound. |
-| `MAXIMUM` | `3.98` | Maximum attenuation. |
+| `MAXIMUM` | `3.98` | Largest published attenuation preset. |
 
-`MAX_ATTENUATION` is also `3.98`. These exported constants do not cause `EmitSound` to reject attenuation above that value; choose attenuation supported by the target engine.
+`MAX_ATTENUATION` has the same value. Choose values supported by the selected
+SDK. A plugin can apply the constant as its own cap after validating a
+nonnegative setting.
 
 | Use | Example |
 | --- | --- |
-| Apply the module constant as a plugin's own limit for a validated nonnegative setting. Import it from `engines/sound`. | `const flAttenuation = Math.min(flConfiguredAttenuation, MAX_ATTENUATION);` |
+| Cap an already validated setting. | `const { MAX_ATTENUATION } = require("engines/sound"); const flConfiguredAttenuation = 5; const flAttenuation = Math.min(flConfiguredAttenuation, MAX_ATTENUATION);` |
 
 ### `Pitch`
 
@@ -131,27 +153,29 @@ The top-level scalar constants, the `Channel`, `Attenuation`, `SoundFlags`, and 
 
 | Member | Value | Purpose |
 | --- | ---: | --- |
-| `NO_FLAGS` | `0` | Ordinary emission. |
-| `CHANGE_VOLUME` | `1` | Change the volume of a matching active sound. |
-| `CHANGE_PITCH` | `2` | Change the pitch of a matching active sound. |
-| `STOP` | `4` | Stop a matching sound through the engine flag path. |
-| `SPAWNING` | `8` | Emission occurs during entity spawning. |
-| `DELAY` | `16` | Sound has an initial delay, as described by the target SDK. |
-| `STOP_LOOPING` | `32` | In the TF2 SDK, stop all looping sounds on the entity; not a request to finish the current loop first. |
-| `SPEAKER` | `64` | In the TF2 SDK, sound replayed by a microphone through a speaker. |
-| `SHOULD_PAUSE` | `128` | Sound should pause with the game. |
-| `IGNORE_PHONEMES` | `256` | Ignore phoneme processing. |
-| `IGNORE_NAME` | `512` | In the TF2 SDK, change all sounds emitted by an entity regardless of script name. |
+| `NO_FLAGS` | `0x0000` | Ordinary emission. |
+| `CHANGE_VOLUME` | `0x0001` | Change the volume of a matching active sound. |
+| `CHANGE_PITCH` | `0x0002` | Change the pitch of a matching active sound. |
+| `STOP` | `0x0004` | Stop a matching sound through the engine flag path. |
+| `SPAWNING` | `0x0008` | Emission occurs during entity spawning. |
+| `DELAY` | `0x0010` | Sound has an initial delay, as described by the selected SDK. |
+| `STOP_LOOPING` | `0x0020` | Stop all looping sounds on the entity in the pinned L4D2 and TF2 SDKs. |
+| `SPEAKER` | `0x0040` | Sound replayed by a microphone through a speaker in those SDKs. |
+| `SHOULD_PAUSE` | `0x0080` | Sound should pause with the game. |
+| `IGNORE_PHONEMES` | `0x0100` | Ignore phoneme processing. |
+| `IGNORE_NAME` | `0x0200` | Change all sounds emitted by an entity regardless of script name in the pinned L4D2 and TF2 SDKs. |
 
-Flags are bit values and may be combined with `|`; choose a combination meaningful for the target operation and SDK:
+Combine flags with `|` using the combinations supported by the selected SDK
+for the operation.
 
 ```js
 const { SoundFlags } = require("engines/sound");
 
-const g_unUpdateFlags = SoundFlags.CHANGE_VOLUME | SoundFlags.CHANGE_PITCH;
+const unUpdateFlags = SoundFlags.CHANGE_VOLUME | SoundFlags.CHANGE_PITCH;
 ```
 
-Standalone entity sentinels and the normal-volume constant are:
+`SOUND_FROM_LOCAL_PLAYER` is `-1`, `SOUND_FROM_WORLD` is `0`, and `VOL_NORM`
+is `1`.
 
 ```js
 const { SOUND_FROM_LOCAL_PLAYER, SOUND_FROM_WORLD, VOL_NORM } = require("engines/sound");
@@ -164,38 +188,48 @@ LogInfo("%j", { Operation: "SoundConstants", SoundFromLocalPlayer: SOUND_FROM_LO
 
 ### `PrecacheSound`
 
+Call during the selected SDK's precache phase. `bPreload` requests preloading.
+`bUISound` marks a UI sound on SDKs with that parameter. On older SDKs, the
+binding validates the flag and calls the overload without it.
+Omission and `undefined` default either flag to `false`. A supplied `null`
+throws. Manage client downloads and playback separately.
+
 ```js
 const { PrecacheSound } = require("engines/sound");
 
-const g_bPrecached = PrecacheSound("ui/buttonclick.wav", true, true);
-if (!g_bPrecached) {
-	throw new Error("The engine rejected ui/buttonclick.wav.");
+const strSample = "ui/buttonclick.wav";
+const bPreload = true;
+const bUISound = true;
+if (!PrecacheSound(strSample, bPreload, bUISound)) {
+	throw new Error(`The engine rejected ${strSample}.`);
 }
 ```
-
-Call during the target engine's permitted precache phase. `bPreload` requests immediate loading; a successful precache result is not client download or playback confirmation. `bUISound` marks a UI sound when the selected SDK exposes that native parameter; older overloads ignore the validated flag. Omitted or `undefined` flags default to `false`; supplied `null` is rejected. The package normalizes backslashes in a nonempty sample string, but does not add a download entry.
 
 ### `IsSoundPrecached`, `PrefetchSound`, and `GetSoundDuration`
 
 ```js
 const { GetSoundDuration, IsSoundPrecached, PrecacheSound, PrefetchSound } = require("engines/sound");
 
-const g_strSample = "ambient/alarms/klaxon1.wav";
-if (!IsSoundPrecached(g_strSample) && !PrecacheSound(g_strSample, false, false)) {
-	throw new Error(`Unable to precache sound: ${g_strSample}.`);
+const strSample = "ambient/alarms/klaxon1.wav";
+if (!IsSoundPrecached(strSample) && !PrecacheSound(strSample, false, false)) {
+	throw new Error(`Unable to precache sound: ${strSample}.`);
 }
 
-PrefetchSound(g_strSample);
+PrefetchSound(strSample);
 
-const g_flDurationSeconds = GetSoundDuration(g_strSample);
-if (!Number.isFinite(g_flDurationSeconds) || (g_flDurationSeconds <= 0)) {
-	throw new Error(`No usable positive duration metadata for ${g_strSample}.`);
+const flDurationSeconds = GetSoundDuration(strSample);
+if (!Number.isFinite(flDurationSeconds) || (flDurationSeconds <= 0)) {
+	throw new Error(`No usable positive duration metadata for ${strSample}.`);
 }
 ```
 
-Use the example during a permitted resource-loading phase. `PrefetchSound` returns `true` after native dispatch; it provides neither completion status nor a promise to await. `GetSoundDuration` returns the engine's duration without validating finiteness or positivity and does not parse WAV or MP3 files in JavaScript. The example rejects unusable timing metadata; a positive duration still does not prove playback readiness or completion.
+Use the example during a permitted resource-loading phase. `PrefetchSound()`
+returns `true` once the native call returns. Loading can continue after that.
+`GetSoundDuration()` returns the engine-reported duration in seconds.
+Check that it is finite and positive before using it for timing.
 
-Native C++ failures while preparing or dispatching `PrecacheSound`, `IsSoundPrecached`, `PrefetchSound`, `IsLoopingSound`, `GetSoundDuration`, `EmitSound`, `StopSound`, `SetSoundRoomType`, `SetPlayerDSP`, `GetDistanceGainFromSoundLevel`, and an available `PrecacheSoundSentenceGroup` become operation-specific JavaScript errors. They do not escape the V8 callback boundary or become successful results.
+The sound bindings translate caught C++ exceptions during preparation or
+dispatch into operation-specific JavaScript errors.
 
 ### `IsLoopingSound`
 
@@ -203,21 +237,27 @@ Native C++ failures while preparing or dispatching `PrecacheSound`, `IsSoundPrec
 const { IsLoopingSound } = require("engines/sound");
 const { LogInfo } = require("loggers");
 
-const g_strSample = "ambient/alarms/klaxon1.wav";
-
 if (typeof IsLoopingSound !== "function") {
 	throw new Error("This SDK does not expose IEngineSound::IsLoopingSound.");
 }
 
-const g_bLoops = IsLoopingSound(g_strSample);
-LogInfo("%j", { Operation: "IsLoopingSound", Loops: g_bLoops, Sample: g_strSample });
+const strSample = "ambient/alarms/klaxon1.wav";
+const bLooping = IsLoopingSound(strSample);
+LogInfo("%j", { Operation: "IsLoopingSound", Sample: strSample, Loops: bLooping });
 ```
 
 ## Emission and routing
 
 ### Options-object `EmitSound`
 
-SourceJS selects the attenuation-based `IEngineSound::EmitSound` signature declared by the SDK, without selecting by game name. When the signature also requires sound-entry metadata, SourceJS submits the sample path as a raw sound file, not as a soundscript entry. A `true` result confirms that SourceJS called the engine, not that a client played the sample.
+SourceJS selects a compatible attenuation-based `IEngineSound::EmitSound`
+overload from the compiled SDK interface. For overloads that take sound-entry
+metadata, it submits the path as a raw sample with the raw-entry hash.
+A `true` result confirms native dispatch. Playback on a client depends on
+the engine and the recipient.
+
+Use a precached sample and an origin valid for the current map. The
+`Recipients: null` option targets every connected human player.
 
 ```js
 const {
@@ -229,7 +269,7 @@ const {
 	SoundFlags,
 } = require("engines/sound");
 
-const g_vecOriginComponents = [512, -128, 96];
+const vecOriginComponents = [512, -128, 96];
 if (!EmitSound({
 	Origins: [],
 	Reliable: false,
@@ -244,83 +284,118 @@ if (!EmitSound({
 	Flags: SoundFlags.NO_FLAGS,
 	Direction: null,
 	Entity: SOUND_FROM_WORLD,
-	Origin: g_vecOriginComponents,
+	Origin: vecOriginComponents,
 	Recipients: null,
 })) {
 	throw new Error("World klaxon emission call did not report success.");
 }
 ```
 
-Run this example only with the sample already precached, the position valid for the current map, and playback to the current human recipients intended. A `true` result reports native dispatch, not audibility or playback completion.
-
-The complete options object is:
-
 | Property | Default | Accepted value |
 | --- | --- | --- |
 | `Sample` | Required | Nonempty primitive sample string; the package normalizes backslashes and the native UTF-8 string ends at the first NUL. A nonempty native prefix is required. |
 | `Recipients` | `undefined` | `null`/`undefined` for every connected human player, positive player index, player object, array of either, or recipient-filter object with `RecipientIndexes`. |
-| `Entity` | `SOUND_FROM_WORLD` | `null`/`undefined`, signed 32-bit entity index, or index-bearing entity object resolving to a nonnegative index. Numeric conversion does not establish entity liveness; use only SDK-supported indices or sentinels. |
-| [`Channel`](#channel) | `Channel.AUTO` | Signed 32-bit channel. |
-| `Volume` | `VOL_NORM` | Value converting to a finite native-range float; no volume-domain bounds are enforced. Nullish selects the default. |
-| [`Attenuation`](#attenuation) | `Attenuation.NONE` | Value converting to a finite native-range float; no attenuation-domain bounds are enforced. Nullish selects the default. |
+| `Entity` | `SOUND_FROM_WORLD` | A primitive signed 32-bit integer or an entity object whose `Index` resolves to a nonnegative integer. Use an SDK-supported sentinel or a verified live entity index. Nullish selects the default. |
+| [`Channel`](#channel) | `Channel.AUTO` | Primitive signed 32-bit integer. Nullish selects the default. |
+| `Volume` | `VOL_NORM` | Value converting to a finite native-range float. Choose a volume supported by the selected SDK. Nullish selects the default. |
+| [`Attenuation`](#attenuation) | `Attenuation.NONE` | Value converting to a finite native-range float. Choose a value supported by the selected SDK. Nullish selects the default. |
 | `Flags` | `SoundFlags.NO_FLAGS` | Signed 32-bit bit mask. |
 | [`Pitch`](#pitch) | `Pitch.NORMAL` | Signed 32-bit pitch. |
-| `Origin` | Absent | `null`/`undefined` or a component array/object; see component conversion below. |
-| `Direction` | Absent | `null`/`undefined` or a component array/object; see component conversion below. |
+| `Origin` | Absent | `null`, `undefined`, or a component array or object. |
+| `Direction` | Absent | `null`, `undefined`, or a component array or object. |
 | `Origins` | Absent | `null`/`undefined` or array of component arrays/objects, each exposing at least one accepted component. |
 | `UpdatePositions` | `true` | Boolean; nullish selects the default. |
 | `SoundTime` | `0` | Value converting to a finite native-range float for engine sound time; nullish selects the default. |
-| `SpeakerEntity` | `-1` | Signed 32-bit entity index; nullish selects the default. No entity-object conversion. |
+| `SpeakerEntity` | `-1` | Primitive signed 32-bit entity index. Nullish selects the default. |
 | `Reliable` | `false` | Boolean recipient-filter reliability; nullish selects the default. |
 
-Before native parsing, `EmitSound` and `StopSound` shallow-copy all own enumerable option properties, invoking their getters in enumeration order, then read `Sample` again from the original object for normalization. Enumerable `Sample` is therefore read twice. Other inherited or non-enumerable option properties are not copied; the explicit `Sample` lookup is the exception. Even unused enumerable properties are read, and a throwing copy or sample getter aborts before native dispatch. Nested objects and arrays remain shared references.
+Before native parsing, `EmitSound()` and `StopSound()` copy all own enumerable
+option properties in enumeration order. This invokes getters, including for
+unused properties. The package then reads `Sample` from the original object
+for normalization, so an enumerable `Sample` getter runs twice. The direct
+lookup also allows an inherited or non-enumerable `Sample`. Nested objects
+and arrays remain shared references. A getter exception stops native dispatch.
 
-After copying, native parsing stops at the first failing property lookup. Errors from nested recipient properties or an entity object's `Index` getter propagate unchanged instead of becoming a type diagnostic. During emission or stop entity selection, a pending JavaScript error also survives native C++ unwinding; a native failure without a pending JavaScript error becomes an operation-specific error. Nullish defaults apply only after a successful property lookup, never as a fallback for a throwing getter.
+Native parsing stops at the first failed lookup. Exceptions from nested
+recipient properties and an entity's `Index` getter propagate unchanged,
+including during C++ unwinding. A caught C++ failure without a pending
+JavaScript exception becomes an operation-specific error. Nullish defaults
+apply after a successful lookup returns `null` or `undefined`.
 
-Non-nullish `Channel`, `Flags`, `Pitch`, and `SpeakerEntity` require primitive Number values that are exact signed 32-bit integers, not values coerced through `ToInt32`. Nullish values select their documented defaults.
+`Channel`, `Flags`, `Pitch`, and `SpeakerEntity` accept primitive numbers
+representing exact signed 32-bit integers, or nullish values for the defaults.
 
-Vector arrays read indices `0`/`1`/`2`; objects read `X`/`Y`/`Z`, falling back per nullish component to `Pitch`/`Yaw`/`Roll`. Present components convert to finite native-range floats; missing components become zero. At least one component must be present to produce a vector. For optional origin/direction, a primitive or component-free value is currently treated as absent; each `Origins` entry instead rejects an absent vector. Supply explicit numeric components rather than relying on coercion or silent omission.
+Vector arrays read indices `0`, `1`, and `2`. Objects read `X`, `Y`, and `Z`,
+falling back to `Pitch`, `Yaw`, and `Roll` for nullish components. Present
+components convert to finite native-range floats. Missing components become
+zero, and at least one must be present to produce a vector. For `Origin`
+and `Direction`, a primitive or component-free value is treated as absent.
+Each `Origins` entry requires a vector.
 
-Explicit recipient indexes, player objects, arrays, and recipient filters can include bots. The nullish recipient form deliberately selects human players only.
+Explicit recipient indexes, player objects, arrays, and filters can include
+bots. Nullish recipients select connected human players.
 
 ### `StopSound`
 
-Stopping dispatches the `(Entity, Channel, Sample)` identity to the engine; use the same emitter, channel, and sample as the emission to target that sound:
+`StopSound()` sends `Entity`, `Channel`, and `Sample` to the engine. Reuse
+the values from emission to target the same sound. SDK overloads with a
+sound-entry hash receive zero.
 
 ```js
 const { Channel, SOUND_FROM_WORLD, StopSound } = require("engines/sound");
 
-if (!StopSound({
-	Channel: Channel.STATIC,
-	Sample: "ambient/alarms/klaxon1.wav",
-	Entity: SOUND_FROM_WORLD,
-})) {
+if (!StopSound({ Channel: Channel.STATIC, Sample: "ambient/alarms/klaxon1.wav", Entity: SOUND_FROM_WORLD })) {
 	throw new Error("World klaxon stop call did not report success.");
 }
 ```
 
-Pass one options object to `StopSound`. The package copies it, normalizes `Sample`, and forwards exactly one object to the native callback; extra package-call arguments are not forwarded. The sample requires a nonempty native string prefix as for `EmitSound`. Nullish `Entity` uses `SOUND_FROM_WORLD`, and nullish `Channel` uses `Channel.AUTO`; non-nullish values follow the emission entity/channel rules. A `true` result reports dispatch, not that a matching playing sound was found or stopped.
-
-Changing any one of the three values can leave the original sound playing.
+Pass one options object. The package copies it, normalizes `Sample`, and
+forwards that object to the native callback. `Sample` requires a nonempty
+native UTF-8 prefix. Nullish `Entity` and `Channel` use `SOUND_FROM_WORLD`
+and `Channel.AUTO`, respectively. Other values follow the emission rules.
+`true` confirms native dispatch. The engine can receive the request when
+no matching sound is playing.
 
 ### `SetSoundRoomType` and `SetPlayerDSP`
 
-Room and DSP preset values are signed 32-bit, game-specific engine data. SourceJS does not define a universal preset enum across SDK branches. Both functions require recipients and a preset; their optional third boolean defaults to `false` when omitted or `undefined`, but rejects `null`. Run this example only when client 1 is connected and both preset changes are intended. Preset `0` has no universal meaning across games:
+Room and DSP presets are primitive signed 32-bit integers. Use the selected
+game's definitions, including for preset `0`. Both calls require recipients
+and a preset. Omission or `undefined` defaults the third boolean argument
+to `false`. A supplied `null` throws.
+
+Run the example with client 1 connected when both preset changes are intended.
 
 ```js
 const { SetPlayerDSP, SetSoundRoomType } = require("engines/sound");
 
-const g_vecRecipientIndexes = [1];
-if (!SetSoundRoomType(g_vecRecipientIndexes, 0, true) || !SetPlayerDSP(g_vecRecipientIndexes, 0, true)) {
-	throw new Error("Room or DSP preset call did not report success for client 1.");
+const vecRecipientIndexes = [1];
+const nRoomType = 0;
+const bReliable = true;
+if (!SetSoundRoomType(vecRecipientIndexes, nRoomType, bReliable)) {
+	throw new Error("SetSoundRoomType() did not report dispatch for client 1.");
+}
+
+const nDSPType = 0;
+const bFastReset = true;
+if (!SetPlayerDSP(vecRecipientIndexes, nDSPType, bFastReset)) {
+	throw new Error("SetPlayerDSP() did not report dispatch for client 1.");
 }
 ```
 
-The recipient argument accepts the same forms as `EmitSound`; nullish recipients select all connected human players. `bReliable` belongs to `SetSoundRoomType`. `SetPlayerDSP` always builds an unreliable recipient filter, and its third parameter is `bFastReset`. Both bindings report `true` after dispatch, not client receipt or completion. The example short-circuits if the room call fails; if the DSP call then fails, the room change is not rolled back.
+Recipients follow the `EmitSound()` rules. Nullish selects all connected human
+players. `SetSoundRoomType()` takes `bReliable`. `SetPlayerDSP()` takes
+`bFastReset` and uses an unreliable recipient filter. Both return `true` after
+native dispatch. The room change can remain in effect if the DSP call fails.
 
 ### `GetDistanceGainFromSoundLevel`
 
-`GetDistanceGainFromSoundLevel(nSoundLevel, flDistance)` requires an integer sound level from 0 through 255 and a distance converting to a finite native-range float. Unnamed values within the SDK's regular sound-level range are valid; GoldSrc attenuation encodings (256 through 511) are rejected before conversion to `soundlevel_t`. Distance validation precedes the range check and does not require a nonnegative distance. The binding returns the engine's raw gain without validating finiteness or bounds; validate the result before clamping it to a receiving API's volume range:
+`GetDistanceGainFromSoundLevel(nSoundLevel, flDistance)` accepts a primitive
+integer level from `0` through `255`, including unnamed values, and a distance
+converting to a finite native float. It validates distance before checking
+the level's range. Negative distances pass the float check. GoldSrc
+attenuation encodings from `256` through `511` fail the range check before
+conversion to `soundlevel_t`. Validate the engine's raw gain before using
+it as a volume.
 
 ```js
 const {
@@ -331,17 +406,20 @@ const {
 	Pitch,
 	SOUND_FROM_WORLD,
 	SoundFlags,
+	VOL_NORM,
 } = require("engines/sound");
 
-const g_flGain = GetDistanceGainFromSoundLevel(75, 512);
-if (!Number.isFinite(g_flGain)) {
+const nSoundLevel = 75;
+const flDistance = 512;
+const flGain = GetDistanceGainFromSoundLevel(nSoundLevel, flDistance);
+if (!Number.isFinite(flGain)) {
 	throw new Error("Distance gain is not finite.");
 }
 
-const g_flVolume = Math.max(0, Math.min(1, g_flGain));
+const flVolume = Math.max(0, Math.min(VOL_NORM, flGain));
 if (!EmitSound({
 	Attenuation: Attenuation.NORMAL,
-	Volume: g_flVolume,
+	Volume: flVolume,
 	Channel: Channel.STATIC,
 	Pitch: Pitch.NORMAL,
 	Sample: "ambient/alarms/klaxon1.wav",
@@ -353,11 +431,16 @@ if (!EmitSound({
 }
 ```
 
-Run this example only after precaching the sample, with a valid map position and intended human recipients. The calculated gain scales the base volume using the example distance `512`; `Attenuation.NORMAL` still applies engine attenuation for each recipient. This is not a per-recipient distance calculation. The return value confirms dispatch only.
+Use a precached sample and an origin valid for the current map. The gain at
+the chosen distance sets a shared volume for the connected human recipients.
+`Attenuation.NORMAL` also applies the engine's per-recipient attenuation.
 
 ### `PrecacheSoundSentenceGroup`
 
-`PrecacheSoundSentenceGroup` is a conditional export gated by the selected SDK's `IEngineSound::PrecacheSentenceGroup` capability. Export presence alone does not prove runtime support: the Dark Messiah callback rejects the operation, and other branches require an available engine sound interface. The caller must separately verify the group name and permitted precache phase for the active game:
+`PrecacheSoundSentenceGroup()` requires `IEngineSound::PrecacheSentenceGroup`
+in the selected SDK and an available sound interface. An installed Dark
+Messiah callback rejects the operation. Verify a sentence-group name from
+the active game and call the helper during its permitted precache phase.
 
 ```js
 const { PrecacheSoundSentenceGroup } = require("engines/sound");
@@ -371,64 +454,88 @@ function PrecacheVerifiedSentenceGroup(strGroupName) {
 }
 ```
 
-The argument must be a nonempty primitive sentence-group string with a nonempty native UTF-8 prefix before any NUL. The package normalizes `\` to `/`; a successful native call reports `true` without confirming group existence or loading completion. `PrecacheVerifiedSentenceGroup` only checks export availability: its caller must already have verified the group and precache phase, and must handle a thrown error or unsuccessful result. Do not pass a sound-script entry or file path where the engine expects a sentence-group name.
+Pass a nonempty primitive group name with a nonempty UTF-8 prefix before the
+first NUL. The package normalizes backslashes to forward slashes. `true`
+confirms native dispatch.
 
 ## Recipients and vectors
 
-Recipient arguments accept:
+The recipient argument accepts these forms.
 
-- `null` or `undefined` to collect all currently connected human players;
-- one positive signed 32-bit player index;
-- one index-bearing object with a positive signed 32-bit `Index` (a live player wrapper is the usual form);
-- an array of positive indexes or player objects;
-- a recipient-filter object whose `RecipientIndexes` property is an array.
+- `null` or `undefined` for all currently connected human players.
+- A primitive positive signed 32-bit player index.
+- An object, usually a live player wrapper, with a positive signed 32-bit `Index`.
+- An array of positive player indexes or player objects.
+- A recipient-filter object with an array in `RecipientIndexes`.
 
-Explicit recipient forms can include connected bots. Collection removes duplicates and silently omits positive indexes that do not resolve to connected players with valid, non-free edicts. Index validation alone does not establish player liveness. A non-nullish `RecipientIndexes` must be an array and takes precedence over an object's `Index`; a nullish property falls back to the index-bearing object form. Each selected filter property and array entry is read once; each selected recipient occurrence resolves its player index once into a validated numeric snapshot before SDK eligibility filtering. Repeating an object in multiple entries can therefore invoke its `Index` getter multiple times. Getter exceptions propagate unchanged, and parsing failure leaves the native output unchanged. This snapshot does not retain player objects or pin a connection's lifetime across later option getters or engine operations.
+Explicit recipients can include connected bots. The engine filter removes
+duplicates and skips indexes without a connected player and a valid,
+nonfree edict.
 
-An explicit empty array means no recipients. It does not become broadcast-all:
+For a top-level recipient object, a non-nullish `RecipientIndexes` must be an
+array and takes precedence over `Index`. A nullish `RecipientIndexes` selects
+the index-bearing object form. The parser reads each selected property and
+array entry once and resolves a numeric index for each occurrence before
+eligibility filtering. Repeating an object can invoke its `Index` getter once
+per occurrence. A getter exception propagates, and parsing commits the
+numeric list only on success. A connection can end after its index is read.
+
+An empty array submits an empty recipient filter. Use a sample already
+precached for the current map.
 
 ```js
-const { Channel, EmitSound } = require("engines/sound");
+const { Channel, EmitSound, SOUND_FROM_WORLD } = require("engines/sound");
 
 if (!EmitSound({
 	Channel: Channel.AUTO,
 	Sample: "ui/buttonclick.wav",
-	Entity: 0,
+	Entity: SOUND_FROM_WORLD,
 	Recipients: [],
 })) {
 	throw new Error("The empty-recipient sound request failed.");
 }
 ```
 
-An empty filter therefore avoids accidental broadcast when no players match. The call still performs argument validation and native dispatch; it is not a dry run or a substitute for engine readiness and precaching the sample.
+An empty filter still goes through argument validation and native dispatch.
 
-For a reusable filter, import it directly. Use current, intended player indexes and a precached sample; the sound call reads the filter's current `RecipientIndexes`, not a promise of future recipients:
+Use a reusable `RecipientFilter` with a precached sample and verified current
+player indexes. The sound call reads its current `RecipientIndexes`. Set
+`Reliable` explicitly to use the filter's reliability setting.
 
 ```js
 const { RecipientFilter } = require("filters/recipients");
-const { Channel, EmitSound } = require("engines/sound");
+const { Channel, EmitSound, SOUND_FROM_WORLD } = require("engines/sound");
 
-const g_VoiceRecipientFilter = new RecipientFilter([1, 2], { Reliable: true });
+const VoiceRecipientFilter = new RecipientFilter([1, 2], { Reliable: true });
 if (!EmitSound({
-	Reliable: g_VoiceRecipientFilter.IsRecipientFilterReliable(),
+	Reliable: VoiceRecipientFilter.IsRecipientFilterReliable(),
 	Channel: Channel.VOICE,
 	Sample: "ui/buttonclick.wav",
-	Entity: 0,
-	Recipients: g_VoiceRecipientFilter,
+	Entity: SOUND_FROM_WORLD,
+	Recipients: VoiceRecipientFilter,
 })) {
 	throw new Error("Filtered voice sound emission call did not report success.");
 }
 ```
 
-`Recipients` reads the filter's indexes, not its reliability flag. Copy `IsRecipientFilterReliable()` into `Reliable` explicitly, as shown above.
+`Origin`, `Direction`, and each `Origins` entry use the component conversion
+described under [emission and routing](#emission-and-routing). A
+`mathlib.Vector` works directly through its `X`, `Y`, and `Z` getters while
+its backing storage is valid. Use `ConvertMathStructureToArray()` for an
+explicit component snapshot. Getter errors propagate, and each component
+must convert to a finite native float.
 
-`Origin`, `Direction`, and each `Origins` entry use the component conversion described in the `EmitSound` options table: array indices `0`/`1`/`2` or object keys `X`/`Y`/`Z` with per-component `Pitch`/`Yaw`/`Roll` fallbacks. Present values must convert to finite native-range floats. A `mathlib.Vector` can be passed directly through its `X`/`Y`/`Z` getters while its backing storage remains valid; `ConvertMathStructureToArray()` is an explicit component-snapshot alternative. Component reads can throw, and native conversion still checks float range. Missing components become zero when at least one component is present; optional component-free vectors become absent, whereas each `Origins` entry must contain a component.
-
-The native `Origins` parser rejects an array length that cannot leave room for the SDK's capacity doubling within both its signed element count and the platform's address-sized byte range. This check runs before reading elements or allocating origin storage. It prevents arithmetic overflow, not memory exhaustion; smaller arrays still depend on available memory. Getter or validation failures before the final copy leave the caller's existing origin list unchanged; the helper does not provide a general allocation-failure recovery guarantee.
+The `Origins` parser checks the length before allocating or reading elements.
+The SDK can double capacity, and both its signed element count and the
+platform's byte-size type must be able to represent the resulting storage.
+Getter and validation failures before commit preserve the existing list.
+Allocation still depends on available memory.
 
 ## `Sound`
 
-`Sound` is a mutable JavaScript sound configuration object, not a live native sound instance or owner of an active engine channel. Construction can register a download when `Download` is enabled; it is not always side-effect-free.
+`Sound` stores mutable JavaScript playback options. The engine owns
+playback and channel state. Construction can register a download when
+`Download` is enabled.
 
 ### Constructor
 
@@ -436,18 +543,30 @@ The native `Origins` parser rejects an array length that cannot leave room for t
 const { Sound } = require("engines/sound");
 const { LogInfo } = require("loggers");
 
-const g_NotificationSound = new Sound("ui/buttonclick.wav");
-LogInfo("%j", { Operation: "CreateSound", Sample: g_NotificationSound.EngineSample });
+const NotificationSound = new Sound("ui/buttonclick.wav");
+LogInfo("%j", { Operation: "CreateSound", Sample: NotificationSound.EngineSample });
 ```
 
-The constructor requires a nonempty primitive sample string, normalizes `\` to `/`, and accepts an optional non-array options object (`undefined` selects `{}`, but `null` is rejected). Scalar validators require actual booleans, finite numbers, or signed 32-bit integers, with nullish scalar properties selecting defaults. `Origins` defaults to `[]` only when `undefined`; `null` is rejected. Vector contents and recipients are stored without validation, and arrays/objects remain shared references rather than snapshots. Native float-range and component/recipient checks occur during playback. With `Download: true`, construction calls `DOWNLOADABLES.Add(RelativePath)` after validation. That operation returns the tracker, not a boolean status. Adding an untracked path requires a valid native string-table index and otherwise throws; an already tracked path returns without a fresh native registration. Construction does not confirm client download.
+Pass a nonempty primitive sample string and an optional non-array options
+object. The constructor normalizes backslashes to forward slashes.
+Omission or `undefined` uses `{}`. A `null` options argument throws.
+Nullish scalar properties select their defaults. `Origins` accepts an
+array or `undefined`, which uses `[]`.
+
+The constructor stores vector and recipient objects and arrays by reference.
+Playback validates native float range, vector contents and recipient values.
+
+With `Download: true`, construction calls `DOWNLOADABLES.Add(RelativePath)`
+after validation. That method returns the active tracker. A new path requires
+a valid native string-table index and throws if registration fails. An
+already tracked path can reuse its registration. Client delivery is separate.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `Sample` | Required | Non-empty normalized sample without an automatic `sound/` prefix. |
-| `Entity` | `SOUND_FROM_WORLD` | Signed 32-bit emitter index; unlike native `EmitSound`, the constructor does not accept an entity object. |
-| `Volume` | `VOL_NORM` | Finite JavaScript number for emission volume; constructor validation does not enforce native float range or volume bounds. |
-| [`Attenuation`](#attenuation) | `Attenuation.NONE` | Finite JavaScript number for distance attenuation; constructor validation does not enforce native float range or attenuation bounds. |
+| `Entity` | `SOUND_FROM_WORLD` | Primitive signed 32-bit emitter index. |
+| `Volume` | `VOL_NORM` | Finite JavaScript number for emission volume. |
+| [`Attenuation`](#attenuation) | `Attenuation.NONE` | Finite JavaScript number for distance attenuation. |
 | [`Channel`](#channel) | `Channel.AUTO` | Signed 32-bit engine channel. |
 | `Flags` | `SoundFlags.NO_FLAGS` | Signed 32-bit sound flags. |
 | [`Pitch`](#pitch) | `Pitch.NORMAL` | Signed 32-bit pitch. |
@@ -455,13 +574,13 @@ The constructor requires a nonempty primitive sample string, normalizes `\` to `
 | `Direction` | `null` | Stored direction value, converted by the native binding when played; component-free values can become absent. |
 | `Origins` | `[]` | Shared additional-origin array; the constructor checks only array shape, and the native binding requires a present vector for each entry when played. |
 | `UpdatePositions` | `true` | Boolean controlling emitter position updates. |
-| `SoundTime` | `0` | Finite JavaScript number for engine sound time; native float range is checked on playback, not construction. |
+| `SoundTime` | `0` | Finite JavaScript number for engine sound time. |
 | `SpeakerEntity` | `-1` | Signed 32-bit optional speaker entity index. |
 | `Recipients` | `null` | Default recipients used by `PlaySound()`; nullish selects every connected human player. |
 | `Reliable` | `false` | Boolean copied into the native recipient filter. |
 | `Preload` | `false` | Boolean passed to `PrecacheSound()`. |
 | `UISound` | `false` | Boolean passed to `PrecacheSound()`. |
-| `Download` | `false` | Calls `DOWNLOADABLES.Add(RelativePath)` when true. A failed first registration throws; an already tracked path may skip native registration. Neither case confirms client download. |
+| `Download` | `false` | Enables registration in `DOWNLOADABLES` during construction. |
 
 ### Getters
 
@@ -472,7 +591,8 @@ The constructor requires a nonempty primitive sample string, normalizes `\` to `
 | `Duration` | Current native `GetSoundDuration(EngineSample)` result. |
 | `Precached` | Current native `IsSoundPrecached(EngineSample)` result. |
 
-The getters are evaluated on access, not constructor snapshots. `Duration` and `Precached` call the engine and can throw; neither is a stored playback state.
+The getters use current values. Reading `Duration` or `Precached` calls the
+engine and can throw.
 
 ### Methods
 
@@ -480,11 +600,18 @@ The getters are evaluated on access, not constructor snapshots. `Duration` and `
 | --- | --- |
 | [`PrecacheSound()`](#precachesound) | Calls `PrecacheSound(EngineSample, Preload, UISound)`. |
 | `PlaySound(Recipients = this.Recipients)` | Checks `Precached`, calls `PrecacheSound()` when false, then returns `EmitSound()` with current emission fields and selected recipients. Omitted/`undefined` uses the stored recipients; explicit `null` selects current human recipients instead. |
-| [`StopSound(nEntityIndex = this.Entity, nChannel = this.Channel)`](#stopsound) | Dispatches `StopSound()` using the current sample and selected entity/channel, returning its result without confirming a matching playing sound. Omitted/`undefined` parameters use the stored fields. |
+| [`StopSound(nEntityIndex = this.Entity, nChannel = this.Channel)`](#stopsound) | Returns `StopSound()` for `EngineSample` and the selected entity and channel. Omission or `undefined` uses each stored field. Explicit `null` selects the native default for that argument. |
 
-`PlaySound()` does not inspect the boolean returned by its automatic `PrecacheSound()` call; it proceeds to `EmitSound()` either way. Its `true` result confirms native dispatch, not that a client received or played the sample. Call `PrecacheSound()` explicitly when its engine result matters.
+`PlaySound()` proceeds to `EmitSound()` if its automatic `PrecacheSound()`
+call returns normally, even if it returns `false`. Call `PrecacheSound()`
+explicitly when playback depends on its boolean result. A `true` result
+from `PlaySound()` confirms native dispatch.
 
 ### Managed playback
+
+Run during a phase that permits string-table registration and precaching.
+Verify that client 1 is connected and that the origin belongs to the current
+map. Construction with `Download: true` registers the resource before playback.
 
 ```js
 const {
@@ -497,7 +624,7 @@ const {
 } = require("engines/sound");
 const { Vector } = require("mathlib");
 
-const g_AlarmSound = new Sound("ambient/alarms/klaxon1.wav", {
+const AlarmSound = new Sound("ambient/alarms/klaxon1.wav", {
 	Origins: [],
 	Download: true,
 	Preload: true,
@@ -516,111 +643,126 @@ const g_AlarmSound = new Sound("ambient/alarms/klaxon1.wav", {
 	Origin: new Vector(256, 128, 72),
 	Recipients: [1],
 });
-if (!g_AlarmSound.PrecacheSound()) {
-	throw new Error(`Unable to precache ${g_AlarmSound.EngineSample}.`);
+if (!AlarmSound.PrecacheSound()) {
+	throw new Error(`Unable to precache ${AlarmSound.EngineSample}.`);
 }
 
-const g_flDurationSeconds = g_AlarmSound.Duration;
-if (!Number.isFinite(g_flDurationSeconds) || (g_flDurationSeconds <= 0)) {
-	throw new Error(`Engine did not report a usable positive duration for ${g_AlarmSound.EngineSample}.`);
+const flDurationSeconds = AlarmSound.Duration;
+if (!Number.isFinite(flDurationSeconds) || (flDurationSeconds <= 0)) {
+	throw new Error(`Engine did not report a usable positive duration for ${AlarmSound.EngineSample}.`);
 }
 
-const g_vecPlaybackErrors = [];
-let g_bHasDispatchedSound = false;
+const vecPlaybackErrors = [];
+let bHasDispatchedSound = false;
 
 try {
-	g_bHasDispatchedSound = g_AlarmSound.PlaySound();
-	if (!g_bHasDispatchedSound) {
-		throw new Error(`Unable to dispatch ${g_AlarmSound.EngineSample}.`);
+	bHasDispatchedSound = AlarmSound.PlaySound();
+	if (!bHasDispatchedSound) {
+		throw new Error(`Unable to dispatch ${AlarmSound.EngineSample}.`);
 	}
 
-	g_AlarmSound.Volume = 0.35;
-	g_AlarmSound.Flags = SoundFlags.CHANGE_VOLUME;
-	if (!g_AlarmSound.PlaySound()) {
-		throw new Error(`Unable to update ${g_AlarmSound.EngineSample} volume.`);
+	AlarmSound.Volume = 0.35;
+	AlarmSound.Flags = SoundFlags.CHANGE_VOLUME;
+	if (!AlarmSound.PlaySound()) {
+		throw new Error(`Unable to update ${AlarmSound.EngineSample} volume.`);
 	}
 } catch (PlaybackError) {
-	g_vecPlaybackErrors.push(PlaybackError);
+	vecPlaybackErrors.push(PlaybackError);
 } finally {
-	if (g_bHasDispatchedSound) {
+	if (bHasDispatchedSound) {
 		try {
-			if (!g_AlarmSound.StopSound()) {
-				throw new Error(`Stop call did not report success for ${g_AlarmSound.EngineSample}.`);
+			if (!AlarmSound.StopSound()) {
+				throw new Error(`Stop call did not report success for ${AlarmSound.EngineSample}.`);
 			}
 		} catch (StopError) {
-			g_vecPlaybackErrors.push(StopError);
+			vecPlaybackErrors.push(StopError);
 		}
 	}
 }
 
-if (g_vecPlaybackErrors.length === 1) {
-	throw g_vecPlaybackErrors[0];
+if (vecPlaybackErrors.length === 1) {
+	throw vecPlaybackErrors[0];
 }
 
-if (g_vecPlaybackErrors.length > 1) {
-	throw new AggregateError(g_vecPlaybackErrors, "Sound playback and stop both failed.");
+if (vecPlaybackErrors.length > 1) {
+	throw new AggregateError(vecPlaybackErrors, "Sound playback and stop both failed.");
 }
 ```
 
-Mutating a field changes the next `PlaySound()` call. It does not silently update a sound already playing; use matching engine flags or stop/re-emit as appropriate for the selected game.
+`PlaySound()` reads the current fields. The example submits a volume change
+with `SoundFlags.CHANGE_VOLUME` after the initial emission. Emission, update,
+and stop run in one synchronous sequence. Keep the sample, entity, and
+channel stable so the update and stop target the same sound.
 
-Run the preceding example only in a permitted precache/download-registration phase, with client 1 connected, the sample available, and the origin valid for the active map. It immediately emits, changes volume, and stops in one synchronous sequence; it is a lifecycle demonstration, not a timed audible alarm. A positive duration is not a delivery guarantee. Cleanup is attempted only after the initial call reports successful dispatch; an exception after a native side effect does not prove ownership of that effect. Keep the sample/entity/channel identity unchanged until stopping; otherwise cleanup can target a different sound.
+The example attempts cleanup after the initial call reports successful
+dispatch. A native side effect can precede an exception, leaving ownership
+of that effect uncertain.
 
 ## `StreamSound`
 
-`StreamSound` inherits `Sound` state and behavior, overriding two operations:
+`StreamSound` inherits the options and playback methods of `Sound`.
+`EngineSample` prepends `*/` to `Sample`. With `Download: true`, download
+registration uses `RelativePath` derived from `Sample`.
 
-- `EngineSample` is `*/${Sample}`.
-- `PrecacheSound()` calls `AddString("soundprecache", EngineSample)` and returns whether its result is nonnegative. It does not use `Preload` or `UISound`, and a successful table result does not confirm client download or playback.
+`PrecacheSound()` calls `AddString("soundprecache", EngineSample)` and returns
+whether the engine's string-table index is nonnegative. Only the table name
+and engine sample are sent to that call.
 
-Use a game-supported streaming sample and permitted string-table update phase. This example requires intended, connected client 1 and an available sample; the path is illustrative, not a file supplied by every game.
+Run during the permitted string-table update phase for connected client 1.
+Use a streaming sample available in your game, with a format and codec
+supported by that engine.
 
 ```js
 const { Channel, StreamSound } = require("engines/sound");
 
-const g_MusicStream = new StreamSound("music/flu/jukebox/all_i_want_for_xmas.wav", {
+const MusicStream = new StreamSound("music/flu/jukebox/all_i_want_for_xmas.wav", {
 	Download: true,
 	Volume: 0.5,
 	Channel: Channel.STREAM,
 	Recipients: [1],
 });
-if (!g_MusicStream.PrecacheSound()) {
-	throw new Error(`Could not register ${g_MusicStream.EngineSample}.`);
+if (!MusicStream.PrecacheSound()) {
+	throw new Error(`Could not register ${MusicStream.EngineSample}.`);
 }
 
-let g_bSoundDispatched = false;
+let bSoundDispatched = false;
 
 try {
-	g_bSoundDispatched = g_MusicStream.PlaySound();
-	if (!g_bSoundDispatched) {
-		throw new Error(`Could not dispatch ${g_MusicStream.EngineSample}.`);
+	bSoundDispatched = MusicStream.PlaySound();
+	if (!bSoundDispatched) {
+		throw new Error(`Could not dispatch ${MusicStream.EngineSample}.`);
 	}
 } finally {
-	if (g_bSoundDispatched && !g_MusicStream.StopSound()) {
-		throw new Error(`Could not stop ${g_MusicStream.EngineSample}.`);
+	if (bSoundDispatched && !MusicStream.StopSound()) {
+		throw new Error(`Could not stop ${MusicStream.EngineSample}.`);
 	}
 }
 ```
 
-This synchronous example stops immediately after confirmed dispatch; it does not wait for the track to finish. If playback throws or returns false, the example does not attempt a stop because dispatch was not confirmed. Successful dispatch and stop results do not prove client playback. `StreamSound` does not add a universal media decoder: the file and codec must be supported by the selected game engine.
+The example submits the stop immediately after successful native dispatch.
+Client download and playback are separate engine operations.
 
 ## Lifecycle and safety
 
-- `engines/sound` callbacks invoke the SDK synchronously during the current JavaScript call. Do not perform long loops of resource or playback calls in one tick.
-- `Sound` and `StreamSound` are plugin-context JavaScript configuration objects, not native playback handles. These classes provide no cross-plugin transfer operation.
-- `Download: true` calls the plugin-owned `DOWNLOADABLES` tracker. Failure to register a new path throws; an already tracked path may skip a fresh native call. Successful construction does not prove that a previously tracked native entry still exists or that a client downloaded the file.
-- `StreamSound.PrecacheSound()` requires the `soundprecache` network string table and a permitted update phase. Table existence alone does not establish that an update is safe for the active game.
-- Precache resources in the active game's permitted initialization/precache phase, not repeatedly in a hot tick listener. A plugin initialization callback alone is not proof of an engine precache window.
-- Preserve the same entity, channel, and sample when calling `StopSound()`.
-- Treat room/DSP values and sentence groups as selected-game data.
-- An explicit empty recipient list is intentionally silent; `null`/`undefined` means all connected human players.
-- The classes validate the sample, options shape, scalar fields, and initial origin-list array shape in the constructor, but their fields remain mutable JavaScript. Later calls apply their own package/native conversion rules, not the constructor's exact validation contract. Optional vectors can silently become absent, and numerically valid entity indexes do not prove liveness.
+- Sound callbacks call the SDK synchronously. Precache resources during the
+  active game's permitted phase and keep resource or playback work bounded
+  in each tick. Check the engine phase even in a plugin initialization callback.
+- `Sound` and `StreamSound` store configuration in the plugin context.
+  Keep the entity, channel, and sample stable from emission to stop.
+- With `Download: true`, the tracker can reuse an existing registration.
+  Check resource availability and client delivery for the current map.
+- `StreamSound.PrecacheSound()` needs the `soundprecache` table while updates
+  are permitted.
+- If you mutate an instance, use values accepted by its next method call.
+  Resolve entities and recipients for the current map before dispatch.
 
 ## Practical workflows
 
 ### Prewarm a map sound once
 
-Run once in the active game's permitted precache phase, with an available sample. Prefetch submits a request rather than waiting for completion; duration and looping queries are metadata, not proof that clients can play the sound.
+Run once in the active game's permitted precache phase, with an available
+sample. The log describes engine metadata. A `null` loop flag means the SDK
+doesn't expose the looping query.
 
 ```js
 const {
@@ -632,24 +774,27 @@ const {
 } = require("engines/sound");
 const { LogInfo } = require("loggers");
 
-const g_strSample = "ambient/alarms/klaxon1.wav";
-if (!IsSoundPrecached(g_strSample) && !PrecacheSound(g_strSample, true, false)) {
-	throw new Error(`Unable to precache sound: ${g_strSample}.`);
+const strSample = "ambient/alarms/klaxon1.wav";
+if (!IsSoundPrecached(strSample) && !PrecacheSound(strSample, true, false)) {
+	throw new Error(`Unable to precache sound: ${strSample}.`);
 }
 
-PrefetchSound(g_strSample);
+PrefetchSound(strSample);
 
-const g_flDurationSeconds = GetSoundDuration(g_strSample);
-if (!Number.isFinite(g_flDurationSeconds) || (g_flDurationSeconds <= 0)) {
-	throw new Error(`No usable positive duration metadata for ${g_strSample}.`);
+const flDurationSeconds = GetSoundDuration(strSample);
+if (!Number.isFinite(flDurationSeconds) || (flDurationSeconds <= 0)) {
+	throw new Error(`No usable positive duration metadata for ${strSample}.`);
 }
 
-LogInfo("%j", { Operation: "PrewarmSound", Sample: g_strSample, Looping: (typeof IsLoopingSound === "function") ? IsLoopingSound(g_strSample) : null, DurationSeconds: g_flDurationSeconds });
+const bLooping = (typeof IsLoopingSound === "function") ? IsLoopingSound(strSample) : null;
+LogInfo("%j", { Operation: "PrewarmSound", Sample: strSample, Looping: bLooping, DurationSeconds: flDurationSeconds });
 ```
 
 ### Play privately for one connected player
 
-Use a precached sample and the intended current player index. Do not retain the player wrapper across disconnects or map changes; the connected-state check is a current observation, not a lifetime guarantee.
+Use a precached sample. Resolve the intended player in the same game-thread
+callback that emits the sound. Discard the wrapper after disconnect or a map
+change.
 
 ```js
 const { Player } = require("players/entity");
@@ -662,9 +807,10 @@ const {
 	VOL_NORM,
 } = require("engines/sound");
 
-const g_PlayerEntity = Player(1);
-if (!g_PlayerEntity || !g_PlayerEntity.Connected) {
-	throw new Error("Player 1 is not available and connected.");
+const nPlayerIndex = 1;
+const PlayerEntity = Player(nPlayerIndex);
+if (!PlayerEntity || !PlayerEntity.Connected) {
+	throw new Error(`Player ${nPlayerIndex} is unavailable or disconnected.`);
 }
 
 if (!EmitSound({
@@ -675,57 +821,73 @@ if (!EmitSound({
 	Pitch: Pitch.NORMAL,
 	Sample: "ui/buttonclick.wav",
 	Flags: SoundFlags.NO_FLAGS,
-	Entity: g_PlayerEntity,
-	Recipients: [g_PlayerEntity],
+	Entity: PlayerEntity,
+	Recipients: [PlayerEntity],
 })) {
-	throw new Error(`Private sound dispatch did not report success for player ${g_PlayerEntity.Index}.`);
+	throw new Error(`Private sound dispatch did not report success for player ${nPlayerIndex}.`);
 }
 ```
 
 ### Apply game-verified acoustic state during cleanup
 
-Room and DSP presets have no portable meaning across games. Supply values verified for the selected game and server build, and an intended, currently connected player. This helper checks integer representation, not connection state or preset support. Applying presets is not an automatic restoration of earlier acoustic state; the caller must know the required cleanup values.
+Supply cleanup presets verified for the selected game and server build.
+The caller verifies the intended player's current connection and chooses
+the desired state. The helper validates integer inputs and dispatches the
+requested presets.
 
 ```js
 const { SetPlayerDSP, SetSoundRoomType } = require("engines/sound");
 
-const g_nSignedInt32Minimum = -2147483648;
-const g_nSignedInt32Maximum = 2147483647;
+const nMinimumInt32 = -2_147_483_648;
+const nMaximumInt32 = 2_147_483_647;
 
 function ApplyPlayerAcoustics(nPlayerIndex, nRoomType, nDSPType) {
-	if (!Number.isInteger(nPlayerIndex) || (nPlayerIndex <= 0) || (nPlayerIndex > g_nSignedInt32Maximum)) {
+	if (!Number.isInteger(nPlayerIndex) || (nPlayerIndex <= 0) || (nPlayerIndex > nMaximumInt32)) {
 		throw new TypeError("nPlayerIndex must be a positive signed 32-bit integer.");
 	}
 
-	if (!Number.isInteger(nRoomType) || (nRoomType < g_nSignedInt32Minimum) || (nRoomType > g_nSignedInt32Maximum)) {
+	if (!Number.isInteger(nRoomType) || (nRoomType < nMinimumInt32) || (nRoomType > nMaximumInt32)) {
 		throw new TypeError("nRoomType must be a signed 32-bit integer.");
 	}
 
-	if (!Number.isInteger(nDSPType) || (nDSPType < g_nSignedInt32Minimum) || (nDSPType > g_nSignedInt32Maximum)) {
+	if (!Number.isInteger(nDSPType) || (nDSPType < nMinimumInt32) || (nDSPType > nMaximumInt32)) {
 		throw new TypeError("nDSPType must be a signed 32-bit integer.");
 	}
 
+	const bReliable = true;
+	const bFastReset = true;
 	const vecRecipientIndexes = [nPlayerIndex];
-	if (!SetSoundRoomType(vecRecipientIndexes, nRoomType, true) || !SetPlayerDSP(vecRecipientIndexes, nDSPType, true)) {
-		throw new Error(`Acoustic state dispatch did not report success for player ${nPlayerIndex}.`);
+	if (!SetSoundRoomType(vecRecipientIndexes, nRoomType, bReliable)) {
+		throw new Error(`SetSoundRoomType() did not report dispatch for player ${nPlayerIndex}.`);
+	}
+
+	if (!SetPlayerDSP(vecRecipientIndexes, nDSPType, bFastReset)) {
+		throw new Error(`SetPlayerDSP() did not report dispatch for player ${nPlayerIndex}.`);
 	}
 }
 ```
 
-The room call runs first and short-circuits the DSP call on failure. A subsequent DSP failure does not roll back the room change. Both successful results report dispatch, not delivery; do not interpret this helper as a transactional reset.
+The room call runs first. A room-call failure stops the sequence, and a
+later DSP failure can leave the room change in effect.
 
 ## Common mistakes
 
-- Passing `"sound/ui/buttonclick.wav"` to `EmitSound`; engine samples normally omit the download-path `sound/` prefix.
-- Passing a string channel such as `"voice"`; channels are integer constants such as `Channel.VOICE`.
-- Using an entity object for the `Sound` constructor's `Entity` property; use its signed 32-bit index there. In direct `EmitSound(Options)` and `StopSound(Options)` calls, the `Entity` property also accepts an object with a nonnegative signed 32-bit `Index`; this does not establish entity liveness.
-- Treating `IsLoopingSound === undefined` as a false loop result. It means the SDK capability is absent.
-- Passing a sound-script entry to `PrecacheSoundSentenceGroup`.
-- Assuming any DSP or room preset, including `0`, has a portable meaning across games.
-- Passing a stale address-backed `mathlib.Vector` to a sound vector option; direct `X`/`Y`/`Z` access and `ConvertMathStructureToArray()` both require valid backing storage. Taking a snapshot does not make reading invalid storage safe.
-- Using `[]` when all connected human players were intended; use `null` or omit `Recipients`.
-- Calling `StopSound()` with a channel or sample different from the original emission.
-- Expecting `Sound` field writes to mutate engine memory. `Sound` is mutable staging state; modules such as `mathlib`, `studio`, and `physics` have separate value, view, and ownership contracts.
+- Pass an engine sample such as `"ui/buttonclick.wav"` to `EmitSound()`.
+  The `sound/` prefix belongs to the downloadable path.
+- Use an integer channel such as `Channel.VOICE`.
+- Give the `Sound` constructor a signed 32-bit `Entity` index. Direct
+  `EmitSound()` and `StopSound()` calls also accept objects with a nonnegative
+  signed 32-bit `Index`. Verify that the entity is live before using it.
+- If `IsLoopingSound` is `undefined`, the SDK capability is absent.
+- Pass a verified sentence-group name to `PrecacheSoundSentenceGroup()`.
+- Verify DSP and room presets, including `0`, for the selected game.
+- Read `mathlib.Vector` components or call `ConvertMathStructureToArray()`
+  while the backing storage remains valid.
+- Use `[]` for zero recipients. Use `null` or omit `Recipients` for all
+  connected human players.
+- Match the original entity, channel, and sample when calling `StopSound()`.
+- Set `Sound` fields before `PlaySound()`. To change a playing sound,
+  submit the matching engine update flags or stop and re-emit.
 
 ## Related modules
 

@@ -70,15 +70,15 @@ function RejectUnauthorizedPlayer(Command) {
 	return BLOCK;
 }
 
-const g_AuthorizedReloadCommand = CreateAuthorizedCommandCallback(ReloadAllPlugins, "sourcejs.admin", RejectUnauthorizedPlayer);
+const AuthorizedReloadCommand = CreateAuthorizedCommandCallback(ReloadAllPlugins, "sourcejs.admin", RejectUnauthorizedPlayer);
 
 function UnloadPlugin() {
-	if (!UnregisterCommand("sjs_admin_reload", g_AuthorizedReloadCommand)) {
+	if (!UnregisterCommand("sjs_admin_reload", AuthorizedReloadCommand)) {
 		throw new Error("Unable to unregister sjs_admin_reload.");
 	}
 }
 
-if (!RegisterCommand("sjs_admin_reload", g_AuthorizedReloadCommand)) {
+if (!RegisterCommand("sjs_admin_reload", AuthorizedReloadCommand)) {
 	throw new Error("Unable to register sjs_admin_reload.");
 }
 
@@ -99,9 +99,9 @@ function RejectNavigationRebuild() {
 	return BLOCK;
 }
 
-const g_AuthorizedNavigationRebuild = CreateAuthorizedCommandCallback(HandleNavigationRebuild, "sourcejs.navigation.rebuild", RejectNavigationRebuild);
-const g_CommandPolicy = { CallbackName: g_AuthorizedNavigationRebuild.Callback.name, FailureHandlerName: g_AuthorizedNavigationRebuild.FailCallback.name, Permission: g_AuthorizedNavigationRebuild.Permission };
-console.log(JSON.stringify(g_CommandPolicy));
+const AuthorizedNavigationRebuild = CreateAuthorizedCommandCallback(HandleNavigationRebuild, "sourcejs.navigation.rebuild", RejectNavigationRebuild);
+const CommandPolicy = { CallbackName: AuthorizedNavigationRebuild.Callback.name, FailureHandlerName: AuthorizedNavigationRebuild.FailCallback.name, Permission: AuthorizedNavigationRebuild.Permission };
+console.log(JSON.stringify(CommandPolicy));
 ```
 
 ## Safe use and common mistakes

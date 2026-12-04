@@ -13,10 +13,11 @@ const g_PathsRuntime = require("paths");
 const g_unEntityOutputIndexFormatVersion = 1;
 const g_strEntityOutputIndexFileName = "index.json";
 const g_unWindowsX86RawArgumentCount = 9;
+
 // Preserve external INI profile keys until conversion to public PascalCase records.
 const g_vecEntityOutputArgumentTypeFields = Object.freeze(["argumentsLinux", "argumentsWindows", "argumentsWindowsX64"]);
-const g_mapOutputDataCache = new Map();
 
+const g_mapOutputDataCache = new Map();
 let g_OutputIndexCache = null;
 let g_ActiveFireOutputHook = null;
 
@@ -86,23 +87,24 @@ function StripINIComment(strINILine) {
 
 	let bIsQuoted = false;
 	let bIsEscaped = false;
-	let strStrippedLine = "";
+	let strLineWithoutComment = "";
 
-	for (const chCharacter of strINILine) {
-		if ((chCharacter === "\"") && !bIsEscaped) {
+	for (const strCharacter of strINILine) {
+		if ((strCharacter === "\"") && !bIsEscaped) {
 			bIsQuoted = !bIsQuoted;
 		}
 
-		if (!bIsQuoted && (chCharacter === "#")) {
+		if (!bIsQuoted && (strCharacter === "#")) {
 			break;
 		}
 
-		strStrippedLine += chCharacter;
+		strLineWithoutComment += strCharacter;
+
 		// Escaped quotes must not turn a literal # into an INI comment.
-		bIsEscaped = bIsQuoted && (chCharacter === "\\") && !bIsEscaped;
+		bIsEscaped = bIsQuoted && (strCharacter === "\\") && !bIsEscaped;
 	}
 
-	return strStrippedLine.trim();
+	return strLineWithoutComment.trim();
 }
 
 function ParseINIValue(strINIValue) {
@@ -133,6 +135,7 @@ function NormalizeOutputArgumentTypes(ArgumentTypesValue) {
 
 	const vecArgumentTypeNames = Array.isArray(ArgumentTypesValue) ? ArgumentTypesValue : ArgumentTypesValue.split(",");
 	const vecNormalizedArgumentTypes = [];
+
 	for (const strArgumentTypeName of vecArgumentTypeNames) {
 		if (typeof strArgumentTypeName !== "string") {
 			throw new TypeError("Entity output argument type names must be strings.");
@@ -164,6 +167,7 @@ function NormalizeEntityOutputData(EntityOutputData) {
 	const strBinaryName = EntityOutputData.binary;
 	const FunctionDescriptors = EntityOutputData.functions;
 	const bServerCheck = EntityOutputData.serverCheck;
+
 	if ((typeof strBinaryName !== "string") || (strBinaryName.trim().length === 0)) {
 		throw new TypeError("Entity output data must define a non-empty binary.");
 	}
@@ -189,6 +193,7 @@ function NormalizeEntityOutputData(EntityOutputData) {
 
 		const strNormalizedFunctionName = NormalizeOutputDataPublicName(strFunctionName);
 		const NormalizedFunctionDescriptor = Object.create(null);
+
 		for (const [strDescriptorName, DescriptorValue] of Object.entries(FunctionDescriptor)) {
 			const strDescriptorPropertyName = NormalizeOutputDataPublicName(strDescriptorName);
 			NormalizedFunctionDescriptor[strDescriptorPropertyName] = DescriptorValue;
@@ -208,6 +213,7 @@ function ParseEntityOutputINIConfiguration(strEntityOutputINIText) {
 	const RootConfiguration = Object.create(null);
 	let CurrentSection = RootConfiguration;
 	let CurrentNestedSection = null;
+
 	for (const strRawINILine of strEntityOutputINIText.split(/\r?\n/)) {
 		const strINILine = StripINIComment(strRawINILine);
 		if (strINILine.length === 0) {
@@ -270,11 +276,11 @@ function NormalizeEntityOutputConfiguration(EntityOutputConfiguration) {
 	}
 
 	const ConfiguredFunctionDescriptors = EntityOutputConfiguration.function;
-	const NormalizedFunctionDescriptors = Object.create(null);
 	if (!ConfiguredFunctionDescriptors || Array.isArray(ConfiguredFunctionDescriptors) || (typeof ConfiguredFunctionDescriptors !== "object")) {
 		throw new TypeError("Entity output configuration must define a function section.");
 	}
 
+	const NormalizedFunctionDescriptors = Object.create(null);
 	for (const strFunctionName in ConfiguredFunctionDescriptors) {
 		if (!Object.hasOwn(ConfiguredFunctionDescriptors, strFunctionName)) {
 			continue;
@@ -347,6 +353,7 @@ function LoadEntityOutputIndex() {
 
 	const EntityOutputProfiles = EntityOutputIndex.Profiles;
 	const EntityOutputEntries = EntityOutputIndex.Entries;
+
 	if (!EntityOutputProfiles || Array.isArray(EntityOutputProfiles) || (typeof EntityOutputProfiles !== "object")) {
 		throw new TypeError(`${strEntityOutputIndexFilePath} must contain a profiles object.`);
 	}
@@ -417,11 +424,21 @@ function GetDefaultCallingConvention() {
 }
 
 function ResolveEntityFromAddress(unEntityAddress) {
-	if (g_MemoryHelpersRuntime.IsNull(unEntityAddress)) {
+	if (unEntityAddress === 0n) {
 		return null;
 	}
 
-	const nEntityIndex = g_EntityHelpersRuntime.GetEntityIndexFromEntityAddress(unEntityAddress);
+	let nEntityIndex = -1;
+	try {
+		nEntityIndex = g_EntityHelpersRuntime.GetEntityIndexFromEntityAddress(unEntityAddress);
+	} catch (ConversionError) {
+		// Native output callers can include entities without a live edict representation.
+		if (ConversionError?.message === "entities/helpers conversion from address to index could not resolve a live entity.") {
+			return null;
+		}
+
+		throw ConversionError;
+	}
 
 	return (nEntityIndex >= 0) ? Entity(nEntityIndex) : null;
 }
@@ -524,7 +541,9 @@ function GetEntityFireOutputArguments(strSDKBranch = GetActiveSDKBranch()) {
 	const strNormalizedSDKBranch = RequireSDKBranch(strSDKBranch);
 	const strPlatformKey = GetPlatformKey();
 	const strRuntimeArchitecture = GetRuntimeArchitecture();
-	const strArgumentPlatformKey = ((strPlatformKey === "Windows") && (strRuntimeArchitecture === "x64")) ? "WindowsX64" : strPlatformKey;
+	const strArgumentPlatformKey = ((strPlatformKey === "Windows") && (strRuntimeArchitecture === "x64"))
+		? "WindowsX64"
+		: strPlatformKey;
 	const vecArgumentTypes = GetEntityFireOutputData(strNormalizedSDKBranch)[`Arguments${strArgumentPlatformKey}`];
 	if (!Array.isArray(vecArgumentTypes)) {
 		throw new Error(`Entity output profile has no ${strArgumentPlatformKey} arguments: ${strNormalizedSDKBranch}`);
@@ -538,7 +557,7 @@ function GetEntityFireOutputAddress(strSDKBranch = GetActiveSDKBranch()) {
 	const EntityOutputData = LoadEntityOutputData(strNormalizedSDKBranch);
 	const strSelectedFireOutputIdentifier = GetEntityFireOutputIdentifier(strNormalizedSDKBranch);
 	const unResolvedFireOutputAddress = g_MemoryManagerRuntime.ResolveBinaryIdentifier(EntityOutputData.Binary, strSelectedFireOutputIdentifier);
-	if (g_MemoryHelpersRuntime.IsNull(unResolvedFireOutputAddress)) {
+	if ((typeof unResolvedFireOutputAddress !== "bigint") || (unResolvedFireOutputAddress <= 0n)) {
 		throw new ReferenceError(`Unable to resolve FireOutput for SDK branch: ${strNormalizedSDKBranch}`);
 	}
 
@@ -574,6 +593,7 @@ function NormalizeEntityFireOutputArguments(vecFireOutputArgumentValues, unStack
 	const strRuntimePlatform = GetRuntimePlatform();
 	const strRuntimeArchitecture = GetRuntimeArchitecture();
 	const unArgumentValueCount = vecFireOutputArgumentValues.length;
+
 	if ((strRuntimePlatform === "windows") && (strRuntimeArchitecture === "x86")) {
 		if (unArgumentValueCount === g_unWindowsX86RawArgumentCount) {
 			RequireAddress(unStackAddress, "StackAddress");
@@ -615,7 +635,9 @@ function GetEntityFireOutputContext(HookPayload) {
 		throw new TypeError("Entity output hook payload must contain an Arguments array.");
 	}
 
-	const bHasInlineVariant = (GetRuntimePlatform() === "windows") && (GetRuntimeArchitecture() === "x86") && (vecHookArguments.length === g_unWindowsX86RawArgumentCount);
+	const bHasInlineVariant = (GetRuntimePlatform() === "windows")
+		&& (GetRuntimeArchitecture() === "x86")
+		&& (vecHookArguments.length === g_unWindowsX86RawArgumentCount);
 	const unStackAddress = bHasInlineVariant ? HookPayload.StackAddress : undefined;
 	const vecFireOutputArgumentValues = NormalizeEntityFireOutputArguments(vecHookArguments, unStackAddress);
 	const unOutputAddress = RequireAddress(vecFireOutputArgumentValues[0], "OutputAddress");
@@ -623,6 +645,7 @@ function GetEntityFireOutputContext(HookPayload) {
 	const unActivatorAddress = RequireAddress(vecFireOutputArgumentValues[2], "ActivatorAddress");
 	const unCallerAddress = RequireAddress(vecFireOutputArgumentValues[3], "CallerAddress");
 	const flOutputDelay = vecFireOutputArgumentValues[4];
+
 	if ((typeof flOutputDelay !== "number") || !Number.isFinite(flOutputDelay)) {
 		throw new TypeError("Entity output delay must be a finite number.");
 	}
@@ -648,14 +671,12 @@ function GetEntityFireOutputContext(HookPayload) {
 
 function RegisterFireOutputHookCallback(FireOutputHook, HookCallback) {
 	if (HookCallback === undefined) {
-		return true;
+		return;
 	}
 
 	if (!FireOutputHook.Pre(HookCallback)) {
 		throw new Error("Unable to register entity output pre-hook callback.");
 	}
-
-	return true;
 }
 
 function CreateEntityFireOutputHook(HookCallback, strSDKBranch = undefined, bRollbackNewHookOnFailure = false) {
@@ -680,15 +701,16 @@ function CreateEntityFireOutputHook(HookCallback, strSDKBranch = undefined, bRol
 	}
 
 	g_ActiveFireOutputHook = FireOutputHook;
-	const bRecordCreated = bRollbackNewHookOnFailure ? FireOutputHook.Created : false;
-	if (typeof bRecordCreated !== "boolean") {
+
+	const bCreatedNativeHook = bRollbackNewHookOnFailure ? FireOutputHook.Created : false;
+	if (typeof bCreatedNativeHook !== "boolean") {
 		throw new TypeError("Entity output hook rollback requires native Created metadata.");
 	}
 
 	try {
 		RegisterFireOutputHookCallback(FireOutputHook, HookCallback);
 	} catch (RegistrationError) {
-		if (bRecordCreated) {
+		if (bCreatedNativeHook) {
 			try {
 				if (!FireOutputHook.Remove()) {
 					throw new Error("Unable to remove newly created entity output hook after registration failure.");

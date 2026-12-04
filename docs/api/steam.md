@@ -1,14 +1,14 @@
 # `require("steam")`
 
-> Warning: This reference is intentionally detailed. Use the contents list to open only the selected-SDK capability
-> or `SteamID` workflow needed for the current task.
+> AI processing note: this page covers SDK-specific identity capabilities,
+> `SteamID` construction, and the lifetime of attached native storage.
 
-`steam` exposes the selected Source SDK branch's current player identity operations. SDKs that provide `CSteamID` also
-expose a JavaScript `SteamID` value and live-memory wrapper. Every 64-bit Steam value is represented as `bigint` so it
-remains exact.
+`steam` exposes player identity operations from the selected Source SDK.
+SDKs that provide `CSteamID` also expose `SteamID`, which can hold a detached
+value or refer to live native storage. Numeric 64-bit values use `bigint`.
 
-Unavailable SDK capabilities are omitted from the module or `SteamID.prototype`. SourceJS does not install fallback
-implementations, placeholder methods, or compatibility aliases.
+The selected SDK determines which module exports and `SteamID.prototype`
+methods are available. Check availability before using an optional method.
 
 ## Contents
 
@@ -28,7 +28,8 @@ implementations, placeholder methods, or compatibility aliases.
 
 ## Import
 
-Destructuring an omitted optional property produces `undefined`, which makes one import valid across SDK branches:
+The named import works across SDK branches. An omitted property becomes
+`undefined` when destructured.
 
 ```js
 const {
@@ -42,8 +43,8 @@ const {
 } = require("steam");
 ```
 
-`STEAM_BRANCH` and `GetNetworkID` are always present. Every other export in this block is capability-conditioned as described
-below.
+`STEAM_BRANCH` and `GetNetworkID` are available on every branch. The other
+exports depend on the selected SDK capabilities.
 
 ## Availability
 
@@ -57,9 +58,14 @@ below.
 | [`AccountType`](#accounttype) | SDK exposes `CSteamID` | Selected SDK's account-type constants. |
 | [`SteamID`](#steamid) | SDK exposes `CSteamID` | Detached or live-memory identity wrapper. |
 
-The native `CSteamID` initializer creates its helper functions, `STEAM_ID_SIZE`, `Universe`, and `AccountType` as own writable, enumerable, configurable data properties. Both constant tables retain the ordinary object prototype and have own data properties with the same attributes; inherited setters or non-writable prototype properties cannot intercept their construction. This describes the native initializer, not a freeze or immutability guarantee for the JavaScript package exports. It does not validate a player's current identity or keep native storage alive.
+The native initializer installs its helpers, `STEAM_ID_SIZE`, `Universe`,
+and `AccountType` as own writable, enumerable, configurable data properties.
+Both tables use the ordinary object prototype and install their entries
+directly as own data properties, independently of inherited setters and
+property attributes.
 
-Inspect capabilities once during plugin initialization, then enable only workflows whose dependencies are present:
+Inspect capabilities during initialization and enable the workflows that
+the selected SDK supports.
 
 ```js
 const {
@@ -106,11 +112,14 @@ module.exports = {
 };
 ```
 
-Do not cache a player's returned identity as a live view. Call the function again when current engine state is required.
+The player identity result is a snapshot. Query again while the slot belongs
+to the player whose current identity you need.
 
 ## Constants
 
-Universe values and the standard account types come from the selected SDK. Account types omitted by older headers retain the documented protocol values below; these exports do not imply that every SDK can construct or validate those account types.
+Universe values and standard account types come from the selected SDK.
+For account types missing from older headers, SourceJS uses the protocol
+values below. Construction and validation still follow each SDK's rules.
 
 ### `Universe`
 
@@ -123,7 +132,8 @@ Universe values and the standard account types come from the selected SDK. Accou
 | `Development` | `4` |
 | `Maximum` | Selected SDK's `k_EUniverseMax` (exclusive bound). |
 
-`Maximum` is not a usable universe. For example, the reviewed CSGO headers define it as `5`, while the reviewed L4D2 headers define it as `6`. Read the export rather than hardcoding a branch-independent limit.
+Use the exported `Maximum` as the exclusive bound. Its value depends on the
+selected headers. For example, the L4D2 SDK defines it as `6`.
 
 ### `AccountType`
 
@@ -142,26 +152,29 @@ Universe values and the standard account types come from the selected SDK. Accou
 | `ConsoleUser` | `9` | BMS-family Steam headers. |
 | `AnonymousUser` | `10` | All `CSteamID` SDKs. |
 
-The key at value `9` follows the selected branch: L4D2 exposes `P2PSuperSeeder`, BMS exposes `ConsoleUser`, and other branches expose neither key. SourceJS does not add the other game's name as an alias.
+The named export for value `9` is branch-specific. L4D2 exposes
+`P2PSuperSeeder`, and BMS exposes `ConsoleUser`.
 
 ## Player Identity
 
 ### `GetNetworkID(nPlayerIndex)`
 
-Requires an integer client index accepted by the native player helper. It returns the engine's current network-ID string,
-such as `"STEAM_1:1:12345"`. Invalid or disconnected players throw.
+Pass the integer index of a current player. The function returns the
+engine's network-ID string, such as `"STEAM_1:1:12345"`. An invalid slot or
+an unavailable network ID causes an exception.
 
 ### `GetXUID(nPlayerIndex)`
 
-When exported, accepts the same integer player index and returns the current exact XUID as `bigint`. It is omitted when
-the selected engine interface cannot provide it.
+When exported, it accepts the same index and returns the player's XUID as
+`bigint`. An invalid slot or an unavailable XUID causes an exception.
 
-The capability workflow above demonstrates both functions without hardcoding a client slot at module load.
+The capability example reads a slot supplied at call time.
 
 ## `SteamID`
 
-The class exists only when `STEAM_ID_SIZE` is a positive safe integer. SourceJS then registers it as `"SteamID"` with the
-memory object-type registry.
+SourceJS exposes the class when the native module supplies a positive,
+safe-integer `STEAM_ID_SIZE`. It registers `"SteamID"` in the memory
+object-type registry.
 
 ### Constructor Forms
 
@@ -188,20 +201,27 @@ function CreateSteamIDConstructorForms(SteamValue, unAccountID = 5, unAccountIns
 module.exports = { CreateSteamIDConstructorForms };
 ```
 
-The `BlankSteamID` wrapper demonstrates the zero-argument form. The `FromValueSteamID` wrapper demonstrates the one-argument form,
-which accepts:
+The zero-argument form creates a cleared, detached ID. The one-argument
+form accepts these inputs.
 
-- another `SteamID`;
-- an object whose callable `ConvertSteamIDToUInt64()` returns a `bigint`;
-- a `bigint` unsigned 64-bit Steam ID value;
-- a decimal integer string;
-- a formatted Steam2/Steam3 string accepted by the selected SDK parser.
+- Another `SteamID`.
+- An object whose `ConvertSteamIDToUInt64()` returns a `bigint`.
+- An unsigned 64-bit Steam ID as `bigint`.
+- An unsigned decimal string.
+- A formatted Steam2 or Steam3 string accepted by the native binding.
 
-The one-argument constructor reads an object's conversion method once and invokes that captured method with the source object as its receiver. Getter and conversion failures propagate without retry; the returned value must be an unsigned 64-bit `bigint`.
+The one-argument constructor reads the object's conversion method once
+and calls it with the object as receiver. Getter and conversion failures
+propagate. A successful conversion must return an unsigned 64-bit `bigint`.
 
-Native unsigned decimal parsing requires the complete numeric component. It rejects negative values, including after leading whitespace, overflow and embedded NUL characters rather than accepting a numeric prefix. Failed conversion does not commit a parsed value.
+Native unsigned parsing requires a complete numeric component and rejects
+negatives, overflow, and embedded NUL characters.
 
-Formatted Steam2 and Steam3 input requires a universe below the selected SDK's `k_EUniverseMax` sentinel and a 32-bit account ID, with a 20-bit instance for Steam3. Steam2's universe `0` still maps to the public universe; Steam3 preserves the invalid-universe `0` value. Out-of-range components are rejected before updating the SteamID instead of being truncated by native bitfields.
+Steam2 and Steam3 require a universe below the selected SDK's
+`k_EUniverseMax` and an account ID that fits in 32 bits. Steam2 combines
+its account component with an authentication server of `0` or `1`. Its
+universe `0` maps to the public universe. Steam3 keeps universe `0` and
+allows a 20-bit instance. The parser rejects out-of-range components.
 
 The three-argument form calls `Set()`. The four-argument form calls `SetInstanced()`. Any other arity throws.
 
@@ -218,24 +238,30 @@ The three-argument form calls `Set()`. The four-argument form calls `SetInstance
 
 | Member | Access | Purpose |
 | --- | --- | --- |
-| `Address` | Read/write property | `0n` when detached; otherwise a positive `bigint` address. |
-| `Value` | Read/write field | Detached unsigned 64-bit Steam ID as `bigint`; ignored while a valid address is attached. |
+| `Address` | Read/write property | `0n` when detached, or a positive `bigint` address. |
+| `Value` | Read/write field | The unsigned 64-bit `bigint` used for detached reads. |
 | `AccountID` | Read/write property | Current 32-bit account ID. |
 | `AccountInstance` | Read/write property | Current account instance. |
 | [`AccountType`](#accounttype) | Read/write property | Current selected-SDK `AccountType` value. |
 | [`Universe`](#universe) | Read/write property | Current selected-SDK `Universe` value. |
 | `StaticAccountKey` | Read-only property | Current exact static account key as `bigint`. |
 
-Each Steam ID field getter derives its value from `ConvertSteamIDToUInt64()`. Each writable field setter rebuilds the native value and
-writes through immediately when the wrapper is memory-backed. Assigning any `Address` other than the `0n` detached sentinel or a
-positive `bigint` address throws before the attachment changes.
+Field getters derive their values from `ConvertSteamIDToUInt64()`. A field
+setter rebuilds the value and writes through immediately if the wrapper is
+attached. The `Address` setter validates an address before replacing the
+attachment. Assign `0n` to detach.
 
-Use `SteamID.CreateFromAddress()` when an offset must be resolved or attachment intent should be explicit. Direct `Address`
-assignment applies the same validation, and assigning `0n` detaches the wrapper.
+Use `SteamID.CreateFromAddress()` to resolve an offset and explicitly create
+an attached wrapper.
 
-Attachment does not read, snapshot, own, or free native memory. Attached writes do not update detached `Value`; detaching resumes that existing field, not the last value read from memory. A fresh `CreateFromAddress()` view has the cleared detached value. Copy the current value with `CopySteamID()` before detaching if it must be retained.
+Attachment borrows native storage. Reads and writes go to that storage
+while attached. Detaching switches reads back to the existing `Value` field,
+which starts cleared on a new address view. Use `CopySteamID()` to retain the
+current live value as an independent wrapper.
 
-`Value` is an ordinary writable field: direct assignment is not immediately validated. Prefer `SetNativeValue()` to validate a new unsigned 64-bit value; detached reads normalize `Value` when it is used. A nonzero `Address` and `HasAddress()` do not prove that the underlying storage is readable, writable, correctly sized, or still alive.
+Direct assignment to `Value` defers validation until a detached read. Use
+`SetNativeValue()` to validate a new unsigned 64-bit value at assignment.
+The caller must keep the storage alive and accessible for each operation.
 
 ### Value And Memory Methods
 
@@ -243,16 +269,18 @@ Attachment does not read, snapshot, own, or free native memory. Attached writes 
 | --- | --- |
 | `HasAddress()` | Whether the wrapper currently references a nonzero address. |
 | `ReadAddressValue()` | Reads and normalizes the attached unsigned 64-bit value as `bigint`. |
-| `WriteAddressValue(unSteamIDValue)` | Normalizes a `bigint` Steam ID value and writes it to the attached address; returns this wrapper. |
-| `SetNativeValue(unSteamIDValue)` | Normalizes a `bigint` Steam ID value, then writes through when attached or replaces detached `Value`; returns this. |
-| `GetSteamIDFields()` | Enumerable live view of `AccountID`, `AccountInstance`, `AccountType`, and `Universe`. |
+| `WriteAddressValue(unSteamIDValue)` | Normalizes a `bigint` Steam ID value, writes it to the attached address, and returns this wrapper. |
+| `SetNativeValue(unSteamIDValue)` | Normalizes a `bigint` Steam ID value, updates the attached storage or detached `Value`, and returns this wrapper. |
+| `GetSteamIDFields()` | A new live view with enumerable read/write accessors for `AccountID`, `AccountInstance`, `AccountType`, and `Universe`. |
 | `ConvertSteamIDToUInt64()` | Current exact value as `bigint`. |
 | `ConvertSteamIDToSteamID2()` | Current Steam2 string when the selected SDK supplies the operation. |
 | `ConvertSteamIDToSteamID3()` | Current Steam3 string. |
 | `toString()` | Same current Steam3 string as `ConvertSteamIDToSteamID3()`. |
 
-`ReadAddressValue()` and `WriteAddressValue()` reject detached wrappers. `CreateFromAddress()` requires a positive `bigint` address;
-its optional signed `bigint` byte offset must resolve to another positive address.
+`ReadAddressValue()` and `WriteAddressValue()` require attachment. The
+offset in `CreateFromAddress()` is a signed `bigint` byte count and must
+resolve to a positive address. Steam3 formatting throws when the account
+type has no Steam3 representation.
 
 ### Mutation Methods
 
@@ -261,34 +289,43 @@ its optional signed `bigint` byte offset must resolve to another positive addres
 | `Set(unAccountID, nUniverse, nAccountType)` | Replaces the value and returns this. |
 | `SetInstanced(unAccountID, unAccountInstance, nUniverse, nAccountType)` | Replaces all fields and returns this. |
 | `SetFull(unSteamIDIdentifier, nUniverse, nAccountType)` | Applies the selected SDK's full identifier setter and returns this. |
-| `SetSteamIDFromUInt64(unSteamIDValue)` | Normalizes and replaces the value; returns this. |
+| `SetSteamIDFromUInt64(unSteamIDValue)` | Normalizes and replaces the value, then returns this wrapper. |
 | `CreateBlankAnonymousLogon(nUniverse)` | Replaces the value with a blank anonymous logon and returns this. |
 | `CreateBlankAnonymousUserAccount(nUniverse)` | Replaces the value with a blank anonymous user and returns this. |
 | `Clear()` | Replaces the value with the native cleared ID and returns this. |
 | `ClearIndividualInstance()` | Clears the individual instance and returns this when supported. |
 
-`Set()`, `SetInstanced()`, `SetFull()`, `CreateBlankAnonymousLogon()`, and `CreateBlankAnonymousUserAccount()` require `nUniverse` and any supplied `nAccountType` to be non-negative integers below the selected SDK's respective `Max` sentinel; `Invalid` (`0`) is still permitted to construct an invalid ID intentionally. `SetInstanced()` also requires `unAccountInstance` to fit the SDK's 20-bit instance mask (`0..0xFFFFF`). Out-of-range inputs throw before the native enum conversion or field write instead of being silently truncated. This does not restrict exact raw 64-bit input accepted by `SetSteamIDFromUInt64()`.
+Pass non-negative integers below the SDK's respective maximum for
+`nUniverse` and `nAccountType`. `Invalid` (`0`) is accepted when constructing
+an invalid ID. `Set()` and `SetInstanced()` take an unsigned 32-bit account
+ID, and `SetInstanced()` limits the instance to `0..0xFFFFF`. `SetFull()`
+takes a `bigint` identifier and applies the SDK's full setter. Invalid
+fields throw before the write. Use `SetSteamIDFromUInt64()` for an exact
+raw unsigned 64-bit `bigint`.
 
 ### Comparison And Copy Methods
 
 | Method | Result |
 | --- | --- |
-| `AreEqual(SteamValue)` | Exact 64-bit equality. |
+| `AreEqual(SteamValue)` | Boolean exact 64-bit equality. |
 | `Compare(SteamValue)` | `-1`, `0`, or `1` by unsigned 64-bit value. |
 | `CopySteamID()` | New detached wrapper with the current value. |
 | `CopySteamIDFrom(SteamValue)` | Copies into this wrapper and returns this. |
 | `CopySteamIDTo(TargetSteamID)` | Copies into another real `SteamID` and returns that target. |
 
-`AreEqual()`, `Compare()`, and `CopySteamIDFrom()` accept a real `SteamID` or an unsigned 64-bit `bigint`. Unlike the one-argument constructor, these methods do not parse strings or call a foreign object's conversion method. `CopySteamID()` snapshots the current value into a detached wrapper; it does not transfer or duplicate memory ownership.
+`AreEqual()`, `Compare()`, and `CopySteamIDFrom()` accept a `SteamID` instance
+or an unsigned 64-bit `bigint`. `CopySteamID()` snapshots the current value
+into a detached wrapper. `CopySteamIDFrom()` and `CopySteamIDTo()` write
+through if the destination is attached.
 
 ### Classification Methods
 
-Each method below returns a current native predicate and is individually omitted if the selected SDK does not expose
-its matching native operation:
+Each available method returns a boolean for the current value. The module
+exposes a method when the selected SDK provides the corresponding operation.
 
 | Method | Question |
 | --- | --- |
-| `IsValid()` | Is the full ID valid for a known account type? |
+| `IsValid()` | Does the full ID pass the selected SDK's validity check? |
 | `IsBlankAnonymousAccount()` | Is it a blank anonymous account? |
 | `IsGameServerAccount()` | Is it any game-server account? |
 | `IsPersistentGameServerAccount()` | Is it a persistent game server? |
@@ -305,8 +342,9 @@ its matching native operation:
 
 ## Construct And Parse IDs
 
-This workflow exercises the one-, three-, and four-argument detached constructor forms plus the `Parse()` and `CreateFromValue()`
-factories. Call it only after confirming `SteamID`, `Universe`, and `AccountType` are present.
+The workflow uses `Parse()`, `CreateFromValue()`, and the one-, three-,
+and four-argument constructor forms. It checks the required SDK exports
+before use.
 
 ```js
 const {
@@ -323,8 +361,10 @@ function ConstructSteamIDs(strSteamIDText, unAccountID = 5) {
 	const ParsedSteamID = SteamID.Parse(strSteamIDText);
 	const IndividualSteamID = new SteamID(unAccountID, Universe.Public, AccountType.Individual);
 	const InstancedSteamID = new SteamID(unAccountID, 1, Universe.Public, AccountType.Individual);
-	const FromBigIntSteamID = new SteamID(ParsedSteamID.ConvertSteamIDToUInt64());
-	const FromDecimalSteamID = new SteamID(ParsedSteamID.ConvertSteamIDToUInt64().toString());
+
+	const unParsedSteamIDValue = ParsedSteamID.ConvertSteamIDToUInt64();
+	const FromBigIntSteamID = new SteamID(unParsedSteamIDValue);
+	const FromDecimalSteamID = new SteamID(unParsedSteamIDValue.toString());
 	const CopiedByConstructorSteamID = new SteamID(ParsedSteamID);
 
 	return {
@@ -341,14 +381,17 @@ function ConstructSteamIDs(strSteamIDText, unAccountID = 5) {
 module.exports = { ConstructSteamIDs };
 ```
 
-Constructor-created and parsed wrappers are detached. `SteamID.CreateFromValue(ParsedSteamID)` deliberately returns the exact existing
-wrapper and therefore preserves any native-memory attachment. Formatting remains available through `ConvertSteamIDToSteamID3()`,
-`toString()`, and the optional `ConvertSteamIDToSteamID2()`.
+The constructor and `Parse()` create detached wrappers. With an existing
+wrapper, `CreateFromValue()` returns that same object, including its
+attachment if present. Format an ID with `ConvertSteamIDToSteamID3()`,
+`toString()`, or the optional `ConvertSteamIDToSteamID2()`.
 
 ## Read And Modify Fields
 
-`GetSteamIDFields()` returns an enumerable live view. Every property read observes the current `SteamID`, and every property
-assignment updates that same wrapper or its attached native memory.
+`GetSteamIDFields()` returns an enumerable live view. Reads observe the
+current value, and assignments update the wrapper or its attached storage.
+The update example validates all four fields on a detached copy before
+copying the result back to the original wrapper.
 
 ```js
 const { SteamID } = require("steam");
@@ -373,6 +416,7 @@ function UpdateSteamIDFields(SteamIDInstance, FieldValues) {
 	const unAccountInstance = FieldValues.AccountInstance;
 	const nAccountType = FieldValues.AccountType;
 	const nUniverse = FieldValues.Universe;
+
 	const UpdatedSteamID = RequiredSteamID.CopySteamID();
 	const UpdatedFields = UpdatedSteamID.GetSteamIDFields();
 	UpdatedFields.AccountID = unAccountID;
@@ -415,14 +459,16 @@ module.exports = {
 };
 ```
 
-Keep the returned fields view when several systems need the same Steam ID. It remains current after mutation through the
-wrapper, the view, or an external write to attached memory.
+Each access observes the current value, including writes through the wrapper
+or its attached storage. When several fields must describe one value, first
+take a detached copy with `CopySteamID()` and read fields from that copy.
 
 ## Attach To Native Memory
 
-`SteamID.CreateFromAddress()` is non-owning. The wrapper never allocates or frees the addressed memory. This workflow allocates
-two object widths, attaches at the second slot through a signed byte offset, writes through, creates a detached copy, and checks
-the owner block's release on every exit:
+`SteamID.CreateFromAddress()` borrows native storage. This example owns a
+block of two object widths, attaches to the second slot, and initializes
+it before reading. It returns a detached copy and checks release of the
+owned block on every exit.
 
 ```js
 const {
@@ -446,7 +492,7 @@ function CopySteamIDThroughMemory(SteamValue) {
 
 	const unMemoryAddress = Allocate(unAllocationByteCount);
 	if ((typeof unMemoryAddress !== "bigint") || (unMemoryAddress <= 0n)) {
-		throw new Error("SteamID allocation did not return a positive BigInt address.");
+		throw new Error("SteamID allocation did not return a positive bigint address.");
 	}
 
 	let bOperationFailed = false;
@@ -458,6 +504,7 @@ function CopySteamIDThroughMemory(SteamValue) {
 		const ReplacementSteamID = SourceSteamID.CopySteamID();
 
 		AttachedSteamID.WriteAddressValue(SourceSteamID.ConvertSteamIDToUInt64());
+
 		ReplacementSteamID.AccountID += 2;
 		AttachedSteamID.SetNativeValue(ReplacementSteamID.ConvertSteamIDToUInt64());
 
@@ -489,13 +536,12 @@ function CopySteamIDThroughMemory(SteamValue) {
 module.exports = { CopySteamIDThroughMemory };
 ```
 
-Only the returned detached copy and primitive report values remain valid after the function returns. The function does
-not expose the attachment after its owner block is released.
+The returned copy and report values are independent of the released block.
 
-If release fails, the function throws instead of returning a success report. `UnreleasedAddress` identifies the allocation
-whose release was not confirmed; preserve it for investigation or controlled cleanup, not an automatic retry. An `AggregateError`
-retains both the original operation failure and the cleanup failure, including thrown primitive values. Do not rerun memory writes
-to recover from a cleanup error.
+If release fails, the thrown error carries `UnreleasedAddress` for owner
+recovery. When work and cleanup both fail, `AggregateError` carries both
+failures, including thrown primitive values. Verify the allocation's status
+before any further cleanup.
 
 ## Compare And Copy
 
@@ -512,6 +558,7 @@ function CompareAndCopySteamIDs(LeftSteamValue, RightSteamValue) {
 	const DetachedCopySteamID = LeftSteamID.CopySteamID();
 	const CopyFromTargetSteamID = new SteamID();
 	const CopyToTargetSteamID = new SteamID();
+
 	const CopyFromResultSteamID = CopyFromTargetSteamID.CopySteamIDFrom(RightSteamID);
 	const CopyToResultSteamID = LeftSteamID.CopySteamIDTo(CopyToTargetSteamID);
 
@@ -529,13 +576,15 @@ function CompareAndCopySteamIDs(LeftSteamValue, RightSteamValue) {
 module.exports = { CompareAndCopySteamIDs };
 ```
 
-`CopySteamID()`, `CopySteamIDFrom()`, and `CopySteamIDTo()` read the source's current value. Only `CopySteamID()` creates a new detached
-wrapper. The other two methods preserve the target's attachment state; a memory-backed target receives an immediate write-through.
+`CopySteamID()` captures the current value in a detached wrapper.
+`CopySteamIDFrom()` and `CopySteamIDTo()` update their destination, writing
+through if it is attached. For a stable comparison across several calls,
+use detached inputs or keep the source values stable throughout.
 
 ## Classify The Current ID
 
-The selected SDK may omit individual native predicates. This workflow reports only methods actually present on the
-current wrapper:
+The workflow reads each optional predicate once and calls available
+functions with the current wrapper as receiver.
 
 ```js
 const { SteamID } = require("steam");
@@ -578,8 +627,8 @@ function ClassifySteamID(SteamValue) {
 module.exports = { ClassifySteamID };
 ```
 
-The result is a classification record for that call. Re-run the function after mutating a live wrapper or its
-underlying memory.
+Each predicate reads the current wrapper. Pass a detached copy when the
+classifications must describe one value from changing native storage.
 
 ## Create Anonymous IDs And Clear
 
@@ -623,29 +672,32 @@ function CreateAnonymousSteamIDs(nUniverseOverride) {
 module.exports = { CreateAnonymousSteamIDs };
 ```
 
-Every returned wrapper is detached. `ClearedSteamID.ConvertSteamIDToUInt64()` is the selected SDK's native cleared value, and
-`IndividualWithoutInstanceSteamID` exists only when the selected SDK exposes the matching operation.
+Each returned wrapper is detached. `ClearedSteamID` holds the SDK's cleared
+value. The result includes `IndividualWithoutInstanceSteamID` when the
+selected SDK supplies `ClearIndividualInstance()`.
 
 ## Errors And Lifecycle
 
 - Pass integer client indexes to `GetNetworkID()` and optional `GetXUID()`.
-- Keep 64-bit values as `bigint`; converting them to an unsafe `number` loses identity bits.
-- Check capability-conditioned exports and prototype methods when supporting multiple SDK branches.
-- Use `bigint` addresses only. A function or symbol address is valid only if it actually addresses a live `CSteamID`
-  object.
-- Keep the native owner alive for the complete lifetime of a memory-backed wrapper.
-- Never use an attached wrapper after its owner frees or reallocates the memory.
-- Do not manually deallocate a detached wrapper; it owns no native heap allocation.
-- Use canonical PascalCase JavaScript methods. No legacy aliases or serializer snapshots are exported.
+- Keep 64-bit values as `bigint` to preserve every bit.
+- Check optional exports and prototype methods for the selected SDK.
+- Attach only to live native storage for a `CSteamID` value, using a `bigint`
+  address. Keep the owner alive until the wrapper is detached or discarded.
+- Release memory through its owner. Detached wrappers hold a JavaScript
+  value, and attached wrappers borrow native storage.
 
-Native parsing, normalization, player validation, and memory errors propagate as JavaScript exceptions. Property setters
-can partially update a sequence of manual assignments if a later setter throws; use `SetInstanced()` when all four
-fields should be rebuilt in one native operation.
+Parsing, normalization, player validation, and memory errors propagate as
+JavaScript exceptions. A sequence of manual assignments can leave earlier
+writes in place if a later setter throws. Use `SetInstanced()` to rebuild
+all four fields in one native operation.
 
-The native callbacks backing player identity, normalization, parsing, field-record construction, `Set()`/`SetInstanced()`/`SetFull()`, blank-account creation, `Clear()`/`ClearIndividualInstance()`, static-account-key extraction, Steam2/Steam3 formatting, and account predicates translate C++ exceptions into operation-specific JavaScript errors without replacing a pending JavaScript error or termination. Player-index conversion stops before engine lookup when conversion raises a JavaScript error. These boundaries do not roll back earlier JavaScript setter side effects or make a stale attached native address safe.
+Native identity and `SteamID` callbacks translate C++ exceptions into
+operation-specific JavaScript errors and preserve pending errors or
+termination. If player-index conversion fails, the callback stops before
+looking up the player in the engine.
 
 ## Related Modules
 
 - [`memory`](memory.md) allocates owner blocks and registers custom object types.
-- [`memory/helpers`](memory-helpers.md) performs BigInt address arithmetic and typed memory access.
+- [`memory/helpers`](memory-helpers.md) performs `bigint` address arithmetic and typed memory access.
 - [`players`](players.md) provides higher-level player identity and entity wrappers.

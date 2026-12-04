@@ -200,10 +200,10 @@ try {
 	Assert(Project.DoesPackageExist(), "DoesPackageExist");
 	AssertThrows(() => Project.GenerateProjectFiles(), "GenerateProjectFiles should require an existing project");
 
-	Assert(Project.CreateProject("Ren", null, "0.3.0"), "CreateProject");
+	Assert(Project.CreateProject("Ren", null, "0.4.0"), "CreateProject");
 	Assert(Project.DoesProjectExist(), "DoesProjectExist after create");
 	Assert(g_mapVirtualFiles.get(`${g_strProjectDirectory}/source/conf.py`).includes("author = \"Ren\""), "conf.py author");
-	Assert(g_mapVirtualFiles.get(`${g_strProjectDirectory}/source/conf.py`).includes("version = \"0.3.0\""), "conf.py version");
+	Assert(g_mapVirtualFiles.get(`${g_strProjectDirectory}/source/conf.py`).includes("version = \"0.4.0\""), "conf.py version");
 	Assert(g_mapVirtualFiles.get(`${g_strProjectDirectory}/source/index.rst`).includes("sourcejs"), "index.rst project title");
 	AssertThrows(() => Project.CreateProject("Ren"), "CreateProject should reject an existing project");
 

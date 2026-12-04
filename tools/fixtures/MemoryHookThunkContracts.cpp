@@ -26,6 +26,7 @@
 // STL
 #include <bit>
 #include <exception>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -185,6 +186,19 @@ namespace SourceJS {
 		return munmap(pMemory, unSize);
 	}
 #endif
+
+	// Profiling is inert for the dispatch fixture.
+	class ProfilerScope {
+	public:
+		ProfilerScope(std::string_view, std::string_view) noexcept;
+		~ProfilerScope() noexcept;
+	};
+
+	ProfilerScope::ProfilerScope(std::string_view, std::string_view) noexcept {
+	}
+
+	ProfilerScope::~ProfilerScope() noexcept {
+	}
 
 	struct SendPropertyDispatchFixture {
 		SendPropertyDispatchFixture& GetMemoryHookManager() noexcept {

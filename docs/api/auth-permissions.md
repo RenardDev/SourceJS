@@ -44,17 +44,17 @@ These are the same classes and constant value exported by `auth/manager`; this m
 ```js
 const { ParentPermissions } = require("auth/permissions");
 
-const g_mapModerator = new ParentPermissions("moderator");
-const g_Options = {};
-const g_Callback = (OperationError) => {
+const Moderator = new ParentPermissions("moderator");
+const Options = {};
+const Callback = (OperationError) => {
 	if (OperationError !== null) {
 		throw OperationError;
 	}
 };
 
-g_mapModerator.Add("sourcejs.kick", g_Options, g_Callback, null, false);
+Moderator.Add("sourcejs.kick", Options, Callback, null, false);
 
-console.log(g_mapModerator.Name, g_mapModerator.Flatten(), g_mapModerator.Has("sourcejs.kick"));
+console.log(Moderator.Name, Moderator.Flatten(), Moderator.Has("sourcejs.kick"));
 ```
 
 ## Safe use and common mistakes
@@ -72,19 +72,19 @@ const {
 } = require("auth/permissions");
 const { AUTH_MANAGER, AuthManager } = require("auth/manager");
 
-const g_mapTestManager = new AuthManager();
-const g_mapParents = new ParentPermissionStore(g_mapTestManager);
-const g_mapPlayers = new PlayerPermissionStore(g_mapTestManager);
-const g_mapDetachedNodes = new PermissionStore();
-const g_mapDetachedGuest = new PermissionBase(GUEST_PARENT_NAME);
-const g_unExampleSteamID64 = 76_561_197_960_265_729n;
-const g_mapDetachedPlayer = new PlayerPermissions("Example player", g_unExampleSteamID64.toString());
+const TestManager = new AuthManager();
+const ParentStore = new ParentPermissionStore(TestManager);
+const PlayerStore = new PlayerPermissionStore(TestManager);
+const DetachedNodes = new PermissionStore();
+const DetachedGuest = new PermissionBase(GUEST_PARENT_NAME);
+const unExampleSteamID64 = 76_561_197_960_265_729n;
+const DetachedPlayer = new PlayerPermissions("Example player", unExampleSteamID64.toString());
 
-g_mapDetachedNodes.set(g_mapDetachedGuest.Name, g_mapDetachedGuest);
-if ((g_mapParents.GetOrCreate(GUEST_PARENT_NAME).Name !== GUEST_PARENT_NAME)
-	|| (g_mapPlayers.GetOrCreate(g_unExampleSteamID64).SteamID64 !== g_mapDetachedPlayer.SteamID64)
-	|| (g_mapDetachedNodes.get(GUEST_PARENT_NAME) !== g_mapDetachedGuest)
-	|| (g_mapTestManager === AUTH_MANAGER)) {
+DetachedNodes.set(DetachedGuest.Name, DetachedGuest);
+if ((ParentStore.GetOrCreate(GUEST_PARENT_NAME).Name !== GUEST_PARENT_NAME)
+	|| (PlayerStore.GetOrCreate(unExampleSteamID64).SteamID64 !== DetachedPlayer.SteamID64)
+	|| (DetachedNodes.get(GUEST_PARENT_NAME) !== DetachedGuest)
+	|| (TestManager === AUTH_MANAGER)) {
 	throw new Error("The test permission graph was not isolated.");
 }
 ```

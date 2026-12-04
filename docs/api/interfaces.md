@@ -1,10 +1,10 @@
 # `require("interfaces")`
 
-> AI navigation: use the contents to locate a responsibility, then review one bounded chunk at a time. This module exposes borrowed engine interface addresses; verify the exact interface name, selected-SDK layout, and ABI before using an address.
+> AI navigation: the contents link to the connected interface inventory, exact-name lookup, and borrowed address lifetime.
 
-`interfaces` exposes the Source 1 interfaces that SourceJS successfully connected during VSP startup. It lives in `packages/sourcejs/interfaces.js` and exports the exact native object backed by `EngineInterfaces`.
+`interfaces` exposes the Source 1 interfaces that SourceJS connected during VSP startup. The JavaScript package exports the native object backed by `EngineInterfaces`. [Package entry point](../../packages/sourcejs/interfaces.js)
 
-The registry is deliberately narrower than a DLL-wide `CreateInterface` scan. It contains only successful connections requested by SourceJS from the engine and game-server factories, not every interface or GameData-derived address those libraries might expose. An interface unavailable on the selected SDK is not listed.
+The inventory contains the successful connections requested by SourceJS from the selected SDK's engine and game-server factories.
 
 ## Contents
 
@@ -17,11 +17,13 @@ The registry is deliberately narrower than a DLL-wide `CreateInterface` scan. It
 
 ## Import and exports
 
+Report the connected names. The example groups names by recognizable prefixes for display.
+
 ```js
 const { GetAllInterfaceNames } = require("interfaces");
 const { LogInfo } = require("loggers");
 
-const g_ReportInterfaceNames = () => {
+const ReportInterfaceNames = () => {
 	function IsEngineInterfaceName(strInterfaceName) {
 		return strInterfaceName.startsWith("VEngine");
 	}
@@ -31,10 +33,15 @@ const g_ReportInterfaceNames = () => {
 	}
 
 	const vecInterfaceNames = GetAllInterfaceNames();
-	LogInfo("Connected interface inventory " + JSON.stringify({ EngineInterfaceNames: vecInterfaceNames.filter(IsEngineInterfaceName), GameServerInterfaceNames: vecInterfaceNames.filter(IsGameServerInterfaceName), InterfaceCount: vecInterfaceNames.length }));
+	const InterfaceInventory = {
+		EngineInterfaceNames: vecInterfaceNames.filter(IsEngineInterfaceName),
+		GameServerInterfaceNames: vecInterfaceNames.filter(IsGameServerInterfaceName),
+		InterfaceCount: vecInterfaceNames.length,
+	};
+	LogInfo("Connected interface inventory " + JSON.stringify(InterfaceInventory));
 };
 
-g_ReportInterfaceNames();
+ReportInterfaceNames();
 ```
 
 | Export | Contract |
@@ -42,13 +49,13 @@ g_ReportInterfaceNames();
 | `GetAllInterfaceNames()` | Returns a new array containing the exact names of currently connected interfaces. |
 | `GetInterfaceRecord(strInterfaceName)` | Returns the exact connected interface record or `null` when that name was not loaded. |
 
-The module has exactly two root names: `GetAllInterfaceNames` and `GetInterfaceRecord`. These are synchronous game-thread metadata APIs, not asynchronous request APIs. Neither operation loads a new engine interface or probes arbitrary shared libraries. `GetAllInterfaceNames()` needs no arguments; `GetInterfaceRecord()` needs the name argument. The native callbacks ignore extra arguments.
+Both operations query the current registry synchronously on the game thread. `GetAllInterfaceNames()` takes no arguments. Pass the exact interface name to `GetInterfaceRecord()`. The native callbacks ignore extra arguments.
 
 Examples send complete diagnostic strings through `loggers.LogInfo`. Hexadecimal address text is only a logging presentation; API record addresses remain `bigint` values.
 
 ## Interface names
 
-`GetAllInterfaceNames()` returns a fresh array of strings, not interface records or a live registry view. Names preserve their first successful registration order; replacing an existing entry does not append its name again. Sorting, removing, or adding entries in the returned array does not change native connections. Typical selected-SDK results can include:
+`GetAllInterfaceNames()` returns a fresh array of strings in first successful registration order, with one entry per name. You can sort or edit the array locally. The following prefixes may appear, depending on the selected SDK.
 
 - `VEngineServer...`
 - `GAMEEVENTSMANAGER...`
@@ -65,13 +72,13 @@ Examples send complete diagnostic strings through `loggers.LogInfo`. Hexadecimal
 - `PlayerInfoManager...`
 - `VEngineCvar...`
 
-Exact suffixes are selected-SDK data. Do not hardcode a version copied from another game when the inventory can supply the running version:
+Read exact version suffixes from the running registry. This example reports the first registered version of `VEngineServer` and matches a numeric suffix to exclude related families such as `VEngineServerStringTable`.
 
 ```js
 const { GetAllInterfaceNames, GetInterfaceRecord } = require("interfaces");
 const { LogInfo } = require("loggers");
 
-const g_ReportEngineServerInterface = () => {
+const ReportEngineServerInterface = () => {
 	function IsEngineServerInterfaceName(strInterfaceName) {
 		return /^VEngineServer[0-9]+$/.test(strInterfaceName);
 	}
@@ -89,12 +96,12 @@ const g_ReportEngineServerInterface = () => {
 	LogInfo("Connected engine server interface Name=" + JSON.stringify(EngineServerInterfaceRecord.Name));
 };
 
-g_ReportEngineServerInterface();
+ReportEngineServerInterface();
 ```
 
 ## Interface records
 
-`GetInterfaceRecord(strInterfaceName)` returns `null` or one plain record:
+`GetInterfaceRecord(strInterfaceName)` returns `null` for a missing connection or a fresh plain record with three own data properties.
 
 | Property | Type | Contract |
 | --- | --- | --- |
@@ -106,7 +113,7 @@ g_ReportEngineServerInterface();
 const { GetAllInterfaceNames, GetInterfaceRecord } = require("interfaces");
 const { LogInfo } = require("loggers");
 
-const g_ReportFirstInterface = () => {
+const ReportFirstInterface = () => {
 	const vecInterfaceNames = GetAllInterfaceNames();
 	if (vecInterfaceNames.length === 0) {
 		throw new Error("No SourceJS engine interfaces are connected.");
@@ -117,53 +124,55 @@ const g_ReportFirstInterface = () => {
 		throw new Error(`${vecInterfaceNames[0]} disappeared from the registry.`);
 	}
 
-	LogInfo("Connected interface " + JSON.stringify({ Available: InterfaceRecord.Available, Address: "0x" + InterfaceRecord.Address.toString(16).toUpperCase(), Name: InterfaceRecord.Name }));
+	const InterfaceReport = {
+		Available: InterfaceRecord.Available,
+		Address: "0x" + InterfaceRecord.Address.toString(16).toUpperCase(),
+		Name: InterfaceRecord.Name,
+	};
+	LogInfo("Connected interface " + JSON.stringify(InterfaceReport));
 };
 
-g_ReportFirstInterface();
+ReportFirstInterface();
 ```
 
-Each successful `GetInterfaceRecord()` call creates a new plain JavaScript record with exactly `Name`, `Available`, and `Address` as its own data properties. Equal names resolve to equal addresses while their native registry entry is unchanged, even though the records are distinct objects. Records are mutable snapshots: editing or deleting their properties does not change the registry. Neither `Available` nor a saved `Address` updates after disconnect or replacement; a retained record does not keep its native object alive.
+Successive lookups of an unchanged entry return distinct records with the same native address. Editing a record changes only that snapshot. Its `Available` and `Address` fields reflect the lookup at creation. Recheck the registry before using the borrowed address after a lifecycle change. [Address lifetime](#address-and-lifecycle-safety)
 
 ## Strict lookup behavior
 
-`GetInterfaceRecord(strInterfaceName)` requires an actual non-empty JavaScript string. Numbers, booleans, objects (including boxed strings), `null`, `undefined`, and the empty string throw a JavaScript `Error` without coercion. A valid but unknown string returns `null`.
+`GetInterfaceRecord(strInterfaceName)` requires a non-empty primitive JavaScript string. Missing arguments, empty strings, and values of other types throw a JavaScript `Error`. A valid unknown name returns `null`.
 
-Lookup is case-sensitive and uses the complete UTF-8-encoded name, including embedded NUL bytes. It does not trim whitespace, truncate at NUL, or resolve just the preceding prefix. A name containing a NUL byte returns `null` unless that exact full encoded key is registered. Optional capability checks should distinguish a normal `null` miss from a thrown validation or native-operation error:
+Lookup is case-sensitive and uses the complete UTF-8-encoded name, including whitespace and embedded NUL bytes. In a capability check, treat `null` as a missing connection and allow validation or native-operation errors to propagate.
 
 ```js
 const { GetAllInterfaceNames, GetInterfaceRecord } = require("interfaces");
 const { LogInfo } = require("loggers");
 
-const g_ReportVoiceServerCapability = () => {
+const ReportVoiceServerCapability = () => {
 	function IsVoiceServerInterfaceName(strInterfaceName) {
-		return strInterfaceName.startsWith("VoiceServer");
+		return /^VoiceServer[0-9]+$/.test(strInterfaceName);
 	}
 
 	const strVoiceServerInterfaceName = GetAllInterfaceNames().find(IsVoiceServerInterfaceName);
 	const UnknownInterfaceRecord = GetInterfaceRecord("SourceJSUnknownInterface999");
-	let VoiceServerInterfaceRecord = null;
-	if (strVoiceServerInterfaceName !== undefined) {
-		VoiceServerInterfaceRecord = GetInterfaceRecord(strVoiceServerInterfaceName);
-	}
+	const VoiceServerInterfaceRecord = (strVoiceServerInterfaceName === undefined) ? null : GetInterfaceRecord(strVoiceServerInterfaceName);
 
 	LogInfo("Interface capability " + JSON.stringify({ HasVoiceServerInterface: VoiceServerInterfaceRecord !== null, UnknownInterfaceRecord }));
 };
 
-g_ReportVoiceServerCapability();
+ReportVoiceServerCapability();
 ```
-
-Use `null` as the capability result. The `Available` property is not present on a missing record because no record exists.
 
 ## Practical workflows
 
 ### Require one interface with an actionable error
 
+Use an exact-name lookup when the plugin requires a particular interface. The example resolves the first connected event-manager version for reporting and includes the required name in a lookup failure.
+
 ```js
 const { GetAllInterfaceNames, GetInterfaceRecord } = require("interfaces");
 const { LogInfo } = require("loggers");
 
-const g_ReportRequiredEventManagerInterface = () => {
+const ReportRequiredEventManagerInterface = () => {
 	function RequireInterfaceRecord(strInterfaceName) {
 		const EngineInterfaceRecord = GetInterfaceRecord(strInterfaceName);
 		if (EngineInterfaceRecord === null) {
@@ -174,7 +183,7 @@ const g_ReportRequiredEventManagerInterface = () => {
 	}
 
 	function IsEventManagerInterfaceName(strInterfaceName) {
-		return strInterfaceName.startsWith("GAMEEVENTSMANAGER");
+		return /^GAMEEVENTSMANAGER[0-9]+$/.test(strInterfaceName);
 	}
 
 	const strEventManagerInterfaceName = GetAllInterfaceNames().find(IsEventManagerInterfaceName);
@@ -186,19 +195,25 @@ const g_ReportRequiredEventManagerInterface = () => {
 	LogInfo("Connected event manager interface Address=0x" + EventManagerInterfaceRecord.Address.toString(16).toUpperCase());
 };
 
-g_ReportRequiredEventManagerInterface();
+ReportRequiredEventManagerInterface();
 ```
 
-This helper is appropriate only when the plugin genuinely cannot operate without that exact interface. Optional features should stay capability-gated.
+For optional features, handle the missing connection as a capability check. [Strict lookup behavior](#strict-lookup-behavior)
 
 ### Group the current inventory by subsystem
+
+Group names by recognizable prefixes for diagnostics. The groups are display categories based on naming conventions.
 
 ```js
 const { GetAllInterfaceNames } = require("interfaces");
 const { LogInfo } = require("loggers");
 
-const g_ReportInterfaceGroups = () => {
-	const InterfaceGroups = { EngineInterfaceNames: [], GameServerInterfaceNames: [], OtherInterfaceNames: [] };
+const ReportInterfaceGroups = () => {
+	const InterfaceGroups = {
+		EngineInterfaceNames: [],
+		GameServerInterfaceNames: [],
+		OtherInterfaceNames: [],
+	};
 	for (const strInterfaceName of GetAllInterfaceNames()) {
 		if (/^(VEngine|GAMEEVENT|IEngineSound|EngineTrace|VoiceServer)/.test(strInterfaceName)) {
 			InterfaceGroups.EngineInterfaceNames.push(strInterfaceName);
@@ -214,7 +229,7 @@ const g_ReportInterfaceGroups = () => {
 	LogInfo("Connected interface groups " + JSON.stringify(InterfaceGroups));
 };
 
-g_ReportInterfaceGroups();
+ReportInterfaceGroups();
 ```
 
 ### Select a loaded version by prefix
@@ -223,7 +238,7 @@ g_ReportInterfaceGroups();
 const { GetAllInterfaceNames, GetInterfaceRecord } = require("interfaces");
 const { LogInfo } = require("loggers");
 
-const g_ReportModelCacheInterface = () => {
+const ReportModelCacheInterface = () => {
 	function GetInterfaceRecordByPrefix(strInterfaceNamePrefix) {
 		function HasInterfaceNamePrefix(strInterfaceName) {
 			return strInterfaceName.startsWith(strInterfaceNamePrefix);
@@ -249,21 +264,23 @@ const g_ReportModelCacheInterface = () => {
 	LogInfo("Connected model cache interface Address=0x" + ModelCacheInterfaceRecord.Address.toString(16).toUpperCase());
 };
 
-g_ReportModelCacheInterface();
+ReportModelCacheInterface();
 ```
 
-This helper accepts exactly one matching loaded name and rejects ambiguity rather than choosing a lexicographically last version. A prefix can match unrelated families: for example, `VEngineServer` also prefixes `VEngineServerStringTable`; the earlier engine-server example requires a complete numeric-version name to avoid that collision. Prefix discovery neither negotiates a new `CreateInterface` version nor verifies ABI compatibility. Check the selected exact name against the SDK or GameData contract before using its address.
+The helper looks up an interface when exactly one loaded name matches. Zero matches return `null`, and multiple matches throw with the candidate names. A shared prefix can span families such as `VEngineServer` and `VEngineServerStringTable`. Check the exact selected name against the SDK or GameData ABI contract before using its address. [Numeric-version matching](#interface-names)
 
 ### Inspect the native virtual-table address
+
+During an active engine phase, inspect the table address for a connected event-manager interface with the expected SDK layout.
 
 ```js
 const { GetAllInterfaceNames, GetInterfaceRecord } = require("interfaces");
 const { LogInfo } = require("loggers");
 const { VirtualTable } = require("memory/helpers");
 
-const g_ReportEventManagerVirtualTable = () => {
+const ReportEventManagerVirtualTable = () => {
 	function IsEventManagerInterfaceName(strInterfaceName) {
-		return strInterfaceName.startsWith("GAMEEVENTSMANAGER");
+		return /^GAMEEVENTSMANAGER[0-9]+$/.test(strInterfaceName);
 	}
 
 	const strEventManagerInterfaceName = GetAllInterfaceNames().find(IsEventManagerInterfaceName);
@@ -281,21 +298,21 @@ const g_ReportEventManagerVirtualTable = () => {
 		throw new Error(`Invalid virtual-table address: ${unVirtualTableAddress}.`);
 	}
 
-	LogInfo("Connected event manager interface Address=0x" + EventManagerInterfaceRecord.Address.toString(16).toUpperCase() + " VirtualTableAddress=0x" + unVirtualTableAddress.toString(16).toUpperCase());
+	const strInterfaceAddress = EventManagerInterfaceRecord.Address.toString(16).toUpperCase();
+	const strVirtualTableAddress = unVirtualTableAddress.toString(16).toUpperCase();
+	LogInfo(`Connected event manager interface Address=0x${strInterfaceAddress} VirtualTableAddress=0x${strVirtualTableAddress}`);
 };
 
-g_ReportEventManagerVirtualTable();
+ReportEventManagerVirtualTable();
 ```
 
-Reading the virtual-table address is non-owning. Do not call or hook an entry until its exact selected-SDK index and ABI are verified. Use [`memory/hooks`](memory-hooks.md) for managed Detours hooks rather than writing the table directly.
+The virtual-table address is borrowed from the engine. A callable entry requires the exact selected-SDK index and ABI. [Managed hook lifecycle](memory-hooks.md)
 
 ## Address and lifecycle safety
 
-- A returned `Address` is a JavaScript `bigint`, never a `Number`, string, or wrapper object.
-- SourceJS owns no interface object. Never deallocate an interface address.
-- Records are point-in-time JavaScript metadata. Call `GetInterfaceRecord()` again when you need a fresh record.
-- Returned name arrays have own indexed data properties; records have own `Name`, `Available`, and `Address` data properties. Building these results does not invoke inherited setters.
-- Native C++ exceptions are translated into JavaScript errors at the callback boundary, not reported as an ordinary `null` lookup miss.
-- Call these synchronous metadata APIs on the game thread in the active SourceJS JavaScript context, never from request worker threads. They do not enqueue asynchronous requests, add locking for external callers, or extend native interface lifetimes.
-- Interface addresses borrow objects owned by the engine or game server. Connectivity metadata does not prove an object's layout, memory safety, or lifetime. After disconnect, the native registry is cleared; while a JavaScript context remains callable, fresh queries see an empty array or `null`, not updated retained records. Do not use saved addresses across SourceJS unload, engine shutdown, or a plugin reload that discards the runtime.
-- Prefer typed modules such as [`engines/server`](engines-server.md), [`events`](events.md), [`physics`](physics.md), [`cvars`](cvars.md), and [`filesystem`](filesystem.md). Raw addresses are for verified APIs not already exposed through a typed module.
+- `Address` is a `bigint` borrowing an interface from the engine or game server. Ownership stays with the native provider, which controls the object's lifetime.
+- Name arrays have own indexed data properties. Records have own `Name`, `Available`, and `Address` data properties. Result construction defines these properties directly, bypassing inherited setters.
+- C++ exceptions become JavaScript errors at the callback boundary. An ordinary lookup miss returns `null`.
+- Call these synchronous APIs from the active SourceJS context on the game thread. Validate the selected SDK's layout, ABI, and object lifetime before using an address.
+- Disconnect clears the native registry. While the context is still callable, fresh queries return an empty array or `null`. Previously returned objects retain their snapshot values. Discard saved addresses on SourceJS unload, engine shutdown, or a plugin reload that discards the runtime.
+- Use typed operations when available. [Engine server](engines-server.md) | [Events](events.md) | [Physics](physics.md) | [Cvars](cvars.md) | [Filesystem](filesystem.md)

@@ -3,6 +3,7 @@
 const g_Assert = require("node:assert/strict");
 const g_FileSystem = require("node:fs");
 const g_Path = require("node:path");
+const g_VM = require("node:vm");
 
 const g_strUsage = "Usage: node tools/smoke_entity_transmit_native_contracts.js [--help]";
 const g_vecArguments = process.argv.slice(2);
@@ -18,6 +19,9 @@ if (g_vecArguments.length !== 0) {
 
 const g_strBindingsPath = g_Path.join(__dirname, "..", "src", "sourcejs", "modules", "ModuleBindings.cpp");
 const g_strBindingsSource = g_FileSystem.readFileSync(g_strBindingsPath, "utf8").replace(/\r\n/g, "\n");
+const g_strTransmitPackagePath = g_Path.join(__dirname, "..", "packages", "sourcejs", "entities", "transmit.js");
+const g_KeyValueConstructorPattern = /\n\tEntityFactoryKeyValue::EntityFactoryKeyValue\(\) \{[\s\S]*?\n\t\}/;
+const g_strKeyValueVectorInitialization = "m_Vector.Init(0.0f, 0.0f, 0.0f);";
 
 let g_unNegativeRegressionCount = 0;
 
@@ -45,10 +49,12 @@ function VerifyFactoryContracts(strSource) {
 	g_Assert.ok(strKeyReader.includes("strKeyValueName.empty() || (strKeyValueName.find('\\0') != std::string::npos)"));
 	g_Assert.ok(strKeyReader.includes("if (FactoryKeyValue.m_strValue.find('\\0') != std::string::npos)"));
 	g_Assert.ok(strKeyReader.includes("EntityFactoryKeyValue FactoryKeyValue {};"));
-	g_Assert.ok(strKeyReader.includes("FactoryKeyValue.m_Vector.Init(0.0f, 0.0f, 0.0f);"), "Initialize SDK vector even for string/float records");
 	g_Assert.doesNotMatch(strKeyReader, /EntityFactoryKeyValueOut\.(m_strKey|m_Type|m_strValue|m_flValue|m_Vector)\s*=/);
 	g_Assert.equal(strKeyReader.split("EntityFactoryKeyValueOut = std::move(FactoryKeyValue);").length - 1, 3, "Commit each successful type");
 	g_Assert.doesNotMatch(strKeyReader, /GetFloatArgument\([^\n]*EntityFactoryKeyValueOut/);
+
+	const vecConstructorMatch = strSource.match(g_KeyValueConstructorPattern);
+	g_Assert.ok(vecConstructorMatch?.[0].includes(g_strKeyValueVectorInitialization), "Initialize SDK vector even for string/float records");
 
 	const strOptionsReader = ReadDefinition(strSource, "ReadEntityFactoryOptions");
 	g_Assert.ok(strOptionsReader.includes("MaybeHasDispatchSpawnOption = LocalOptions->HasOwnProperty(LocalContext, LocalDispatchSpawnOptionName);\n\t\tif (MaybeHasDispatchSpawnOption.IsNothing())"), "Stop failed option descriptor probe");
@@ -75,8 +81,15 @@ function VerifyFactoryContracts(strSource) {
 	g_Assert.ok(strResolver.includes("} catch (...) {\n\t\t\tif (EntityResolutionFailure.HasCaught()) {\n\t\t\t\tEntityResolutionFailure.ReThrow();\n\t\t\t}\n\n\t\t\tthrow;"));
 	g_Assert.ok(strOptionsReader.includes("auto const CommitOptions = [pbDispatchSpawnOut, &bDispatchSpawn, &LocalKeyValuesValueOut, &LocalKeyValuesValue]() -> bool {"));
 
-	for (const strFunctionName of ["CreateEntityByClassNameCallback", "CreateAndSpawnEntityByClassNameCallback"]) {
-		g_Assert.ok(ReadDefinition(strSource, strFunctionName).includes("strClassName.empty() || (strClassName.find('\\0') != std::string::npos)"));
+	const strFactoryCreation = ReadDefinition(strSource, "CreateEntityFromFactoryArguments");
+	g_Assert.ok(strFactoryCreation.includes("strClassName.empty() || (strClassName.find('\\0') != std::string::npos)"));
+	g_Assert.ok(strFactoryCreation.includes("const bool bAllowDispatchSpawn = !bAlwaysDispatchSpawn;"));
+	g_Assert.ok(strFactoryCreation.includes("if (bAlwaysDispatchSpawn || bDispatchSpawn) {"));
+
+	for (const [strFunctionName, bAlwaysDispatchSpawn] of [["CreateEntityByClassNameCallback", false], ["CreateAndSpawnEntityByClassNameCallback", true]]) {
+		const strDefinition = ReadDefinition(strSource, strFunctionName);
+		g_Assert.ok(strDefinition.includes("constexpr bool kAlwaysDispatchSpawn = " + bAlwaysDispatchSpawn + ";"));
+		g_Assert.ok(strDefinition.includes("CreateEntityFromFactoryArguments(CallbackInformation, kAlwaysDispatchSpawn, kOperationName, kUsageMessage);"));
 	}
 
 	g_Assert.ok(ReadDefinition(strSource, "GetEntityKeyValueCallback").includes("strKeyName.empty() || (strKeyName.find('\\0') != std::string::npos)"));
@@ -92,8 +105,7 @@ function VerifyFactoryContracts(strSource) {
 	g_Assert.ok(strGetter.indexOf("if (itValueTerminator") < strGetter.indexOf("MakeString(pIsolate, vecValueBuffer.data())"), "Bound native string before reading its terminator");
 
 	const strFunctionWriter = ReadDefinition(strSource, "SetEntityFactoryFunction");
-	g_Assert.ok(strFunctionWriter.includes("v8::Function::New(LocalContext, Callback, LocalRuntimeData).ToLocal(&LocalFunction)"));
-	g_Assert.ok(strFunctionWriter.includes("return SetRecordProperty(pIsolate, LocalContext, LocalEntityFactoriesObject, pszName, LocalFunction);"), "Create own factory functions");
+	g_Assert.ok(strFunctionWriter.includes("return SetRecordFunction(pIsolate, LocalContext, LocalEntityFactoriesObject, pszName, Callback, LocalRuntimeData);"), "Create own factory functions with their callback data");
 	g_Assert.doesNotMatch(strFunctionWriter, /SetValue\(|SetFunction\(/);
 
 	const strFactoryInstaller = ReadDefinition(strSource, "InstallEntityFactoriesFunctions");
@@ -137,12 +149,15 @@ function VerifyContracts(strSource) {
 	g_Assert.ok(strSetter.indexOf("ResolveEntityTransmitEdictFromValue(") < strSetter.indexOf("pEntityEdict->m_fStateFlags = nStateFlags;"), "Failed getter must precede mutation");
 	g_Assert.match(strSetter, /pEntityEdict->m_fStateFlags = nStateFlags;\n\t\tMarkEntityTransmitStateChanged\(pEntityEdict\);/);
 
+	const strRecordFunction = ReadDefinition(strSource, "SetRecordFunction");
+	g_Assert.ok(strRecordFunction.includes("v8::Local<v8::Function> LocalFunction {};"), "Initialize function handle");
+	g_Assert.match(strRecordFunction, /if \(!v8::Function::New\(LocalContext, Callback, LocalData\)\.ToLocal\(&LocalFunction\)\) \{\s*return false;/, "Preserve callback data and handle creation failure");
+	g_Assert.ok(strRecordFunction.includes("return SetRecordProperty(pIsolate, LocalContext, LocalObject, pszPropertyName, LocalFunction, PropertyNameType);"), "Install own function property");
+
 	const strInstaller = ReadDefinition(strSource, "InstallEntityConstants");
 	for (const strFunctionName of ["GetMaximumEntityCount", "GetEntityCount"]) {
-		const strLocalFunctionName = "Local" + strFunctionName + "Function";
-		g_Assert.ok(strInstaller.includes("v8::Local<v8::Function> " + strLocalFunctionName + " {};"), "Initialize function handle");
-		g_Assert.ok(strInstaller.includes("v8::Function::New(LocalContext, " + strFunctionName + "Callback, LocalRuntimeData).ToLocal(&" + strLocalFunctionName + ")"), "Preserve callback data and handle creation failure");
-		g_Assert.ok(strInstaller.includes('SetRecordProperty(pIsolate, LocalContext, LocalEntityConstants, "' + strFunctionName + '", ' + strLocalFunctionName + ")"), "Install own function property");
+		const strCall = 'SetRecordFunction(pIsolate, LocalContext, LocalEntityConstants, "' + strFunctionName + '", ' + strFunctionName + "Callback, LocalRuntimeData)";
+		g_Assert.ok(strInstaller.includes(strCall), "Install own function property with callback data");
 		g_Assert.ok(!strInstaller.includes('SetFunction(pIsolate, LocalContext, LocalEntityConstants, "' + strFunctionName + '"'), "Do not invoke inherited setter");
 	}
 
@@ -188,10 +203,13 @@ RejectMutation("Transmit resolver masked getter", g_strTransmitResolver, g_strTr
 RejectMutation("Transmit resolver pending C++ unwind", g_strTransmitResolver, g_strTransmitResolver.replace("if (EntityResolutionFailure.HasCaught()) {\n\t\t\t\tEntityResolutionFailure.ReThrow();\n\t\t\t}\n\n\t\t\tthrow;", "throw;"));
 
 for (const strFunctionName of ["GetMaximumEntityCount", "GetEntityCount"]) {
-	const strLocalFunctionName = "Local" + strFunctionName + "Function";
-	RejectMutation(strFunctionName + " inherited setter", 'SetRecordProperty(pIsolate, LocalContext, LocalEntityConstants, "' + strFunctionName + '", ' + strLocalFunctionName + ")", 'SetValue(pIsolate, LocalContext, LocalEntityConstants, "' + strFunctionName + '", ' + strLocalFunctionName + ")");
-	RejectMutation(strFunctionName + " lost callback data", "v8::Function::New(LocalContext, " + strFunctionName + "Callback, LocalRuntimeData).ToLocal(&" + strLocalFunctionName + ")", "v8::Function::New(LocalContext, " + strFunctionName + "Callback).ToLocal(&" + strLocalFunctionName + ")");
+	const strCall = 'SetRecordFunction(pIsolate, LocalContext, LocalEntityConstants, "' + strFunctionName + '", ' + strFunctionName + "Callback, LocalRuntimeData)";
+	RejectMutation(strFunctionName + " inherited setter", strCall, strCall.replace("SetRecordFunction", "SetFunction"));
+	RejectMutation(strFunctionName + " lost callback data", strCall, strCall.replace("LocalRuntimeData", "v8::Undefined(pIsolate)"));
 }
+
+const g_strCountRecordFunction = ReadDefinition(g_strBindingsSource, "SetRecordFunction");
+RejectMutation("Count function unchecked construction", g_strCountRecordFunction, g_strCountRecordFunction.replace("if (!v8::Function::New(", "if (v8::Function::New("));
 
 const g_strStateReader = ReadDefinition(g_strBindingsSource, "GetEntityTransmitStateFromValue");
 RejectMutation("Separated early return", g_strStateReader, g_strStateReader.replace("nTransmitStateOut = nTransmitState;\n\t\t\t\treturn true;", "nTransmitStateOut = nTransmitState;\n\n\t\t\t\treturn true;"));
@@ -213,7 +231,8 @@ for (const strComponent of ["X", "Y", "Z"]) {
 const g_strKeyReader = ReadDefinition(g_strBindingsSource, "GetEntityFactoryKeyValueFromValue");
 RejectMutation("Truncated KeyValue name", "strKeyValueName.empty() || (strKeyValueName.find('\\0') != std::string::npos)", "strKeyValueName.empty()");
 RejectMutation("Truncated KeyValue string", "if (FactoryKeyValue.m_strValue.find('\\0') != std::string::npos)", "if (false)");
-RejectMutation("Uninitialized SDK vector", g_strKeyReader, g_strKeyReader.replace("FactoryKeyValue.m_Vector.Init(0.0f, 0.0f, 0.0f);", ""));
+const g_strKeyValueConstructor = g_strBindingsSource.match(g_KeyValueConstructorPattern)[0];
+RejectMutation("Uninitialized SDK vector", g_strKeyValueConstructor, g_strKeyValueConstructor.replace(g_strKeyValueVectorInitialization, ""));
 RejectMutation("Partial record output", g_strKeyReader, g_strKeyReader.replace("FactoryKeyValue.m_strKey = strKeyValueName;", "EntityFactoryKeyValueOut.m_strKey = strKeyValueName;"));
 RejectMutation("Direct float output", g_strKeyReader, g_strKeyReader.replace("FactoryKeyValue.m_flValue)", "EntityFactoryKeyValueOut.m_flValue)"));
 
@@ -232,10 +251,10 @@ RejectMutation("Factory resolver missing catch", g_strFactoryResolver, g_strFact
 RejectMutation("Factory resolver masked getter", g_strFactoryResolver, g_strFactoryResolver.replace("EntityResolutionFailure.ReThrow();", "return false;"));
 RejectMutation("Factory resolver pending C++ unwind", g_strFactoryResolver, g_strFactoryResolver.replace("if (EntityResolutionFailure.HasCaught()) {\n\t\t\t\tEntityResolutionFailure.ReThrow();\n\t\t\t}\n\n\t\t\tthrow;", "throw;"));
 
-for (const strFunctionName of ["CreateEntityByClassNameCallback", "CreateAndSpawnEntityByClassNameCallback"]) {
-	const strDefinition = ReadDefinition(g_strBindingsSource, strFunctionName);
-	RejectMutation(strFunctionName + " truncated class name", strDefinition, strDefinition.replace("strClassName.empty() || (strClassName.find('\\0') != std::string::npos)", "strClassName.empty()"));
-}
+const g_strFactoryCreation = ReadDefinition(g_strBindingsSource, "CreateEntityFromFactoryArguments");
+RejectMutation("Factory truncated class name", g_strFactoryCreation, g_strFactoryCreation.replace("strClassName.empty() || (strClassName.find('\\0') != std::string::npos)", "strClassName.empty()"));
+RejectMutation("Factory allowed forbidden DispatchSpawn option", "const bool bAllowDispatchSpawn = !bAlwaysDispatchSpawn;", "const bool bAllowDispatchSpawn = true;");
+RejectMutation("Factory skipped mandatory spawn", "if (bAlwaysDispatchSpawn || bDispatchSpawn) {", "if (bDispatchSpawn) {");
 
 const g_strFactoryGetter = ReadDefinition(g_strBindingsSource, "GetEntityKeyValueCallback");
 RejectMutation("Getter truncated key", g_strFactoryGetter, g_strFactoryGetter.replace("strKeyName.empty() || (strKeyName.find('\\0') != std::string::npos)", "strKeyName.empty()"));
@@ -254,8 +273,8 @@ const g_strFactoryDeferredValueReadSetter = g_strFactorySetter.replace(g_strFact
 RejectMutation("Setter borrowed target before value getter", g_strFactorySetter, g_strFactoryDeferredValueReadSetter);
 
 const g_strFactoryFunctionWriter = ReadDefinition(g_strBindingsSource, "SetEntityFactoryFunction");
-RejectMutation("Inherited factory setter", g_strFactoryFunctionWriter, g_strFactoryFunctionWriter.replace("SetRecordProperty(", "SetValue("));
-RejectMutation("Lost factory callback data", g_strFactoryFunctionWriter, g_strFactoryFunctionWriter.replace("v8::Function::New(LocalContext, Callback, LocalRuntimeData)", "v8::Function::New(LocalContext, Callback)"));
+RejectMutation("Inherited factory setter", g_strFactoryFunctionWriter, g_strFactoryFunctionWriter.replace("SetRecordFunction(", "SetFunction("));
+RejectMutation("Lost factory callback data", g_strFactoryFunctionWriter, g_strFactoryFunctionWriter.replace("pszName, Callback, LocalRuntimeData);", "pszName, Callback, v8::Undefined(pIsolate));"));
 
 const g_strFactoryInstaller = ReadDefinition(g_strBindingsSource, "InstallEntityFactoriesFunctions");
 for (const strFunctionName of ["CreateEntityByClassName", "CreateAndSpawnEntityByClassName", "DispatchEntitySpawn", "SetEntityKeyValue", "GetEntityKeyValue", "FindEntityByHammerID"]) {
@@ -264,5 +283,65 @@ for (const strFunctionName of ["CreateEntityByClassName", "CreateAndSpawnEntityB
 
 const g_strDestroyInstaller = ReadDefinition(g_strBindingsSource, "InstallEntityFactoriesDestroyEntityByHammerIDFunction");
 RejectMutation("Legacy optional factory installation", g_strDestroyInstaller, g_strDestroyInstaller.replace("SetEntityFactoryFunction(", "SetFunction("));
+
+function VerifyTransmitPackageContracts() {
+	let RuntimeCallback = null;
+	let strRegisteredEventName = "";
+	const NativeListeners = {
+		AddListener(strEventName, Callback) {
+			strRegisteredEventName = strEventName;
+			RuntimeCallback = Callback;
+
+			return true;
+		},
+		RemoveListener(strEventName, Callback) {
+			if ((strEventName !== strRegisteredEventName) || (Callback !== RuntimeCallback)) {
+				return false;
+			}
+
+			RuntimeCallback = null;
+
+			return true;
+		},
+	};
+	const ModuleRecord = { exports: {} };
+	const strPackageSource = g_FileSystem.readFileSync(g_strTransmitPackagePath, "utf8");
+	const Context = {
+		module: ModuleRecord,
+		require(strModuleName) {
+			g_Assert.equal(strModuleName, "internal/runtime");
+
+			return {
+				GetModule(strName) {
+					return (strName === "listeners") ? NativeListeners : {};
+				},
+			};
+		},
+	};
+	g_VM.runInNewContext(strPackageSource, Context, { filename: g_strTransmitPackagePath });
+
+	const { AddTransmitHook } = ModuleRecord.exports;
+	g_Assert.throws(() => AddTransmitHook(null), (ErrorValue) => ErrorValue.name === "TypeError");
+	let vecReceived = [];
+	const Subscription = AddTransmitHook((Player, Entity) => {
+		vecReceived = [Player, Entity];
+
+		return false;
+	});
+	g_Assert.equal(strRegisteredEventName, "EntityTransmitHook");
+	g_Assert.equal(RuntimeCallback("OtherEvent", ""), true);
+	g_Assert.equal(RuntimeCallback("EntityTransmitHook", "invalid"), true);
+	g_Assert.equal(RuntimeCallback("EntityTransmitHook", JSON.stringify({ Arguments: [2, -1, 4, -2147483648] })), false);
+	g_Assert.equal(Object.isFrozen(vecReceived[0]), true);
+	g_Assert.equal(Object.isFrozen(vecReceived[1]), true);
+	g_Assert.deepEqual(vecReceived.map((Record) => ({ ...Record })), [
+		{ Handle: 4294967295, Index: 2, Networked: true },
+		{ Handle: 2147483648, Index: 4, Networked: true },
+	]);
+	g_Assert.equal(Subscription.Remove(), true);
+	g_Assert.equal(Subscription.Remove(), false);
+}
+
+VerifyTransmitPackageContracts();
 
 console.log("[smoke] Entity removal/transmit/factory source contracts and " + g_unNegativeRegressionCount + " negative regressions passed; native execution is a separate check");

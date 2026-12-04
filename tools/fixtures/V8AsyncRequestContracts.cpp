@@ -1,5 +1,13 @@
 
+// General
+#if defined(_WIN32)
+#include <Windows.h>
+#elif defined(__linux__)
+#include <pthread.h>
+#endif
+
 // C++
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +29,8 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -111,8 +121,12 @@ namespace v8 {
 		{
 		}
 
+		bool IsEmpty() const {
+			return m_Local.IsEmpty();
+		}
+
 		bool ToLocal(Local<T>* const pValueOut) const {
-			if (m_Local.IsEmpty()) {
+			if (IsEmpty()) {
 				return false;
 			}
 
@@ -284,6 +298,12 @@ namespace v8 {
 			return m_Local.IsEmpty();
 		}
 
+		bool operator==(Local<T> const LocalValue) const {
+			CheckGameThread();
+
+			return m_Local == LocalValue;
+		}
+
 	private:
 		Local<T> m_Local;
 	};
@@ -336,6 +356,12 @@ namespace SourceJS {
 		++GetTestState().m_unLogCount;
 	}
 
+	using fnFixtureExceptionLogger = void(*)(char const*, ...);
+
+	fnFixtureExceptionLogger GetExceptionLogger(v8::TryCatch const&) {
+		return LogError;
+	}
+
 	bool MakeRuntimeString(v8::Isolate*, std::string const& strText, v8::Local<v8::String>& LocalValueOut) {
 		CheckGameThread();
 
@@ -360,7 +386,7 @@ namespace SourceJS {
 		V8Runtime(V8Runtime const&) = delete;
 		V8Runtime& operator=(V8Runtime const&) = delete;
 
-		bool QueueAsyncRequest(v8::Local<v8::Function> LocalCallbackFunction, std::function<AsyncRequestResult()> const& Task, std::function<v8::MaybeLocal<v8::Value>(v8::Isolate*, v8::Local<v8::Context>, std::any const&)> const& ConvertResult);
+		bool QueueAsyncRequest(v8::Local<v8::Function> LocalCallbackFunction, std::function<AsyncRequestResult()> Task, std::function<v8::MaybeLocal<v8::Value>(v8::Isolate*, v8::Local<v8::Context>, std::any const&)> const& ConvertResult);
 		bool RunBlockingRequest(v8::Local<v8::Function> LocalCallbackFunction, std::function<AsyncRequestResult()> const& Task, std::function<v8::MaybeLocal<v8::Value>(v8::Isolate*, v8::Local<v8::Context>, std::any const&)> const& ConvertResult);
 		bool QueueAsyncTask(std::function<AsyncRequestResult()> const& Task);
 		bool RunRequestOnDedicatedThread(std::function<AsyncRequestResult()> const& Task, AsyncRequestResult& ResultOut);
@@ -380,12 +406,13 @@ namespace SourceJS {
 
 		static void ConsumeAsyncRequestResult(AsyncRequestRecord* const pRequestRecord);
 		static void RunBlockingAsyncRequest(AsyncRequestRecord* const pRequestRecord);
+		static void* RunAsyncRequestThread(void* pUserData) noexcept;
 		void RetireAsyncRequest(AsyncRequestRecord* const pRequestRecord);
 		void ReapAsyncRequests();
 		void RunAsyncRequest(AsyncRequestRecord* pRequestRecord);
 		void StopAsyncRequests();
 		void RemoveAsyncRequestsForContext(v8::Local<v8::Context> LocalContext);
-		bool QueueAsyncRequestRecord(std::uint64_t unRequestID, std::function<AsyncRequestResult()> const& Task);
+		bool QueueAsyncRequestRecord(std::uint64_t unRequestID, std::function<AsyncRequestResult()> Task);
 		bool DeliverAsyncRequest(AsyncRequestRecord* pCompletionRecord);
 		bool WaitForAsyncRequest(v8::Local<v8::Function> LocalCallbackFunction);
 		std::string FormatException(v8::TryCatch const& ExceptionTryCatch) const;
@@ -431,6 +458,23 @@ namespace SourceJS {
 		}
 
 		return "Simulated V8 exception.";
+	}
+
+	struct ProfilerScope {
+		ProfilerScope(std::string_view strvPluginName, std::string_view strvZoneName);
+	};
+
+	ProfilerScope::ProfilerScope(std::string_view const strvPluginName, std::string_view const strvZoneName) {
+		CheckGameThread();
+		Check(strvPluginName.empty() && (strvZoneName == "Async request pump"), "completion pump has a runtime profiling zone");
+	}
+
+	v8::MaybeLocal<v8::Value> CallProfiledFunction(V8Runtime const& Runtime, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Function> const LocalFunction, v8::Local<v8::Value> const LocalReceiver, const int nArgumentCount, v8::Local<v8::Value>* const pArguments, std::string_view const strvZoneName) {
+		CheckGameThread();
+		Check(Runtime.m_pIsolate && !LocalContext.IsEmpty() && (LocalReceiver == v8::Local<v8::Value>(LocalContext->Global())), "request profiling preserves the callback context and receiver");
+		Check((strvZoneName == "Blocking request callback") || (strvZoneName == "Async request callback"), "request delivery identifies the profiling zone");
+
+		return LocalFunction->Call(LocalContext, LocalReceiver, nArgumentCount, pArguments);
 	}
 } // namespace SourceJS
 
@@ -683,6 +727,56 @@ namespace {
 		WaitForCompletion(Runtime, 1);
 		Runtime.ProcessAsyncRequests();
 		Check(vecResults == std::vector<int> { 2, 3, 1 }, "slow request retains its callback and result");
+	}
+
+	class CopyCountedRequestTask {
+	public:
+		explicit CopyCountedRequestTask(std::size_t& unCopyCount);
+		CopyCountedRequestTask(CopyCountedRequestTask const& Other);
+		SourceJS::AsyncRequestResult operator()() const;
+
+	private:
+		std::size_t* m_punCopyCount;
+	};
+
+	CopyCountedRequestTask::CopyCountedRequestTask(std::size_t& unCopyCount) :
+		m_punCopyCount(&unCopyCount)
+	{
+	}
+
+	CopyCountedRequestTask::CopyCountedRequestTask(CopyCountedRequestTask const& Other) :
+		m_punCopyCount(Other.m_punCopyCount)
+	{
+		++*m_punCopyCount;
+	}
+
+	SourceJS::AsyncRequestResult CopyCountedRequestTask::operator()() const {
+		return MakeTaskResult(1);
+	}
+
+	void CheckAsyncTaskHandoff() {
+		std::size_t unCopyCount = 0;
+		std::function<SourceJS::AsyncRequestResult()> Task = CopyCountedRequestTask(unCopyCount);
+		unCopyCount = 0;
+
+		SourceJS::V8Runtime Runtime {};
+		v8::Value ResultValue {};
+		ResultValue.m_Kind = v8::ValueKind::Number;
+		auto const ConvertResult = [&ResultValue](v8::Isolate*, v8::Local<v8::Context>, std::any const& Value) -> v8::MaybeLocal<v8::Value> {
+			ResultValue.m_nNumber = std::any_cast<int>(Value);
+
+			return v8::Local<v8::Value>(&ResultValue);
+		};
+		std::size_t unDeliveries = 0;
+		v8::Function Callback {};
+		Callback.m_Callback = [&unDeliveries](v8::Local<v8::Value> const LocalError, v8::Local<v8::Value> const LocalResult) {
+			Check((LocalError->m_Kind == v8::ValueKind::Null) && (LocalResult->m_nNumber == 1), "moved task must preserve the worker result");
+			++unDeliveries;
+		};
+		v8::Local<v8::Function> const LocalCallback = v8::Local<v8::Function>(&Callback);
+		Check(Runtime.QueueAsyncRequest(LocalCallback, std::move(Task), ConvertResult), "move-owned task admitted");
+		Check(unCopyCount == 0, "move-owned task was copied during worker admission");
+		Check(Runtime.WaitForAsyncRequest(LocalCallback) && (unDeliveries == 1), "move-owned task delivered exactly once");
 	}
 
 	void CheckCompletionPumpBound() {
@@ -1117,6 +1211,89 @@ namespace {
 		Check(Observation.m_bDestroyed.load(), "shutdown joins cleanup only after the blocked destructor is released");
 	}
 
+#if defined(_WIN32) || defined(__linux__)
+	void CheckThreadExitDoesNotBlockPump() {
+		constexpr int kTimeoutSeconds = 2;
+
+		struct ThreadExitGate {
+			WorkerGate& m_Gate;
+
+			~ThreadExitGate() {
+				m_Gate.Enter();
+			}
+		};
+
+		SourceJS::V8Runtime Runtime {};
+		WorkerGate ExitGate {};
+		std::size_t unCallbacks = 0;
+		v8::Function Callback {};
+		Callback.m_Callback = [&unCallbacks](v8::Local<v8::Value>, v8::Local<v8::Value>) {
+			CheckGameThread();
+			++unCallbacks;
+		};
+
+		auto const ConvertResult = [](v8::Isolate* const pIsolate, v8::Local<v8::Context>, std::any const&) -> v8::MaybeLocal<v8::Value> {
+			return v8::Undefined(pIsolate);
+		};
+
+		// Start the helper before the gated TLS destructor can hold the Windows loader lock.
+		std::promise<void> ReleaserStarted {};
+		std::future<void> ReleaserStartedFuture = ReleaserStarted.get_future();
+		std::promise<void> FrameReturned {};
+		std::future<void> FrameReturnFuture = FrameReturned.get_future();
+		bool bFrameReturnedBeforeRelease = false;
+		std::thread ReleaseThread([&ExitGate, &ReleaserStarted, &FrameReturnFuture, &bFrameReturnedBeforeRelease, nTimeoutSeconds = kTimeoutSeconds]() {
+			ReleaserStarted.set_value();
+			ExitGate.WaitForEntry();
+			bFrameReturnedBeforeRelease = FrameReturnFuture.wait_for(std::chrono::seconds(nTimeoutSeconds)) == std::future_status::ready;
+			ExitGate.Release();
+		});
+		ReleaserStartedFuture.wait();
+
+		Check(Runtime.QueueAsyncRequest(v8::Local<v8::Function>(&Callback), [&ExitGate]() {
+			thread_local ThreadExitGate s_ThreadExitGate = { ExitGate };
+			Check(&s_ThreadExitGate.m_Gate == &ExitGate, "each worker owns its thread-exit gate");
+
+			return MakeTaskResult(1);
+		}, ConvertResult), "thread-exit test request accepted");
+		Check(Runtime.WaitForAsyncRequest(v8::Local<v8::Function>(&Callback)) && (unCallbacks == 1), "deliver the result while the worker still owns its thread state");
+		ExitGate.WaitForEntry();
+		Check((Runtime.m_lstRetiredAsyncRequests.size() == 1) && Runtime.m_lstRetiredAsyncRequests.front()->m_bCleanupComplete.load(), "native cleanup finished before thread exit");
+
+#if defined(__linux__)
+		constexpr std::size_t kExpectedCallbacks = 2;
+
+		Check(Runtime.QueueAsyncRequest(v8::Local<v8::Function>(&Callback), []() {
+			return MakeTaskResult(2);
+		}, ConvertResult), "accept an independent request while the earlier worker exits");
+		Check(Runtime.WaitForAsyncRequest(v8::Local<v8::Function>(&Callback)) && (unCallbacks == kExpectedCallbacks), "deliver the independent request");
+
+		std::chrono::steady_clock::time_point const IndependentDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(kTimeoutSeconds);
+		while ((Runtime.m_lstRetiredAsyncRequests.size() > 1) && (std::chrono::steady_clock::now() < IndependentDeadline)) {
+			Runtime.ProcessAsyncRequests();
+			std::this_thread::yield();
+		}
+#else
+		constexpr std::size_t kExpectedCallbacks = 1;
+#endif
+
+		Runtime.ProcessAsyncRequests();
+		const std::size_t unRetiredBeforeExit = Runtime.m_lstRetiredAsyncRequests.size();
+		FrameReturned.set_value();
+		ReleaseThread.join();
+		Check(bFrameReturnedBeforeRelease && (unRetiredBeforeExit == 1), "frame pump must retain the worker without waiting for thread-local destruction");
+
+		std::chrono::steady_clock::time_point const Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kTimeoutSeconds);
+		while (!Runtime.m_lstRetiredAsyncRequests.empty()) {
+			Runtime.ProcessAsyncRequests();
+			Check(std::chrono::steady_clock::now() < Deadline, "exited worker must be reaped by a later frame");
+			std::this_thread::yield();
+		}
+
+		Check(unCallbacks == kExpectedCallbacks, "worker reaping must not deliver another callback");
+	}
+#endif
+
 	void CheckRequestShutdown() {
 		SourceJS::V8Runtime Runtime {};
 		WorkerGate Gate {};
@@ -1155,6 +1332,7 @@ int main() {
 	CheckSelectedCompletionLinks();
 	CheckReentrantSelectedRequest();
 	CheckIndependentRequests();
+	CheckAsyncTaskHandoff();
 	CheckCompletionPumpBound();
 
 	for (auto const& bBlocking : { false, true }) {
@@ -1176,6 +1354,9 @@ int main() {
 
 	CheckCancelledTaskCaptureCleanup();
 	CheckSlowNativeCleanupDoesNotBlockPump();
+#if defined(_WIN32) || defined(__linux__)
+	CheckThreadExitDoesNotBlockPump();
+#endif
 	CheckRejectedAndCleanupRequests();
 	CheckContextCancellation();
 	CheckRequestShutdown();

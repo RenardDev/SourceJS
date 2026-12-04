@@ -24,8 +24,8 @@ const g_TranslationFiles = {
 	demo: {
 		DefaultLanguage: "fr",
 		Name: "demo",
-		Path: "resource/sourcejs/translations/demo.ini",
-		ServerPath: "resource/sourcejs/translations/demo_server.ini",
+		Path: "addons/sourcejs/translations/demo.ini",
+		ServerPath: "addons/sourcejs/translations/demo_server.ini",
 		Strings: {
 			Greeting: {
 				DefaultLanguage: "fr",
@@ -366,9 +366,9 @@ g_Assert.equal(g_GreetingStrings.Tokenized({ name: "SourceJS" }).GetString("en")
 g_Assert.equal(g_GreetingStrings.Address, undefined, "translations must not fabricate native addresses.");
 
 g_TranslationFiles.demo.Strings.Greeting.Languages.en = "Welcome {name}";
-g_TranslationFiles.demo.Path = "resource/sourcejs/translations/demo_updated.ini";
+g_TranslationFiles.demo.Path = "addons/sourcejs/translations/demo_updated.ini";
 g_Assert.equal(g_GreetingStrings.GetString("en", { name: "Ren" }), "Welcome Ren", "live phrase reread");
-g_Assert.equal(g_TranslationFileStrings.Path, "resource/sourcejs/translations/demo_updated.ini", "live file metadata reread");
+g_Assert.equal(g_TranslationFileStrings.Path, "addons/sourcejs/translations/demo_updated.ini", "live file metadata reread");
 g_Assert.throws(() => new TranslationStrings("demo", "Missing"), /not found/, "missing translation view must throw.");
 g_Assert.equal(g_GreetingStrings.GetString("unknown", { name: "Ren" }), "Welcome Ren", "unknown language falls back to the current default");
 g_Assert.equal(g_GreetingStrings.Has("unknown"), false, "exact language membership does not use fallback");

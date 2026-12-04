@@ -11,11 +11,13 @@ const { CommandFailure, GetFailureMessage, Phrase, Translate } = require("./tran
 
 const MAXIMUM_VOTE_CHOICES = 5;
 const g_unMapMenuTimeoutSeconds = 30;
+
 const g_mapSessions = new Map();
 
 function CloseMapMenu(unClientIndex) {
 	const Session = g_mapSessions.get(unClientIndex);
 	g_mapSessions.delete(unClientIndex);
+
 	Session?.Menu?.CloseMenu(unClientIndex);
 }
 
@@ -36,17 +38,17 @@ function CloseMapMenus() {
 }
 
 function CanUseMapMenu(unClientIndex, unUserID, Entry, GoBack) {
-	if ((unUserID <= 0) || (GetUserIDFromIndex(unClientIndex) !== unUserID) || !HasPermission(unClientIndex, "map") || !HasPermission(unClientIndex, Entry.Permission)) {
+	if ((unUserID <= 0) || (GetUserIDFromIndex(unClientIndex) !== unUserID)
+		|| !HasPermission(unClientIndex, "map") || !HasPermission(unClientIndex, Entry.Permission)) {
 		return false;
 	}
 
 	return (GoBack === null) ? Entry.Name === "map" : HasPermission(unClientIndex, "admin");
 }
 
-function ShowMapMenuPage(Session, bConfirm) {
+function ShowMapMenuPage(Session, bConfirm, vecMaps) {
 	const { Entry, Index: unClientIndex, UserID: unUserID, ReadMaps, GoBack, SelectedMaps: vecSelectedMaps } = Session;
 	const bVote = Entry.Name === "votemap";
-	const vecMaps = ReadMaps();
 	const vecOptions = [];
 
 	if (bConfirm) {
@@ -54,7 +56,8 @@ function ShowMapMenuPage(Session, bConfirm) {
 		vecOptions.push({ Text: Translate(unClientIndex, "Back", "Back to map choices"), Value: { Edit: true } });
 	} else {
 		if (bVote && (vecSelectedMaps.length > 0)) {
-			vecOptions.push({ Text: Translate(unClientIndex, "ReviewVote", "Review vote ({Count})", { Count: vecSelectedMaps.length }), Value: { Review: true } });
+			const strReviewText = Translate(unClientIndex, "ReviewVote", "Review vote ({Count})", { Count: vecSelectedMaps.length });
+			vecOptions.push({ Text: strReviewText, Value: { Review: true } });
 		}
 
 		if (!bVote || (vecSelectedMaps.length < MAXIMUM_VOTE_CHOICES)) {
@@ -73,15 +76,21 @@ function ShowMapMenuPage(Session, bConfirm) {
 	const strSelectedMaps = vecSelectedMaps.join(", ");
 	const strTitle = bConfirm
 		? Translate(unClientIndex, "ConfirmVote", "Confirm vote: {Maps}", { Maps: strSelectedMaps })
-		: (bVote ? `${Translate(unClientIndex, "ChooseMap", "Select maps")} (${vecSelectedMaps.length}/${MAXIMUM_VOTE_CHOICES})` : Translate(unClientIndex, "ChooseMap", "Select a map"));
+		: (bVote
+			? `${Translate(unClientIndex, "ChooseMap", "Select maps")} (${vecSelectedMaps.length}/${MAXIMUM_VOTE_CHOICES})`
+			: Translate(unClientIndex, "ChooseMap", "Select a map"));
 	const Options = {
 		InteractionCallback(unReceiverIndex, strInteraction, Item) {
 			if (unReceiverIndex === unClientIndex) {
-				PlayMenuSound(unReceiverIndex, ((strInteraction === "Select") && (Item?.Value?.Back || Item?.Value?.Edit)) ? "ExitBack" : strInteraction);
+				const bBackAction = (strInteraction === "Select") && (Item?.Value?.Back || Item?.Value?.Edit);
+				PlayMenuSound(unReceiverIndex, bBackAction ? "ExitBack" : strInteraction);
 			}
 		},
 		Title: strTitle,
-		Description: Translate(unClientIndex, "SelectOption", bConfirm ? "Review your choices before starting the ballot." : (bVote ? "Add maps, then review the ballot." : "Choose a map from the server rotation.")),
+		Description: Translate(
+			unClientIndex, "SelectOption",
+			bConfirm ? "Review your choices before starting the ballot."
+				: (bVote ? "Add maps, then review the ballot." : "Choose a map from the server rotation.")),
 		BackText: Translate(unClientIndex, "Previous", "Previous page"),
 		NextText: Translate(unClientIndex, "Next", "Next page"),
 		CloseText: Translate(unClientIndex, "Close", "Close map menu"),
@@ -105,6 +114,7 @@ function ShowMapMenuPage(Session, bConfirm) {
 				}
 
 				const vecCurrentMaps = ReadMaps();
+
 				if (Choice.Review || Choice.Edit || (bVote && Choice.Map)) {
 					if (Choice.Map && !vecCurrentMaps.includes(Choice.Map)) {
 						throw CommandFailure("InvalidMap", "A selected map is no longer available in the map cycle.");
@@ -115,7 +125,7 @@ function ShowMapMenuPage(Session, bConfirm) {
 					}
 
 					const bReview = Choice.Review || (!Choice.Edit && (vecSelectedMaps.length === MAXIMUM_VOTE_CHOICES));
-					ShowMapMenuPage({ ...Session, Menu: null }, bReview);
+					ShowMapMenuPage({ ...Session, Menu: null }, bReview, vecCurrentMaps);
 					return;
 				}
 
@@ -156,7 +166,14 @@ function ShowMapMenuPage(Session, bConfirm) {
 			throw CommandFailure("MenuUnavailable", "This game could not display the map menu. Use the console command instead.");
 		}
 	} catch (Failure) {
-		CloseMapMenu(unClientIndex);
+		if (g_mapSessions.get(unClientIndex) === Session) {
+			try {
+				CloseMapMenu(unClientIndex);
+			} catch (CleanupFailure) {
+				throw new AggregateError([Failure, CleanupFailure], "Map menu delivery and cleanup failed.");
+			}
+		}
+
 		throw Failure;
 	}
 }
@@ -168,11 +185,21 @@ function ShowMapMenu(unClientIndex, unUserID, Entry, ReadMaps, GoBack = null) {
 
 	CloseMapMenu(unClientIndex);
 
-	if (ReadMaps().length === 0) {
+	const vecMaps = ReadMaps();
+	if (vecMaps.length === 0) {
 		throw CommandFailure("NoMaps", "The map cycle has no available maps.");
 	}
 
-	ShowMapMenuPage({ Entry, Index: unClientIndex, UserID: unUserID, ReadMaps, GoBack, SelectedMaps: [], Menu: null }, false);
+	const Session = {
+		Entry,
+		Index: unClientIndex,
+		UserID: unUserID,
+		ReadMaps,
+		GoBack,
+		SelectedMaps: [],
+		Menu: null,
+	};
+	ShowMapMenuPage(Session, false, vecMaps);
 }
 
 module.exports = { MAXIMUM_VOTE_CHOICES, CloseMapMenu, CloseMapMenus, ShowMapMenu };

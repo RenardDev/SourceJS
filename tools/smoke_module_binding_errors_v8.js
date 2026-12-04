@@ -39,7 +39,7 @@
 // --client-records-only selects Current and client/statistics own-property initializer controls.
 // --server-records-only selects Current and IServer own-method initializer controls.
 // --player-records-only selects base-entity-present/absent profiles and Player own-method controls.
-// --entity-records-only selects base-entity-present/absent profiles and entity/missing-ConVar construction controls.
+// --entity-records-only selects base-entity-present/absent profiles and entity, collection and missing-ConVar construction controls.
 // --core-records-only selects Current and command/core own-record, native-require, and version-query controls.
 // --entity-hook-options-only selects Current and two own-field construction controls; borrowed-options checks remain active.
 // --binding-records-only selects modern/legacy native installers; only the SDK command-limit query is adapted.
@@ -225,21 +225,31 @@ const g_strFaultAdapter = [
 	"",
 	"",
 ].join("\n");
-const g_strMakeString = [GetDefinition("MakeString", "v8::Isolate\\* const pIsolate, char const\\* const pszValue"), GetDefinition("MakeString", "v8::Isolate\\* const pIsolate, std::string const& strValue")].map(strDefinition => strDefinition.replace(" {\n", " {\n" + g_strFaultAdapter)).join("\n\n");
+const g_strMakeString = [GetDefinition("MakeString", "v8::Isolate\\* const pIsolate, char const\\* const pszValue, const v8::NewStringType StringType = v8::NewStringType::kNormal"), GetDefinition("MakeString", "v8::Isolate\\* const pIsolate, std::string const& strValue")].map(strDefinition => strDefinition.replace(" {\n", " {\n" + g_strFaultAdapter)).join("\n\n");
 const g_strThrowError = GetDefinition("ThrowError");
 const g_strThrowTypeError = GetDefinition("ThrowTypeError");
 const g_strConverters = ["GetNumberArgument", "IsValueNullish", "GetFloatArgument", "OptionalFloatFromArray", "OptionalFloatFromObject", "VectorComponentFromObject", "GetVectorFromValue"].map(strName => GetDefinition(strName)).join("\n\n");
 const g_strRequiredVector = GetDefinition("RequireVectorFromValue");
 const g_strEntityRecordProperty = GetDefinition("CreateEntityRecordProperty").replace(" {\n", " {\n" + ["\t\t\t// Controlled last-property failure; not allocator/OOM emulation.", "\t\t\tif (g_bFixtureEntityRecordPropertyFailure && pIsolate && pszName && ((std::strcmp(pszName, \"ClassName\") == 0) || (std::strcmp(pszName, \"Valid\") == 0))) {", "\t\t\t\tpIsolate->ThrowException(v8::False(pIsolate));", "\t\t\t\treturn false;", "\t\t\t}", "", ""].join("\n"));
 const g_strBooleanSetter = GetDefinition("SetBoolean");
-const g_strSetters = ["SetValue", "SetString", "SetInteger", "SetFunction"].map(strName => GetDefinition(strName)).join("\n\n") + "\n\n" + g_strEntityRecordProperty;
+const g_strSetValue = GetDefinition("SetValue");
+const g_strSetters = [g_strSetValue, ...["SetString", "SetInteger", "SetFunction"].map(strName => GetDefinition(strName)), g_strEntityRecordProperty].join("\n\n");
 const g_strEntityRecordFailureTail = "\n\t\t\t\treturn {};\n\t\t\t}\n\n\t\t\treturn LocalObject;\n\t\t}";
 const g_strHandleRecord = GetDefinition("MakeEntityBaseHandleObject");
 const g_strAddressRecord = GetDefinition("MakeEntityAddressObject");
 const g_strValueToString = GetDefinition("ValueToString");
 const g_vecCallbackNames = ["PlayerGiveNamedItemMethodCallback", "GiveNamedItemCallback", "GiveNamedItemEntityIndexCallback", "EntitySlayMethodCallback", "EntityCallInputMethodCallback", "CallEntityInputCallback", "EntityRemoveMethodCallback", "PlayerExecuteClientCommandMethodCallback", "PlayerSlayMethodCallback", "PlayerSayMethodCallback", "PlayerSayTeamMethodCallback"];
-const g_strCallbacks = [GetDefinition("CallEntityInputByIndex"), ...g_vecCallbackNames.map(strName => GetDefinition(strName))].join("\n\n");
-const g_strPlayerIndexHelpers = ["GetIntegerFromValue", "GetObjectIndex", "GetValueIndex", "ReadEntityIndex"].map(strName => GetDefinition(strName)).join("\n\n") + "\n\n" + GetDefinition("ReadEntityIndex", "v8::FunctionCallbackInfo[^\\n]*");
+const g_strCallbacks = [
+	"\t\t" + GetFixtureConstants(g_strSource, ["kModuleGiveNamedItemArgumentIndex"]).trimStart(),
+	GetDefinition("ReadGiveNamedItemPlayerIndex"),
+	GetDefinition("CallEntityInputByIndex"),
+	...g_vecCallbackNames.map(strName => GetDefinition(strName)),
+].join("\n\n");
+const g_strPlayerIndexHelpers = [
+	"\t\t" + GetFixtureConstants(g_strSource, ["kInvalidObjectIndex"]).trimStart(),
+	...["GetIntegerFromValue", "GetObjectIndex", "GetValueIndex", "ReadEntityIndex"].map(strName => GetDefinition(strName)),
+	GetDefinition("ReadEntityIndex", "v8::FunctionCallbackInfo[^\\n]*"),
+].join("\n\n");
 g_Assert.match(GetDefinition("ReadEntityIndex"), /^\t\tbool ReadEntityIndex\(v8::Isolate\*/);
 const g_vecClientCallbackNames = ["DisconnectCurrentIServerClientCallback", "ExecuteIServerClientStringCommandCallback", "PrintToIServerClientConsoleCallback", "GetIServerClientUserSettingCallback", "SetIServerClientNetworkRateCallback", "SetIServerClientUpdateRateCallback"];
 g_Assert.match(g_strSource, /\n\t\ttemplate <typename TClient>\r?\n\t\tvoid DisconnectClient\(/, "Preserve the actual client template declaration.");
@@ -285,13 +295,14 @@ const g_strClientHelpers = [
 const g_vecServerFamilies = ["Number", "Boolean", "String"];
 const g_vecServerCallbackNames = ["GetIServerClientCallback", "GetIServerNetworkStatisticsCallback", "SetIServerPasswordCallback", "SetIServerPausedCallback", "SetIServerTimescaleCallback", "DisconnectIServerClientCallback"];
 const g_strServerHelpers = [
+	"\t\t" + GetFixtureConstants(g_strSource, ["kDefaultPlayerKickMessage"]).trimStart(),
 	...["GetIServerUDPPort", "GetIServerTimescale", "GetIServerReplayState", "SetIServerTimescale"].map(strName => GetServerTemplateDefinition(strName)),
 	...["RequireIServer", "GetIServerFromValue", "RequireIServerFromThis"].map(strName => GetDefinition(strName)),
 	...g_vecServerFamilies.map(strFamily => GetEnumerationDefinition("IServer" + strFamily + "Operation") + "\n\n" + GetDefinition("GetIServer" + strFamily + "Callback")),
 	...g_vecServerCallbackNames.map(strName => GetDefinition(strName)),
 	...["MakeEngineServerObject", "GetEngineServerCallback", "GetEngineServerFromAddressCallback", "MakeSafePlayerKickCommandReason", "PlayerKickMethodCallback"].map(strName => GetDefinition(strName)),
 ].join("\n\n");
-const g_vecPlayerCallbackNames = ["PlayerBanMethodCallback", "PlayerChangeTeamMethodCallback", "SetPlayerNameCallback", "SendClientCommandCallback", "SayCallback", "SayToTeamCallback"];
+const g_vecPlayerCallbackNames = ["PlayerBanMethodCallback", "PlayerChangeTeamMethodCallback", "SetPlayerNameCallback", "SendClientCommandCallback", "DispatchPlayerChatCommand", "SayCallback", "SayToTeamCallback"];
 const g_vecAnyTeamMatches = g_strSource.match(/^\t\tconstexpr int kAnyTeamIndex = -1;$/gm);
 g_Assert.equal(g_vecAnyTeamMatches?.length, 1, "Preserve the actual team sentinel.");
 const g_strPlayerHelpers = [
@@ -303,6 +314,7 @@ const g_strPlayerHelpers = [
 	GetDefinition("PlayerIgniteMethodCallback"),
 	GetDefinition("MakeVectorObject"),
 	GetEnumerationDefinition("PlayerLiveProperty"),
+	GetFixtureConstants(g_strSource, ["kPlayerLivePropertyStride", "kEncodedPlayerIndexOffset"]).replace(/^\t/gm, ""),
 	GetDefinition("PlayerGetLivePropertyCallback"),
 ].join("\n\n");
 const g_vecPlayerQueryProbes = [
@@ -315,12 +327,47 @@ const g_vecPlayerQueryProbes = [
 	{ Name: "IsPlayerFakeClientCallback", Operation: "players.IsFakeClient()" },
 	{ Name: "IsPlayerDeadCallback", Operation: "players.IsDead()" },
 ];
+const g_vecEntityMethodTables = [...g_strSource.matchAll(/^\t\tstruct EntityRecordMethodBinding \{\n[\s\S]*?^\t\tusing EntityRecordMethodNames = [^\n]+;$/gm)];
+g_Assert.equal(g_vecEntityMethodTables.length, 1, "Extract the actual entity method bindings and key array type.");
+const g_vecPlayerMethodTables = [...g_strSource.matchAll(/^\t\tstruct PlayerRecordMethodBinding \{\n[\s\S]*?^\t\tusing PlayerRecordMethodNames = [^\n]+;$/gm)];
+g_Assert.equal(g_vecPlayerMethodTables.length, 1, "Extract the actual player method bindings and key array type.");
+
+const g_vecWeaponEntityClassPrefixes = g_strSource.match(/^\t\tconstexpr std::string_view kWeaponEntityClassPrefix = [^\n]+;$/gm);
+g_Assert.equal(g_vecWeaponEntityClassPrefixes?.length, 1, "Extract the actual weapon entity class prefix.");
+
+const g_strInstallLiveRecordMethods = GetDefinition("InstallLiveRecordMethods");
+const g_strOwnRecordMethodAssignment = "LocalObject->CreateDataProperty(LocalContext, LocalName, LocalValue).FromMaybe(false)";
+const g_strIsEntityRecordMethod = "std::is_same_v<std::remove_cvref_t<decltype(MethodBinding)>, EntityRecordMethodBinding>";
+const g_mapLiveRecordTemplates = new Map([
+	["MaterializeLiveRecordMethod", "\t\ttemplate <auto& arrMethodBindings>\n"],
+	["InstallLiveRecordMethods", "\t\ttemplate <auto& arrMethodBindings, typename TDeferMethod>\n"],
+	["BuildLiveRecordFromBlueprint", "\t\ttemplate <typename TBuildRecord>\n"],
+]);
+
 const g_strPlayerProperties = [
+	...g_vecWeaponEntityClassPrefixes,
 	"#if defined(SOURCEJS_HAS_BASE_ENTITY) && (defined(_WIN32) || defined(__linux__))\n" + ["PlayerAddVelocityMethodCallback", "PlayerGetEyeAnglesMethodCallback", "PlayerTeleportMethodCallback"].map(strName => GetDefinition(strName)).join("\n\n") + "\n#endif",
+	"\t\t" + GetFixtureConstants(g_strSource, ["kUnavailableEntityIndex"]).trimStart(),
 	...["MakeEntityEdictObject", "MakeEntityBaseEntityObject", "MakeEntityEdictValue", "MakeEntityBaseEntityValue", "MakeEntityAddressValue", "MakeEntityBaseHandleValue"].map(strName => GetDefinition(strName)),
 	GetEnumerationDefinition("EntityLiveProperty"),
-	...["IsWeaponClassName", "GetWeaponNameFromClassName", "GetEntityLivePropertyCallback", "SetEntityLivePropertyCallback", "InstallEntityLiveProperty", "MakeEntityObject", "NormalizeWeaponClassName", "MakeWeaponObject", "PlayerSetLiveProperty", "InstallPlayerLiveProperty", "MakePlayerObject", "RequirePlayerInformationArgument"].map(strName => {
+	GetFixtureConstants(g_strSource, ["kEntityLivePropertyStride", "kEncodedEntityIndexOffset"]).replace(/^\t/gm, ""),
+	GetEnumerationDefinition("LiveRecordMode"),
+	GetEnumerationDefinition("LiveRecordContextSlot"),
+	g_vecEntityMethodTables[0][0],
+	g_vecPlayerMethodTables[0][0],
+	...["IsWeaponClassName", "GetWeaponNameFromClassName", "GetEntityLivePropertyCallback", "SetEntityLivePropertyCallback", "InstallEntityLiveProperty", "MakeEntityRecordMethodNames", "MaterializeLiveRecordMethod", "InstallLiveRecordMethods", "BuildEntityObject", "MakeEntityObject", "NormalizeWeaponClassName", "MakeWeaponObject", "PlayerSetLiveProperty", "InstallPlayerLiveProperty", "MakePlayerRecordMethodNames", "BuildPlayerObject", "GetOrCreateLiveRecordBlueprintCache", "BuildLiveRecordFromBlueprint", "CanCachePlayerBlueprint", "MakePlayerObject", "MakeBulkEntityObject", "RequirePlayerInformationArgument"].map(strName => {
 		const strDefinition = GetDefinition(strName);
+		const strTemplate = g_mapLiveRecordTemplates.get(strName);
+		if (strTemplate !== undefined) {
+			g_Assert(g_strSource.includes(strTemplate + strDefinition), "Preserve the actual live record builder template.");
+
+			return strTemplate + strDefinition;
+		}
+
+		if (strName === "MakeBulkEntityObject") {
+			return ReplaceOnce(strDefinition, "nEntityIndex >= MAX_EDICTS", "nEntityIndex >= kFixtureMaximumEntityCount");
+		}
+
 		if (strName !== "MakeWeaponObject") {
 			return strDefinition;
 		}
@@ -328,6 +375,7 @@ const g_strPlayerProperties = [
 		// Explicit fixture-only state change, not an inherited setter or production callback boundary.
 		return ReplaceOnce(strDefinition, "v8::Local<v8::Object> const LocalWeaponObject = MakeEntityObject(pIsolate, LocalContext, nEntityIndex);", "RunFixtureWeaponConstructionHook(nEntityIndex);\n\n\t\t\tv8::Local<v8::Object> const LocalWeaponObject = MakeEntityObject(pIsolate, LocalContext, nEntityIndex);");
 	}),
+	GetDefinition("MakePlayerCommandSnapshot"),
 	...g_vecPlayerQueryProbes.map(Probe => GetDefinition(Probe.Name)),
 ].join("\n\n");
 const g_strWeaponDictionaryHelpers = ["GetWeaponClassName", "IsWeaponEdict", "CollectWeaponIndexes", "GetAllWeaponsDictionaryCallback"].map(strName => GetDefinition(strName)).join("\n\n");
@@ -377,7 +425,7 @@ const g_vecControlledCVarFlagDefinitions = [
 	["FCVAR_CLIENTCMD_CAN_EXECUTE", "0x200000"],
 ];
 
-const g_strCVarEnumeration = GetDefinition("CVarsAppendList");
+const g_strCVarEnumeration = GetDefinition("AppendConCommandBaseRecords");
 const g_strCVarTemplate = "\t\ttemplate <typename TCVar>\n";
 g_Assert(g_strSource.includes(g_strCVarTemplate + g_strCVarEnumeration), "Preserve actual ICvar enumeration template.");
 const g_vecCVarLookupCallbacks = ["FindConVarCallback", "DoesConVarExistCallback"];
@@ -391,18 +439,22 @@ const g_vecCVarOperationCallbacks = ["GetConVarCallback", "RequireConVarCallback
 const g_vecCreatedStorageMatches = [...g_strSource.matchAll(/^\t\tstruct CreatedConVarStorage \{[\s\S]*?\n\t\t};/gm)];
 g_Assert.equal(g_vecCreatedStorageMatches.length, 1, "Extract the current ConVar backing-storage record.");
 const g_strCreatedStorage = "#if defined(SOURCEJS_HAS_CONVAR_CREATION)\n" + [g_vecCreatedStorageMatches[0][0], GetDefinition("GetCreatedConVars"), GetCVarOperationDefinition("CreateOrRegisterOwnedConVar"), GetCVarOperationDefinition("UnregisterCreatedConVars")].join("\n\n") + "\n#endif";
-const g_strCVarOperations = ["GetConVarCallback", "CVarsRequireConVarFromArguments", "RequireConVarCallback", "GetConVarIntegerCallback", "GetConVarFloatCallback", "GetConVarBooleanCallback", "ReadConVarString", "SetConVarCallback", "RevertConVarToDefaultCallback", "CVarsRequireConCommandBaseFromArguments", "SetConVarFlagsCallback", "AddConVarFlagsCallback", "RemoveConVarFlagsCallback"].map(strName => GetCVarOperationDefinition(strName)).join("\n\n") + "\n\n" + g_strCreatedStorage + "\n\n" + GetCVarOperationDefinition("CreateConVarCallback");
-const g_vecCVarPublicAndTagCallbacks = ["SetConVarPublicCallback", "IsConVarPublicCallback", "FindPublicConVarCallback", "GetConVarNumericConstantCallback", "GetConVarObjectConstantCallback", "GetConVarFlagConstantCallback", "GetPublicConVarConstantCallback", "GetServerTagsStringCallback", "SetServerTagsStringCallback", "GetServerTagsCallback"];
+const g_strCVarOperations = ["GetConVarCallback", "RequireConVarFromArguments", "RequireConVarCallback", "GetConVarIntegerCallback", "GetConVarFloatCallback", "GetConVarBooleanCallback", "ReadConVarString", "SetConVarCallback", "RevertConVarToDefaultCallback", "RequireConCommandBaseFromArguments", "ReadConCommandFlagsArguments", "SetConVarFlagsCallback", "AddConVarFlagsCallback", "RemoveConVarFlagsCallback"].map(strName => GetCVarOperationDefinition(strName)).join("\n\n") + "\n\n" + g_strCreatedStorage + "\n\n" + GetCVarOperationDefinition("CreateConVarCallback");
+const g_vecCVarPublicAndTagCallbacks = ["SetConVarPublicCallback", "IsConVarPublicCallback", "FindPublicConVarCallback", "GetConVarNumericConstantCallback", "GetConVarObjectConstantCallback", "GetConVarFlagConstantCallback", "GetPublicConVarConstantCallback", "GetServerTagsStringCallback", "SetServerTagsStringCallback", "GetServerTagsCallback", "AddServerTagCallback", "RemoveServerTagCallback"];
 // Preserve actual dependency order; the four constant dispatch leaves are adapters.
-const g_strCVarPublicAndTagHelpers = ["SetConVarPublicCallback", "IsConVarPublicCallback", "FindPublicConVarCallback", "GetConVarNumericConstantCallback", "GetConVarObjectConstantCallback", "GetConVarFlagConstantCallback", "GetPublicConVarConstantCallback", "InstallCVarFlagConstants", "GetSVTagsConVar", "TrimTag", "SplitTags", "JoinTags", "HasTag", "GetServerTagsStringCallback", "SetServerTagsStringCallback", "GetServerTagsCallback"].map(strName => GetDefinition(strName)).join("\n\n");
-const g_strEventResourceHelpers = ["IsEventVariableType", "RequireEventVariableType", "GetEventVariableTypeFromValue", "GetObjectValue", "RequireEventStringFromValue", "RequireEventObjectFromValue", "GetEventVariableTypeFromDefinition", "AppendEscapedResourceString", "MakeEventResourceLine", "BuildEventResourceText"].map(strName => {
+const g_strCVarPublicAndTagHelpers = ["SetConVarPublicCallback", "IsConVarPublicCallback", "FindPublicConVarCallback", "GetConVarNumericConstantCallback", "GetConVarObjectConstantCallback", "GetConVarFlagConstantCallback", "GetPublicConVarConstantCallback", "InstallCVarFlagConstants", "GetSVTagsConVar", "TrimTag", "HasTag", "SplitTags", "JoinTags", "GetServerTagsStringCallback", "SetServerTagsStringCallback", "GetServerTagsCallback", "AddServerTagCallback", "RemoveServerTagCallback"].map(strName => GetDefinition(strName)).join("\n\n");
+const g_vecEventVariableTypeMatches = [...g_strSource.matchAll(/^\t\tconstexpr std::array<char const\*, \d+> kEventVariableTypes \{[\s\S]*?\n\t\t\};/gm)];
+g_Assert.equal(g_vecEventVariableTypeMatches.length, 1, "Extract the current event-variable type table.");
+
+const g_vecEventResourceHelperNames = ["IsEventVariableType", "RequireEventVariableType", "GetEventVariableTypeFromValue", "GetObjectValue", "RequireEventStringFromValue", "RequireEventObjectFromValue", "GetEventVariableTypeFromDefinition", "AppendEscapedResourceString", "MakeEventResourceLine", "BuildEventResourceText"];
+const g_strEventResourceHelpers = [g_vecEventVariableTypeMatches[0][0], ...g_vecEventResourceHelperNames.map(strName => {
 	const strDefinition = GetDefinition(strName);
 	if (strName === "RequireEventStringFromValue") {
 		return ReplaceOnce(strDefinition, "char const* const pszValue = *UTF8Value;", "char const* const pszValue = ReadFixtureEventUTF8Value(pIsolate, *UTF8Value);");
 	}
 
 	return strDefinition;
-}).join("\n\n");
+})].join("\n\n");
 const g_vecPayloadCallbackNames = ["GetGameEventManagerAddressCallback", "GetFireEventHookOptionsCallback", "GetEventAddressCallback", "GetEventNameCallback", "GetEventInformationCallback", "IsEventEmptyCallback", "GetEventBooleanCallback", "GetEventIntegerCallback"];
 const g_vecDirectEventCallbacks = [
 	{ Name: "GetEventUInt64Callback", Operation: "GetUInt64", Template: true },
@@ -448,6 +500,7 @@ const g_strGameEventPayloadHelpers = [
 	GetDefinition("MakeCustomEventPayload"),
 	GetDefinition("MakeEventVariableObject"),
 	GetDefinition("MakeEventVariableArray"),
+	GetDefinition("ReadOptionalEventObject"),
 	...g_vecResourceEventCallbackNames.map(strName => ReplaceOnce(GetDefinition(strName), ") try {\n", ") try {\n\t\t\tEnterFixtureEventCallback(CallbackInformation.GetIsolate());\n")),
 ].join("\n\n");
 const g_vecPlayerCollectionCallbacks = ["GetPlayerCallback", "GetAllPlayersCallback", "GetHumanPlayersCallback", "GetBotPlayersCallback", "GetPlayersByTeamCallback", "GetTeamNumberCallback", "GetTeamNameCallback"];
@@ -574,12 +627,17 @@ function GetEntityClassDictionaryCallbackDefinition(strName) {
 	return ReplaceOnce(GetDefinition(strName), ") try {\n", ") try {\n\t\t\tEnterFixtureEventCallback(CallbackInformation.GetIsolate());\n");
 }
 
+const g_vecRepresentationConversionConstants = [...g_strSource.matchAll(/^\t\tconstexpr int kRepresentationConversion(?:SourceBitOffset|ValueMask) = [^;]+;/gm)].map(Match => Match[0]);
+g_Assert.equal(g_vecRepresentationConversionConstants.length, 2, "Extract the shared entity and player representation encoding.");
+
 const g_strEntityClassDictionaryHelpers = [
+	GetDefinition("RequireEntityClassNameArgument"),
 	GetDefinition("CollectEntityIndices"),
 	GetDefinition("MakeEntityArrayFromIndices"),
 	GetDefinition("ContainsString"),
 	GetDefinition("MakeEntityClassNameArray"),
 	GetEnumerationDefinition("EntityHelperValue"),
+	...g_vecRepresentationConversionConstants,
 	GetDefinition("GetEntityHelperConversionCode"),
 	GetDefinition("GetEntityHelperValueName"),
 	GetDefinition("GetEntityHelperUnsignedHandleFromValue"),
@@ -591,6 +649,8 @@ const g_strRecipientDictionaryVoiceHelpers = [
 	GetDefinition("CollectRecipientEntityIndicesFromArray"),
 	GetDefinition("CollectRecipientEntityIndicesFromValue"),
 	GetDefinition("MakeRecipientFilterObject"),
+	GetDefinition("SetRecipientFilterFromPlayers"),
+	GetDefinition("SetRecipientFilterFromValue"),
 	GetDefinition("GetVoiceServerInterface"),
 	GetDefinition("RequireVoiceServer"),
 	GetDefinition("ValidateVoicePlayerIndices"),
@@ -676,6 +736,7 @@ const g_strPlayerIdentityHelpers = [
 	GetDefinition("RequireEngineServer"),
 	GetDefinition("GetClientConVarValue", "IVEngineServer\\* const pEngineServer, [^\\n]*"),
 	ReplaceOnce(GetDefinition("RequirePlayerInformationFromIndex"), "RequirePlayerInformationFromIndex(", "RequireFixturePlayerInformationFromIndex("),
+	ReplaceOnce(GetDefinition("RequireConnectedHumanPlayerEngineServer"), "RequirePlayerInformationFromIndex(", "RequireFixturePlayerInformationFromIndex("),
 	GetEnumerationDefinition("PlayerHelperValue"),
 	GetDefinition("GetPlayerHelperConversionCode"),
 	GetDefinition("GetPlayerEntityIndexFromHelperConversionValue"),
@@ -731,6 +792,7 @@ const g_strFactoryCallbacks = [
 	ReplaceOnce(GetDefinition("ResolveEntityFactoryBaseEntityFromValue"), "GetEntityFactoryBaseEntityFromValue(pIsolate, LocalContext, LocalEntityValue)", "GetFixtureFactoryBaseEntityValue(pIsolate, LocalContext, LocalEntityValue)"),
 	GetDefinition("ReadEntityFactoryOptions"),
 	GetDefinition("MakeEntityValueFromBaseEntity"),
+	GetDefinition("CreateEntityFromFactoryArguments"),
 	...g_vecFactoryCallbacks.map(strName => ReplaceOnce(GetDefinition(strName), ") try {\n", ") try {\n\t\t\tEnterFixtureEventCallback(CallbackInformation.GetIsolate());\n")),
 	"\t\ttemplate <typename TServerTools>\n" + ReplaceOnce(GetDefinition("DestroyEntityByHammerIDCallback"), ") try {\n", ") try {\n\t\t\tEnterFixtureEventCallback(CallbackInformation.GetIsolate());\n"),
 	"#undef VSERVERTOOLS_INTERFACE_VERSION\n#endif // !SOURCEJS_FIXTURE_OLD_CONSOLE_API",
@@ -747,7 +809,7 @@ const g_nDatamapRecordEnd = g_strSource.indexOf("\n\t\t};", g_nDatamapRecordBegi
 g_Assert((g_nDatamapRecordBegin >= 0) && (g_nDatamapRecordEnd > g_nDatamapRecordBegin), "Locate the current datamap metadata record.");
 
 const g_nDatamapColorBindingsBegin = g_strSource.indexOf("\t\tstruct EntityDatamapsColorComponentPropertyBinding {");
-const g_nDatamapColorBindingsEnd = g_strSource.indexOf("\t\tbool EntityDatamapsInstallColorComponentProperty(", g_nDatamapColorBindingsBegin);
+const g_nDatamapColorBindingsEnd = g_strSource.indexOf("\t\tv8::Local<v8::Object> EntityDatamapsMakeColorPropertyObject(", g_nDatamapColorBindingsBegin);
 g_Assert((g_nDatamapColorBindingsBegin >= 0) && (g_nDatamapColorBindingsEnd > g_nDatamapColorBindingsBegin), "Locate the actual color-binding record and argument constructor.");
 
 const g_strDatamapColorBindings = g_strSource.slice(g_nDatamapColorBindingsBegin, g_nDatamapColorBindingsEnd).trimEnd();
@@ -797,24 +859,28 @@ const g_strDatamapBaseAdapter = `		CBaseEntity* GetFixtureDatamapBaseEntityValue
 
 			return pDescription;
 		}`;
-const g_vecDatamapOuterOwners = [
-	["GetEntityDataMapCallback", "DatamapResolutionFailure"],
-	["GetEntityDataMapFieldCallback", "DatamapResolutionFailure"],
-	["FindEntityDataMapFieldCallback", "DatamapResolutionFailure"],
-	["FindEntityDataMapFieldOffsetCallback", "DatamapResolutionFailure"],
-	["GetEntityDataMapFieldsCallback", "DatamapResolutionFailure"],
-	["CallEntityInputFunctionCallback", "FieldResolutionFailure"],
-	["CallEntityInputFunctionCallback", "ValueConversionFailure"],
-	["GetEntityInputFunctionCallback", "FieldResolutionFailure"],
+const g_vecDatamapLookupCallbacks = [
+	"GetEntityDataMapCallback",
+	"GetEntityDataMapFieldCallback",
+	"FindEntityDataMapFieldCallback",
+	"FindEntityDataMapFieldOffsetCallback",
+	"GetEntityDataMapFieldsCallback",
+	"GetEntityInputFunctionCallback",
 ];
-const g_strDatamapOuterCallbacks = [...new Set(g_vecDatamapOuterOwners.map(vecOwner => vecOwner[0]))].map(strName => GetDefinition(strName).replaceAll("EntityDatamapsMakeDatamapObject(", "MakeFixtureDatamapRecord(").replaceAll("EntityDatamapsMakeTypeDescriptionObject(", "MakeFixtureTypeDescriptionRecord(").replaceAll("EntityDatamapsCollectFields(", "CollectFixtureDatamapFields(").replaceAll("EntityDatamapsGetTypeDescriptionFromValue(", "GetFixtureDatamapInputDescription(")).join("\n\n");
+
+const g_vecDatamapOuterOwners = [
+	["ResolveDatamapFromValue", "DatamapResolutionFailure"],
+	["ResolveDatamapTypeDescriptionFromValue", "FieldResolutionFailure"],
+	["CallEntityInputFunctionCallback", "ValueConversionFailure"],
+];
+const g_strDatamapOuterCallbacks = [...new Set([...g_vecDatamapOuterOwners.map(vecOwner => vecOwner[0]), ...g_vecDatamapLookupCallbacks])].map(strName => GetDefinition(strName).replaceAll("EntityDatamapsMakeDatamapObject(", "MakeFixtureDatamapRecord(").replaceAll("EntityDatamapsMakeTypeDescriptionObject(", "MakeFixtureTypeDescriptionRecord(").replaceAll("EntityDatamapsCollectFields(", "CollectFixtureDatamapFields(").replaceAll("EntityDatamapsGetTypeDescriptionFromValue(", "GetFixtureDatamapInputDescription(")).join("\n\n");
 const g_strDatamapReceiverCallback = GetDefinition("EntityDatamapsGetEntityDatamapMethodCallback").replaceAll("EntityDatamapsMakeDatamapObject(", "MakeFixtureDatamapRecord(");
 const g_strDatamapReceiverGuard = "\t\t\t\tCBaseEntity* pTargetBaseEntity = nullptr;\n\t\t\t\tif (!ResolveEntityDatamapsBaseEntityFromValue(pIsolate, LocalContext, LocalEntityReceiver, pTargetBaseEntity)) {\n\t\t\t\t\treturn;\n\t\t\t\t}";
 // Restore the old inline owner only in a compiled negative control; its destructor loses a pending JS error during C++ unwinding.
 const g_strDatamapReceiverUnsafeOwner = "\t\t\t\tCBaseEntity* pTargetBaseEntity = nullptr;\n\t\t\t\t{\n\t\t\t\t\tv8::TryCatch EntityResolutionFailure(pIsolate);\n\t\t\t\t\tpTargetBaseEntity = GetFixtureDatamapBaseEntityValue(pIsolate, LocalContext, LocalEntityReceiver);\n\t\t\t\t\tif (EntityResolutionFailure.HasCaught()) {\n\t\t\t\t\t\tEntityResolutionFailure.ReThrow();\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t}";
 const g_strDatamapEntitySetter = ReplaceOnce(ReplaceOnce(ReplaceOnce(GetDefinition("EntityDatamapsSetEntityProperty"), "GetEntityEdictFromValue(pIsolate, LocalContext, LocalSetValue)", "GetFixtureDatamapTargetEdict(pIsolate, LocalContext, LocalSetValue)"), "GetEntityBaseHandleFromValue(pIsolate, LocalContext, LocalSetValue, EntityHandle)", "GetFixtureDatamapTargetHandle(pIsolate, LocalContext, LocalSetValue, EntityHandle)"), "GetValueIndex(pIsolate, LocalContext, LocalSetValue)", "GetFixtureDatamapTargetIndex(pIsolate, LocalContext, LocalSetValue)");
-const g_strDatamapTargetUnwindGuard = "if (TargetTryCatch.HasCaught()) {\n\t\t\t\t\t\t\t\tTargetTryCatch.ReThrow();\n\t\t\t\t\t\t\t}\n\n\t\t\t\t\t\t\tthrow;";
-g_Assert.equal(g_strDatamapEntitySetter.split(g_strDatamapTargetUnwindGuard).length, 3, "Expect matching edict and handle guards; mutate only the first edict owner.");
+const g_strDatamapTargetUnwindGuard = "if (TargetTryCatch.HasCaught()) {\n\t\t\t\t\t\t\tTargetTryCatch.ReThrow();\n\t\t\t\t\t\t}\n\n\t\t\t\t\t\tthrow;";
+g_Assert.equal(g_strDatamapEntitySetter.split(g_strDatamapTargetUnwindGuard).length, 2, "Mutate the shared target exception guard once.");
 
 // Current property selectors run with explicit SDK lookup/storage and post-read C++ fault adapters.
 const g_strEntityPropertiesAdapters = `		void CompleteFixturePropertySelectorRead() {
@@ -1569,9 +1635,11 @@ const g_strTruncationAdapters = `		using FileHandle_t = void*;
 			return &g_FixtureTruncationFilesystem;
 		}`;
 const g_nFilesystemCloserBegin = g_strSource.indexOf("\t\tstruct FilesystemFileCloser {");
-const g_nFilesystemCloserEnd = g_strSource.indexOf("\t\tstatic_assert", g_nFilesystemCloserBegin);
-g_Assert((g_nFilesystemCloserBegin >= 0) && (g_nFilesystemCloserEnd > g_nFilesystemCloserBegin), "Locate actual filesystem owner and constructor.");
-const g_strFilesystemCloser = g_strSource.slice(g_nFilesystemCloserBegin, g_nFilesystemCloserEnd).replaceAll("IFileSystem", "FixtureTruncationFilesystem");
+const g_nFilesystemCloserConstructor = g_strSource.indexOf("\t\tFilesystemFileCloser::FilesystemFileCloser(", g_nFilesystemCloserBegin);
+const g_strFilesystemCloserEnd = "\n\t\t}\n";
+const g_nFilesystemCloserEnd = g_strSource.indexOf(g_strFilesystemCloserEnd, g_nFilesystemCloserConstructor);
+g_Assert((g_nFilesystemCloserBegin >= 0) && (g_nFilesystemCloserConstructor > g_nFilesystemCloserBegin) && (g_nFilesystemCloserEnd > g_nFilesystemCloserConstructor), "Locate actual filesystem owner and constructor.");
+const g_strFilesystemCloser = g_strSource.slice(g_nFilesystemCloserBegin, g_nFilesystemCloserEnd + g_strFilesystemCloserEnd.length).replaceAll("IFileSystem", "FixtureTruncationFilesystem");
 const g_strTruncationCallback = GetDefinition("TruncateSourceFileCallback").replaceAll("RequireFilesystemInterface(pIsolate)", "GetFixtureTruncationFilesystem()");
 const g_strTruncationHelpers = [
 	g_strTruncationAdapters,
@@ -1620,7 +1688,7 @@ const g_strBitBufferByteConverter = GetDefinition("GetFilesystemBytesFromValue")
 			}
 
 `);
-const g_strBitBufferStateParser = GetDefinition("GetBitBufferStateFromValue");
+const g_strBitBufferStateParser = GetDefinition("ParseBitBufferStateFromValue");
 const g_strBitBufferCreateReader = GetDefinition("CreateBitBufferReaderCallback");
 const g_strBitBufferPackUInt32 = GetDefinition("PackUInt32Callback");
 const g_strSoundOrigins = GetDefinition("CollectSoundOrigins");
@@ -2075,9 +2143,10 @@ const g_strSweepLifetimeHelpers = [
 function GetSoundEntitySelectionProbe(strCallbackName, strProbeName) {
 	const strDefinition = GetDefinition(strCallbackName);
 	const nBegin = strDefinition.indexOf("\t\t\t\tif (!IsValueNullish(LocalEntityValue) && !GetIntegerFromValue(");
-	const nEnd = strDefinition.indexOf("\n\t\t\t\tif (!GetSoundIntegerPropertyFromObject(", nBegin);
+	const strSelectionEnd = "\n\t\t\t\t}\n";
+	const nEnd = strDefinition.indexOf(strSelectionEnd, nBegin);
 	g_Assert((nBegin >= 0) && (nEnd > nBegin), "Locate actual sound entity selection block: " + strCallbackName);
-	const strSelection = strDefinition.slice(nBegin, nEnd).trimEnd().split("\n").map(strLine => strLine.startsWith("\t") ? strLine.slice(1) : strLine).join("\n");
+	const strSelection = strDefinition.slice(nBegin, nEnd + strSelectionEnd.length).trimEnd().split("\n").map(strLine => strLine.startsWith("\t") ? strLine.slice(1) : strLine).join("\n");
 	const strConstants = GetFixtureConstants(strDefinition, ["kDefaultEntityIndex", "kEntityErrorMessage"]);
 
 	return `		void ${strProbeName}(v8::FunctionCallbackInfo<v8::Value> const& CallbackInformation) {
@@ -2234,7 +2303,7 @@ function AdaptMovementSDK(strDefinition) {
 		["RequireEngineServer", "RequireFixtureMovementEngineServer"],
 	];
 	// Adapt declarations/casts only; preserve SDK names inside public diagnostics.
-	strDefinition = strDefinition.replace(/\bedict_t\*/g, "FixtureMovementEdict*").replace(/\bICollideable\*/g, "FixtureMovementCollideable*");
+	strDefinition = strDefinition.replace(/\bedict_t\*/g, "FixtureMovementEdict*").replace(/\bICollideable\*/g, "FixtureMovementCollideable*").replaceAll("g_Application.GetEngineInterfaces().GetEdictForEntityHandle(", "GetValidFixtureMovementEdictFromIndex(");
 	for (const vecName of vecNames) {
 		strDefinition = strDefinition.replace(new RegExp("\\b" + vecName[0] + "\\b", "g"), vecName[1]);
 	}
@@ -2267,6 +2336,7 @@ const g_strMovementSDK = `		// Readable, independent SDK storage: handle packing
 
 		struct FixtureMovementEdict {
 			bool IsFree();
+			FixtureMovementNetworkable* GetUnknown() const;
 			FixtureMovementNetworkable* GetNetworkable();
 			FixtureMovementCollideable* GetCollideable();
 
@@ -2277,6 +2347,11 @@ const g_strMovementSDK = `		// Readable, independent SDK storage: handle packing
 
 		bool FixtureMovementEdict::IsFree() {
 			return m_bFree;
+		}
+
+		FixtureMovementNetworkable* FixtureMovementEdict::GetUnknown() const {
+			// The fixture uses one object for both SDK interfaces.
+			return m_pNetworkable;
 		}
 
 		FixtureMovementNetworkable* FixtureMovementEdict::GetNetworkable() {
@@ -2652,7 +2727,7 @@ function AdaptClusterSDK(strDefinition) {
 		["GetEdictFromEntityIndex", "GetFixtureClusterEdictFromIndex"],
 		["RequireEngineServer", "RequireFixtureClusterEngineServer"],
 	];
-	strDefinition = strDefinition.replace(/\bedict_t\*/g, "FixtureMovementEdict*").replace(/\bPVSInfo_t\*/g, "FixturePVSInformation*").replace(/\bKeyValues\*/g, "FixtureClusterLaunchOptions*");
+	strDefinition = strDefinition.replace(/\bedict_t\*/g, "FixtureMovementEdict*").replace(/\bPVSInfo_t\*/g, "FixturePVSInformation*").replace(/\bKeyValues\*/g, "FixtureClusterLaunchOptions*").replaceAll("g_Application.GetEngineInterfaces().GetEdictForEntityHandle(", "GetValidFixtureClusterEdictFromIndex(");
 	for (const vecName of vecNames) {
 		strDefinition = strDefinition.replace(new RegExp("\\b" + vecName[0] + "\\b", "g"), vecName[1]);
 	}
@@ -3274,8 +3349,10 @@ const g_strEntityHookAndGameDescriptionCallbacks = [
 	"ReadEntityHookCallbackOptions",
 	"ReadEntityHookVTableOption",
 	"CreateEntityHookID",
+	"CreateEntityHook",
 	"CreateEntityHookCallback",
 	"CreateEntityVTableHookCallback",
+	"AddEntityHook",
 	"AddPreEntityHookCallback",
 	"AddPostEntityHookCallback",
 	"GetEngineGameDescriptionCallback",
@@ -3287,6 +3364,7 @@ const g_strEntityHookAndGameDescriptionCallbacks = [
 
 const g_strTextMessageCallback = ReplaceOnce(GetDefinition("GetEngineServerTextMessageCallback"), "RequireEngineServer(pIsolate, kOperationName)", "RequireFixtureTextMessageEngine(pIsolate, kOperationName)");
 const g_strTextMessageHelpers = [
+	"\t\t" + GetFixtureConstants(g_strSource, ["kTextMessageColorChannelCount"]).trimStart(),
 	GetDefinition("RequireEngineStringArgument"),
 	"\t\ttemplate <typename TEngineServer>\n" + GetDefinition("GetEngineServerTextMessage"),
 	"\t\ttemplate <std::size_t unColorChannelCount>\n" + GetDefinition("MakeEngineTextMessageColorObject"),
@@ -3359,6 +3437,7 @@ function AdaptClientKeyValuesDefinition(strDefinition) {
 		.replaceAll("GetEntityBaseHandleFromEdictAddress", "ReadFixtureKeyValuesClientHandle")
 		.replaceAll("GetEntityIndexFromBaseHandleValue", "ResolveFixtureKeyValuesClientHandle")
 		.replaceAll("GetValidEntityEdictFromIndex", "GetFixtureKeyValuesClientEdict")
+		.replaceAll("g_Application.GetEngineInterfaces().GetEdictForEntityHandle(", "GetFixtureKeyValuesClientEdict(")
 		.replaceAll("RequirePlayerInformationFromIndex", "RequireFixtureKeyValuesPlayerInformation")
 		.replaceAll("RequireEngineServer(pIsolate, kOperationName)", "RequireFixtureClientKeyValuesEngine(pIsolate, kOperationName)");
 }
@@ -3547,8 +3626,18 @@ g_Assert.equal(g_strTemplate.split("@TRACE_CONSTANT_OWN_CONTRACT@").length, 2, "
 
 const g_strSoundConstantInstaller = GetDefinition("InstallSoundConstants");
 const g_strSoundConstantProfiles = "#if defined(SOURCEJS_FIXTURE_LEGACY_SOUND_CONSTANTS)\n" + g_strSoundConstantInstaller.replaceAll("SetRecordProperty(", "SetValue(") + "\n#else\n" + g_strSoundConstantInstaller + "\n#endif // SOURCEJS_FIXTURE_LEGACY_SOUND_CONSTANTS";
+
+function UseLegacyTraceRecordAssignment(strDefinition) {
+	return strDefinition.replaceAll("SetRecordProperty(", "SetValue(").replaceAll(", v8::NewStringType::kInternalized", "");
+}
+
+const g_vecTraceEntityPropertyNamesMatch = g_strSource.match(/^\t\tstruct TraceEntityPropertyNames \{\n[\s\S]*?^\t\t\};$/m);
+g_Assert(g_vecTraceEntityPropertyNamesMatch, "Trace entity key storage must be included in the fixture.");
+const g_strTraceEntityPropertyNames = g_vecTraceEntityPropertyNamesMatch[0] + "\n\n" + GetDefinition("MakeTraceEntityPropertyNames");
 const g_strTraceEntityRecord = GetDefinition("MakeTraceEntityObject");
-const g_strTraceEntityRecordProfiles = "#if defined(SOURCEJS_FIXTURE_LEGACY_TRACE_ENTITY_RECORD)\n" + g_strTraceEntityRecord.replaceAll("SetRecordProperty(", "SetValue(") + "\n#else\n" + g_strTraceEntityRecord + "\n#endif // SOURCEJS_FIXTURE_LEGACY_TRACE_ENTITY_RECORD";
+const g_strLegacyTraceEntityRecord = g_strTraceEntityRecord.replaceAll("LocalTraceEntityObject->CreateDataProperty(", "LocalTraceEntityObject->Set(");
+g_Assert.equal(g_strLegacyTraceEntityRecord.split("LocalTraceEntityObject->Set(").length - 1, 3, "The trace entity legacy control must exercise all three record writes.");
+const g_strTraceEntityRecordProfiles = g_strTraceEntityPropertyNames + "\n#if defined(SOURCEJS_FIXTURE_LEGACY_TRACE_ENTITY_RECORD)\n" + g_strLegacyTraceEntityRecord + "\n#else\n" + g_strTraceEntityRecord + "\n#endif // SOURCEJS_FIXTURE_LEGACY_TRACE_ENTITY_RECORD";
 
 const g_strDatamapCallbacks = [
 	"#define SOURCEJS_FIXTURE_HAS_DATAMAP_CALLBACKS 1",
@@ -3569,19 +3658,19 @@ const g_strDatamapCallbacks = [
 	GetDefinition("EntityDatamapsGetColorPropertyAddress"),
 	...["EntityDatamapsGetColorComponentProperty", "EntityDatamapsSetColorComponentProperty"].map(strName => ReplaceOnce(GetDefinition(strName), ") try {\n", ") try {\n\t\t\tEnterFixtureEventCallback(PropertyInformation.GetIsolate());\n")),
 	g_strDatamapColorBindings,
-	...["EntityDatamapsInstallColorComponentProperty", "EntityDatamapsMakeColorPropertyObject", "EntityDatamapsGetColorComponent", "EntityDatamapsGetColorFromValue", "EntityDatamapsGetVectorFromValue", "EntityDatamapsGetFloatPropertyAddress"].map(strName => GetDefinition(strName)),
+	...["EntityDatamapsInstallColorComponentProperty", "EntityDatamapsMakeColorPropertyObject", "EntityDatamapsGetColorComponent", "MakeDatamapComponentKey", "EntityDatamapsGetColorFromValue", "EntityDatamapsGetVectorFromValue", "EntityDatamapsGetFloatPropertyAddress"].map(strName => GetDefinition(strName)),
 	...["EntityDatamapsGetFloatComponentProperty", "EntityDatamapsSetFloatComponentProperty"].map(strName => ReplaceOnce(GetDefinition(strName), ") try {\n", ") try {\n\t\t\tEnterFixtureEventCallback(PropertyInformation.GetIsolate());\n")),
-	...["EntityDatamapsInstallFloatComponentProperty", "EntityDatamapsMakeVectorPropertyObject", "EntityDatamapsMakeIntervalObject", "EntityDatamapsMakeIntervalPropertyObject", "EntityDatamapsGetIntervalComponent", "EntityDatamapsGetIntervalFromValue"].map(strName => GetDefinition(strName)),
+	...["EntityDatamapsInstallFloatComponentProperty", "GetDatamapVectorByteCount", "EntityDatamapsMakeVectorPropertyObject", "EntityDatamapsMakeIntervalObject", "EntityDatamapsMakeIntervalPropertyObject", "EntityDatamapsGetIntervalComponent", "EntityDatamapsGetIntervalFromValue"].map(strName => GetDefinition(strName)),
 	GetDefinition("EntityDatamapsGetDatamapFromName"),
 	GetDefinition("EntityDatamapsGetDatamapFromValue"),
 	"\t\ttemplate <typename T>\n" + GetDefinition("EntityDatamapsGetNumberFromValue"),
 	"\t\ttemplate <typename T>\n" + GetDefinition("EntityDatamapsGetUnsignedNumberFromValue"),
-	...["EntityDatamapsStringStartsWith", "EntityDatamapsFillFieldInformation", "EntityDatamapsIsRecordStorageRangeValid", "EntityDatamapsFindFieldInDatamap", "EntityDatamapsFindFieldInformation", "EntityDatamapsValidatePropertyStorageRange"].map(strName => GetDefinition(strName)),
+	...["EntityDatamapsGetFieldPathSuffix", "EntityDatamapsFillFieldInformation", "EntityDatamapsIsRecordStorageRangeValid", "EntityDatamapsFindFieldInDatamap", "EntityDatamapsFindFieldInformation", "EntityDatamapsValidatePropertyStorageRange", "EntityDatamapsIsEntityHandleCurrent", "EntityDatamapsValidatePropertyEntity"].map(strName => GetDefinition(strName)),
 	ReplaceOnce(GetDefinition("EntityDatamapsGetPropertyAddressFromValues"), "strPropertyName = ValueToString(pIsolate, LocalNameValue);", "strPropertyName = GetFixtureDatamapPropertyName(pIsolate, LocalNameValue);"),
 	...["EntityDatamapsGetSignedProperty", "EntityDatamapsGetUnsignedProperty", "EntityDatamapsSetSignedProperty", "EntityDatamapsSetUnsignedProperty"].map(strName => "\t\ttemplate <typename T>\n" + GetDefinition(strName)),
-	...["EntityDatamapsGetBooleanProperty", "EntityDatamapsSetBooleanProperty", "EntityDatamapsGetCharProperty", "EntityDatamapsSetCharProperty", "EntityDatamapsGetFloatProperty", "EntityDatamapsSetFloatProperty", "EntityDatamapsGetDoubleProperty", "EntityDatamapsSetDoubleProperty"].map(strName => GetDefinition(strName)),
+	...["EntityDatamapsGetBooleanProperty", "EntityDatamapsSetBooleanProperty", "EntityDatamapsGetCharacterProperty", "EntityDatamapsSetCharacterProperty", "EntityDatamapsGetFloatProperty", "EntityDatamapsSetFloatProperty", "EntityDatamapsGetDoubleProperty", "EntityDatamapsSetDoubleProperty"].map(strName => GetDefinition(strName)),
 	"// Controlled SDK string extraction; no deployed string_t representation claim.\n#define STRING(StringValue) ((StringValue).m_pszValue)\n" + GetDefinition("EntityDatamapsGetStringIDProperty") + "\n#undef STRING",
-	...["EntityDatamapsIsEntityHandleCurrent", "EntityDatamapsValidatePropertyEntity", "EntityDatamapsSetStringIDProperty", "EntityDatamapsGetStringBufferCapacity", "EntityDatamapsGetStringArrayProperty", "EntityDatamapsSetStringArrayProperty", "EntityDatamapsGetAddressProperty", "EntityDatamapsSetAddressProperty"].map(strName => GetDefinition(strName)),
+	...["EntityDatamapsSetStringIDProperty", "EntityDatamapsGetStringBufferCapacity", "EntityDatamapsGetStringArrayProperty", "EntityDatamapsSetStringArrayProperty", "EntityDatamapsGetAddressProperty", "EntityDatamapsSetAddressProperty"].map(strName => GetDefinition(strName)),
 	g_strDatamapEntitySetter,
 	GetDefinition("EntityDatamapsSetVariantValue"),
 	g_strDatamapOuterCallbacks,
@@ -3642,6 +3731,7 @@ const g_strDatamapCallbacks = [
 		"RequireTraceVectorFromValue",
 		"RequireTraceAngleFromValue",
 		"GetTraceRayVectorPropertyFromObject",
+		"IsRayGeometrySafe",
 		"RequireTraceRayFromValue",
 	].map(strName => GetDefinition(strName)),
 	g_strSoundOrigins,
@@ -3724,7 +3814,6 @@ const g_vecConCommandErrorProbes = [
 	{ Name: "FlagsWrite", Operation: "ConCommand.Flags write" },
 ];
 
-const g_unFactoryClassNameCallbackCount = 2;
 const g_unFilesystemDirectoryCallbackIndex = 3;
 const g_unFilesystemStringArgumentCallbackIndex = 4;
 const g_unFilesystemTemporaryPathCallbackIndex = 5;
@@ -3767,6 +3856,18 @@ const g_strPlayerBanCoercedDurationProbe = [
 	"\t\t\t}",
 ].join("\n");
 const g_strRuntimeRequireSource = g_FileSystem.readFileSync(g_Path.join(g_strRoot, "src/sourcejs/V8Runtime.cpp"), "utf8").replace(/\r/g, "");
+const g_strRuntimeRequireData = [
+	"\t\tconstexpr int kPluginRequireDataLength = ",
+	"\t\tconstexpr std::uint32_t kRuntimeDataIndex = ",
+	"\t\tconstexpr std::uint32_t kGlobalRequireDataIndex = ",
+	"\t\tconstexpr std::uint32_t kParentScriptDataIndex = ",
+].map(strDeclaration => {
+	const vecMatches = g_strRuntimeRequireSource.split("\n").filter(strLine => strLine.startsWith(strDeclaration));
+	g_Assert.equal(vecMatches.length, 1, "Unique runtime require layout entry: " + strDeclaration.trim());
+
+	return vecMatches[0];
+}).join("\n");
+
 const g_strRuntimeRequireHelpers = ["MakeRuntimeString", "ThrowRuntimeError", "RequirePluginModule", "RequirePluginModuleCallback", "MakePluginRequire"].map(strName => {
 	const vecMatches = [...g_strRuntimeRequireSource.matchAll(new RegExp("^\\t\\t(?:bool|void) " + strName + "\\([^\\n]*\\) \\{[\\s\\S]*?^\\t\\t\\}", "gm"))];
 	g_Assert.equal(vecMatches.length, 1, "Unique actual runtime require definition: " + strName);
@@ -3774,7 +3875,7 @@ const g_strRuntimeRequireHelpers = ["MakeRuntimeString", "ThrowRuntimeError", "R
 	return vecMatches[0][0];
 }).join("\n\n");
 // Test-only entry bookkeeping observes attempted error construction during termination.
-const g_strRuntimeRequireObserved = ReplaceOnce(g_strRuntimeRequireHelpers, "void ThrowRuntimeError(v8::Isolate* const pIsolate, std::string const& strMessage) {", "void ThrowRuntimeError(v8::Isolate* const pIsolate, std::string const& strMessage) {\n\t\t\t++g_unErrorReports;");
+const g_strRuntimeRequireObserved = ReplaceOnce(g_strRuntimeRequireData + "\n\n" + g_strRuntimeRequireHelpers, "void ThrowRuntimeError(v8::Isolate* const pIsolate, std::string const& strMessage) {", "void ThrowRuntimeError(v8::Isolate* const pIsolate, std::string const& strMessage) {\n\t\t\t++g_unErrorReports;");
 
 function GetCommonJSExportsInitializers(strMutatedMethod = "") {
 	return [
@@ -3811,11 +3912,23 @@ function RestoreRuntimeRecordSet(strSource, strObject, strArguments) {
 	return ReplaceOnce(strSource, strCurrent, strSet);
 }
 
+function RestoreRuntimeCallbackSlotSet(strSource, unSlot) {
+	const unOtherSlot = 1 - unSlot;
+	const strConstructor = [
+		"\t\tv8::Local<v8::Array> const LocalCallbackData = v8::Array::New(m_pIsolate, arrCallbackData, kCallbackDataLength);",
+		"\t\tif (LocalCallbackData.IsEmpty()) {",
+	].join("\n");
+	const strMutation = [
+		"\t\tv8::Local<v8::Array> const LocalCallbackData = v8::Array::New(m_pIsolate, static_cast<int>(kCallbackDataLength));",
+		`\t\tif (LocalCallbackData.IsEmpty() || !LocalCallbackData->CreateDataProperty(LocalContext, ${unOtherSlot}, arrCallbackData[${unOtherSlot}]).FromMaybe(false) || !LocalCallbackData->Set(LocalContext, ${unSlot}, arrCallbackData[${unSlot}]).FromMaybe(false)) {`,
+	].join("\n");
+
+	return ReplaceOnce(strSource, strConstructor, strMutation);
+}
+
 const g_strRuntimeRecordPayloadHelpers = ["SetPayloadString", "SetPayloadInteger", "SetPayloadBoolean", "MakePayloadArguments", "SetPayloadArguments", "DoesCommandResultBlock", "CallCommandCallback"].map(strName => GetRuntimeRecordDefinition(strName)).join("\n\n");
 const g_strRuntimeGameEventViewFactory = GetRuntimeRecordDefinition("MakeGameEventView", true);
 const g_vecRuntimeRecordControls = [
-	{ Name: "RuntimeRecordsRuntimeSlot", Factory: true, Object: "LocalCallbackData", Arguments: "LocalContext, kRuntimeIndex," },
-	{ Name: "RuntimeRecordsTokenSlot", Factory: true, Object: "LocalCallbackData", Arguments: "LocalContext, kEventTokenIndex," },
 	{ Name: "RuntimeRecordsAddress", Factory: true, Object: "LocalEvent", Arguments: "LocalContext, LocalAddressKey," },
 	{ Name: "RuntimeRecordsMethods", Factory: true, Object: "LocalEvent", Arguments: "LocalContext, LocalMethodName," },
 	{ Name: "RuntimeRecordsStringFields", Factory: false, Object: "LocalObject", Arguments: "LocalContext, LocalPropertyName, LocalStringValue)" },
@@ -3907,6 +4020,13 @@ const g_vecCases = [
 	{ Name: "RuntimeRequireTermination", Source: g_strThrowError, RuntimeRequireProfile: true, ExpectedFailure: "Runtime require termination is not reported or resumed", RuntimeRequireSource: ReplaceOnce(g_strRuntimeRequireObserved, "if (CallbackFailure.HasCaught() || pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException())", "if ((CallbackFailure.HasCaught() || pIsolate->HasPendingException()) && !pIsolate->IsExecutionTerminating())") },
 	...["ExecuteCommonJS", "RequirePackageModule"].map(strMethod => ({ Name: "RuntimeCommonJSExports" + strMethod, Source: g_strThrowError, RuntimeRequireProfile: true, ExpectedFailure: "CommonJS exports metadata bypasses inherited properties", CommonJSExportsSource: GetCommonJSExportsInitializers(strMethod) })),
 	{ Name: "RuntimeRecordsWithoutUInt64", Source: g_strThrowError, Positive: true, RuntimeRequireProfile: true, RuntimeWithoutEventUInt64: true },
+	...["Runtime", "Token"].map((strRole, unSlot) => ({
+		Name: "RuntimeRecords" + strRole + "Slot",
+		Source: g_strThrowError,
+		RuntimeRequireProfile: true,
+		ExpectedFailure: "Runtime record factories bypass inherited properties",
+		RuntimeGameEventViewSource: RestoreRuntimeCallbackSlotSet(g_strRuntimeGameEventViewFactory, unSlot),
+	})),
 	...g_vecRuntimeRecordControls.map(Control => ({
 		Name: Control.Name,
 		Source: g_strThrowError,
@@ -3923,8 +4043,8 @@ const g_vecCases = [
 	{ Name: "ClientKeyValuesAliasedHandle", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Preserve client identity and KeyValues ownership through preparation", ClientKeyValuesSource: ReplaceOnce(g_strClientKeyValuesHelpers, "\t\t\t\tCBaseHandle ClientHandle {};", "\t\t\t\tCBaseHandle& ClientHandle = g_FixtureKeyValuesHandleA.m_Handle;") },
 
 	{ Name: "EngineTransmitBitIndices", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Build own transmit indices and bit records without inherited interference", TransmitSnapshotSource: ReplaceOnce(g_strTransmitSnapshotHelpers, "LocalEntityIndexArray->CreateDataProperty(LocalContext, unEntityIndexArrayIndex, LocalEntityIndexValue)", "LocalEntityIndexArray->Set(LocalContext, unEntityIndexArrayIndex, LocalEntityIndexValue)") },
-	{ Name: "EngineTransmitIntegerIndices", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Build own transmit indices and bit records without inherited interference", TransmitSnapshotSource: ReplaceOnce(g_strTransmitSnapshotHelpers, "LocalIntegerArray->CreateDataProperty(LocalContext, static_cast<std::uint32_t>(nIntegerValueIndex), LocalIntegerValue)", "LocalIntegerArray->Set(LocalContext, static_cast<std::uint32_t>(nIntegerValueIndex), LocalIntegerValue)") },
-	{ Name: "EngineTransmitByteIndices", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Build own transmit indices and bit records without inherited interference", TransmitSnapshotSource: ReplaceOnce(g_strTransmitSnapshotHelpers, "LocalByteArray->CreateDataProperty(LocalContext, static_cast<std::uint32_t>(nByteValueIndex), LocalByteValue)", "LocalByteArray->Set(LocalContext, static_cast<std::uint32_t>(nByteValueIndex), LocalByteValue)") },
+	{ Name: "EngineTransmitIntegerIndices", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Build own transmit indices and bit records without inherited interference", TransmitSnapshotSource: ReplaceOnce(g_strTransmitSnapshotHelpers, "LocalIntegerArray->CreateDataProperty(LocalContext, unIntegerValueIndex, LocalIntegerValue)", "LocalIntegerArray->Set(LocalContext, unIntegerValueIndex, LocalIntegerValue)") },
+	{ Name: "EngineTransmitByteIndices", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Build own transmit indices and bit records without inherited interference", TransmitSnapshotSource: ReplaceOnce(g_strTransmitSnapshotHelpers, "LocalByteArray->CreateDataProperty(LocalContext, unByteValueIndex, LocalByteValue)", "LocalByteArray->Set(LocalContext, unByteValueIndex, LocalByteValue)") },
 	{ Name: "EngineTransmitMaximumBits", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Build own transmit indices and bit records without inherited interference", TransmitSnapshotSource: ReplaceOnce(g_strTransmitSnapshotHelpers, "SetRecordProperty(pIsolate, LocalContext, LocalEntityTransmitBitsObject, kMaximumBitCountPropertyName, v8::Integer::New(pIsolate, kMaximumEntityCount))", "SetInteger(pIsolate, LocalContext, LocalEntityTransmitBitsObject, kMaximumBitCountPropertyName, kMaximumEntityCount)") },
 	{ Name: "EngineTransmitIndexes", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Build own transmit indices and bit records without inherited interference", TransmitSnapshotSource: ReplaceOnce(g_strTransmitSnapshotHelpers, "SetRecordProperty(pIsolate, LocalContext, LocalEntityTransmitBitsObject, kEntityIndexArrayPropertyName, LocalEntityIndexArray)", "SetValue(pIsolate, LocalContext, LocalEntityTransmitBitsObject, kEntityIndexArrayPropertyName, LocalEntityIndexArray)") },
 	{ Name: "EngineTransmitPreviousOwnClient", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Build transmit-record own fields without inherited interference", TransmitRecordSource: ReplaceOnce(g_strTransmitRecordHelpers, "SetRecordProperty(pIsolate, LocalContext, LocalPreviousTransmitInformationObject, kClientPropertyName, LocalClientEntityValue)", "SetValue(pIsolate, LocalContext, LocalPreviousTransmitInformationObject, kClientPropertyName, LocalClientEntityValue)") },
@@ -3958,7 +4078,7 @@ const g_vecCases = [
 	].map(Property => ({ Name: "EventRecordsCollideable" + Property.Name + "Own", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Collideable result fields use own data without inherited setters", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, Property.Expression, Property.Expression.replace("SetRecordProperty(", "SetValue(")) })),
 	{ Name: "EventRecordsTracePlaneOwn", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Trace result records and indexes use own data without inherited setters", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, GetDefinition("MakePlaneObject"), GetDefinition("MakePlaneObject").replaceAll("SetRecordProperty(", "SetValue(")) },
 	{ Name: "EventRecordsTraceSurfaceOwn", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Trace result records and indexes use own data without inherited setters", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, GetDefinition("MakeSurfaceObject"), GetDefinition("MakeSurfaceObject").replaceAll("SetRecordProperty(", "SetValue(")) },
-	{ Name: "EventRecordsTraceResultOwn", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Trace result records and indexes use own data without inherited setters", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, GetDefinition("MakeTraceResultObject"), GetDefinition("MakeTraceResultObject").replaceAll("SetRecordProperty(", "SetValue(")) },
+	{ Name: "EventRecordsTraceResultOwn", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Trace result records and indexes use own data without inherited setters", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, g_strTraceResult, UseLegacyTraceRecordAssignment(g_strTraceResult)) },
 	{ Name: "EventRecordsTraceArrayOwn", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Trace result records and indexes use own data without inherited setters", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, GetDefinition("MakeTraceEntityIndexArray"), GetDefinition("MakeTraceEntityIndexArray").replaceAll("->CreateDataProperty(", "->Set(")) },
 	{ Name: "EventRecordsTraceConstantOwn", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Trace constants use own data without inherited setters", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, g_TraceConstantRecordFixture.Source, g_TraceConstantRecordFixture.Source.replaceAll("SetRecordProperty(", "SetValue(")) },
 	{ Name: "EventRecordsTraceSuppliedTarget", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Trace results snapshot borrowed native data before JavaScript setters", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, GetDefinition("MakeTraceResultObject"), GetDefinition("MakeTraceResultObject").replace("return SetValue(pIsolate, LocalContext, LocalTraceResultObject, pszPropertyName, LocalValue);", "return SetRecordProperty(pIsolate, LocalContext, LocalTraceResultObject, pszPropertyName, LocalValue);")) },
@@ -3970,18 +4090,18 @@ const g_vecCases = [
 	{ Name: "EventRecordsUInt64Get", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize uint64 event exports with own properties", GameEventSource: ReplaceOnce(g_strGameEventPayloadHelpers, "if (!SetRecordFunction(pIsolate, LocalContext, LocalTargetObject, \"GetUInt64\", GetEventUInt64Callback<TEvent>, LocalRuntimeData)) {", "if (!SetFunction(pIsolate, LocalContext, LocalTargetObject, \"GetUInt64\", GetEventUInt64Callback<TEvent>, LocalRuntimeData)) {") },
 	{ Name: "EventRecordsUInt64Set", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize uint64 event exports with own properties", GameEventSource: ReplaceOnce(g_strGameEventPayloadHelpers, "if (!SetRecordFunction(pIsolate, LocalContext, LocalTargetObject, \"SetUInt64\", SetEventUInt64Callback<TEvent>, LocalRuntimeData)) {", "if (!SetFunction(pIsolate, LocalContext, LocalTargetObject, \"SetUInt64\", SetEventUInt64Callback<TEvent>, LocalRuntimeData)) {") },
 	{ Name: "CurrentAllCVarFlags", Source: g_strThrowError, GameEventProfile: true, Positive: true, AllCVarFlags: true },
-	{ Name: "CVarFlagsTagsOwnFlag", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize CVar flags with own data properties", CVarPublicAndTagSource: ReplaceOnce(g_strCVarPublicAndTagHelpers, "SetRecordProperty(pIsolate, LocalContext, LocalTargetObject, \"UNREGISTERED\", v8::Integer::New(pIsolate, FCVAR_UNREGISTERED))", "SetInteger(pIsolate, LocalContext, LocalTargetObject, \"UNREGISTERED\", FCVAR_UNREGISTERED)") },
+	{ Name: "CVarFlagsTagsOwnFlag", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize CVar flags with own data properties", CVarPublicAndTagSource: ReplaceOnce(g_strCVarPublicAndTagHelpers, "InstallFlagConstant(\"UNREGISTERED\", FCVAR_UNREGISTERED)", "SetInteger(pIsolate, LocalContext, LocalTargetObject, \"UNREGISTERED\", FCVAR_UNREGISTERED)") },
 	{ Name: "CVarFlagsTagsOwnArray", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize server tags with own array elements", CVarPublicAndTagSource: ReplaceOnce(g_strCVarPublicAndTagHelpers, "LocalArray->CreateDataProperty(LocalContext, static_cast<std::uint32_t>(unTagIndex), LocalTag)", "LocalArray->Set(LocalContext, static_cast<std::uint32_t>(unTagIndex), LocalTag)") },
 	{ Name: "CurrentLegacyBindingRecords", Source: g_strThrowError, GameEventProfile: true, Positive: true, LegacyBindingRecords: true },
-	{ Name: "CVarEnumerationOwnIndex", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize command enumeration with own array elements", CVarLookupSource: ReplaceOnce(g_strCVarLookups, "LocalArray->CreateDataProperty(LocalContext, unCommandBaseIndexOut, LocalRecord)", "LocalArray->Set(LocalContext, unCommandBaseIndexOut, LocalRecord)") },
+	{ Name: "CVarEnumerationOwnIndex", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize command enumeration with own array elements", CVarLookupSource: ReplaceOnce(g_strCVarLookups, "LocalCommandRecords->CreateDataProperty(LocalContext, unCommandBaseIndexOut, LocalRecord)", "LocalCommandRecords->Set(LocalContext, unCommandBaseIndexOut, LocalRecord)") },
 	{ Name: "BindingRecordsCommandNested", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize binding records with own fields", BindingRecordsSource: ReplaceOnce(g_strBindingRecordHelpers, "if (!SetRecordProperty(pIsolate, LocalContext, LocalCommandReturn, \"Continue\", v8::Integer::New(pIsolate, kContinueResult))) {", "if (!SetInteger(pIsolate, LocalContext, LocalCommandReturn, \"Continue\", kContinueResult)) {") },
 	{ Name: "BindingRecordsCommandExport", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize binding records with own fields", BindingRecordsSource: ReplaceOnce(g_strBindingRecordHelpers, "if (!SetRecordProperty(pIsolate, LocalContext, LocalTargetModule, \"CONTINUE\", v8::Integer::New(pIsolate, kContinueResult))) {", "if (!SetInteger(pIsolate, LocalContext, LocalTargetModule, \"CONTINUE\", kContinueResult)) {") },
 	{ Name: "BindingRecordsCommandLimit", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize binding records with own fields", BindingRecordsSource: ReplaceOnce(g_strBindingRecordHelpers, "if (!SetRecordProperty(pIsolate, LocalContext, LocalTargetModule, \"MAX_COMMAND_LENGTH\", v8::Integer::New(pIsolate, FixtureCommandSDK::MaxCommandLength()))) {", "if (!SetInteger(pIsolate, LocalContext, LocalTargetModule, \"MAX_COMMAND_LENGTH\", FixtureCommandSDK::MaxCommandLength())) {") },
-	{ Name: "BindingRecordsCommandNamespace", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize binding records with own fields", BindingRecordsSource: ReplaceOnce(g_strBindingRecordHelpers, "if (!LocalTargetModule->CreateDataProperty(LocalContext, LocalCommandReturnName, LocalCommandReturn).FromMaybe(false)) {", "if (!LocalTargetModule->Set(LocalContext, LocalCommandReturnName, LocalCommandReturn).FromMaybe(false)) {") },
+	{ Name: "BindingRecordsCommandNamespace", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize binding records with own fields", BindingRecordsSource: ReplaceOnce(g_strBindingRecordHelpers, "if (!LocalTargetModule->CreateDataProperty(LocalContext, LocalCommandReturnPropertyName, LocalCommandReturn).FromMaybe(false)) {", "if (!LocalTargetModule->Set(LocalContext, LocalCommandReturnPropertyName, LocalCommandReturn).FromMaybe(false)) {") },
 	{ Name: "BindingRecordsCommandMethod", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize binding records with own fields", BindingRecordsSource: ReplaceOnce(g_strBindingRecordHelpers, "if (!SetRecordFunction(pIsolate, LocalContext, LocalTargetModule, \"GetCommandReturnNumber\", GetCommandReturnNumberCallback, LocalUndefinedValue)) {", "if (!SetFunction(pIsolate, LocalContext, LocalTargetModule, \"GetCommandReturnNumber\", GetCommandReturnNumberCallback, LocalUndefinedValue)) {") },
 	{ Name: "BindingRecordsHookNested", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize binding records with own fields", BindingRecordsSource: ReplaceOnce(g_strBindingRecordHelpers, "if (!SetRecordProperty(pIsolate, LocalContext, LocalHookTypeObject, \"Pre\", v8::Integer::New(pIsolate, HOOKTYPE_PRE))) {", "if (!SetInteger(pIsolate, LocalContext, LocalHookTypeObject, \"Pre\", HOOKTYPE_PRE)) {") },
 	{ Name: "BindingRecordsHookExport", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize binding records with own fields", BindingRecordsSource: ReplaceOnce(g_strBindingRecordHelpers, "if (!SetRecordProperty(pIsolate, LocalContext, LocalTargetModule, \"PRE\", v8::Integer::New(pIsolate, HOOKTYPE_PRE))) {", "if (!SetInteger(pIsolate, LocalContext, LocalTargetModule, \"PRE\", HOOKTYPE_PRE)) {") },
-	{ Name: "BindingRecordsHookNamespace", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize binding records with own fields", BindingRecordsSource: ReplaceOnce(g_strBindingRecordHelpers, "if (!LocalTargetModule->CreateDataProperty(LocalContext, LocalHookTypeName, LocalHookTypeObject).FromMaybe(false)) {", "if (!LocalTargetModule->Set(LocalContext, LocalHookTypeName, LocalHookTypeObject).FromMaybe(false)) {") },
+	{ Name: "BindingRecordsHookNamespace", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize binding records with own fields", BindingRecordsSource: ReplaceOnce(g_strBindingRecordHelpers, "if (!LocalTargetModule->CreateDataProperty(LocalContext, LocalHookTypePropertyName, LocalHookTypeObject).FromMaybe(false)) {", "if (!LocalTargetModule->Set(LocalContext, LocalHookTypePropertyName, LocalHookTypeObject).FromMaybe(false)) {") },
 	{ Name: "ConsoleBootstrapLegacy", Source: g_strThrowError, Positive: true, GameEventProfile: true, ConsoleOldAPI: true },
 	{ Name: "ConsoleBootstrapUnified", Source: g_strThrowError, Positive: true, GameEventProfile: true, ConsoleUnified: true },
 	{ Name: "ConsoleBootstrapConnectionOwnership", Source: g_strThrowError, GameEventProfile: true, ConsoleBootstrapSource: ReplaceOnce(g_strConsoleBootstrap, "m_bSDKLibrariesConnected = true;", "m_bSDKLibrariesConnected = false;") },
@@ -4094,24 +4214,31 @@ const g_vecCases = [
 		["CoreRecordCommandAddress", "SetRecordProperty(pIsolate, LocalContext, LocalCommandObject, kAddressPropertyName, v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(unCommandAddress)))", "SetValue(pIsolate, LocalContext, LocalCommandObject, kAddressPropertyName, v8::BigInt::NewFromUnsigned(pIsolate, static_cast<std::uint64_t>(unCommandAddress)))"],
 	].map(vecMutation => ({ Name: vecMutation[0], Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize command metadata with own data properties", ConCommandSource: ReplaceOnce(g_strConCommandProperties, vecMutation[1], vecMutation[2]) })),
 	...[
-		["CoreRecordInformationVersion", "SetRecordProperty(pIsolate, LocalContext, LocalObject, \"Version\", MakeString(pIsolate, SOURCEJS_VERSION))", "SetString(pIsolate, LocalContext, LocalObject, \"Version\", SOURCEJS_VERSION)"],
-		["CoreRecordInformationGitCommit", "SetRecordProperty(pIsolate, LocalContext, LocalObject, \"GitCommit\", MakeString(pIsolate, SOURCEJS_GIT_COMMIT))", "SetString(pIsolate, LocalContext, LocalObject, \"GitCommit\", SOURCEJS_GIT_COMMIT)"],
-		["CoreRecordInformationSDKBranch", "SetRecordProperty(pIsolate, LocalContext, LocalObject, \"SDKBranch\", MakeString(pIsolate, SOURCEJS_SDK_BRANCH))", "SetString(pIsolate, LocalContext, LocalObject, \"SDKBranch\", SOURCEJS_SDK_BRANCH)"],
-		["CoreRecordInformationPlatform", "SetRecordProperty(pIsolate, LocalContext, LocalObject, \"Platform\", MakeString(pIsolate, SOURCEJS_TARGET_PLATFORM))", "SetString(pIsolate, LocalContext, LocalObject, \"Platform\", SOURCEJS_TARGET_PLATFORM)"],
-		["CoreRecordInformationArchitecture", "SetRecordProperty(pIsolate, LocalContext, LocalObject, \"Architecture\", MakeString(pIsolate, SOURCEJS_TARGET_ARCH))", "SetString(pIsolate, LocalContext, LocalObject, \"Architecture\", SOURCEJS_TARGET_ARCH)"],
-		["CoreRecordInformationRuntime", "SetRecordProperty(pIsolate, LocalContext, LocalObject, \"Runtime\", MakeString(pIsolate, \"v8\"))", "SetString(pIsolate, LocalContext, LocalObject, \"Runtime\", \"v8\")"],
-		["CoreRecordInformationGameName", "SetRecordProperty(pIsolate, LocalContext, LocalObject, \"GameName\", MakeString(pIsolate, PathGameRoot.filename().string()))", "SetValue(pIsolate, LocalContext, LocalObject, \"GameName\", MakeString(pIsolate, PathGameRoot.filename().string()))"],
-		["CoreRecordInformationSourceEngine", "SetRecordProperty(pIsolate, LocalContext, LocalObject, \"SourceEngine\", MakeString(pIsolate, \"source\"))", "SetString(pIsolate, LocalContext, LocalObject, \"SourceEngine\", \"source\")"],
-		["CoreRecordInformationSourceEngineBranch", "SetRecordProperty(pIsolate, LocalContext, LocalObject, \"SourceEngineBranch\", MakeString(pIsolate, SOURCEJS_SDK_BRANCH))", "SetString(pIsolate, LocalContext, LocalObject, \"SourceEngineBranch\", SOURCEJS_SDK_BRANCH)"],
+		["CoreRecordInformationVersion", "SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, \"Version\", MakeString(pIsolate, SOURCEJS_VERSION))", "SetString(pIsolate, LocalContext, LocalCoreInformation, \"Version\", SOURCEJS_VERSION)"],
+		["CoreRecordInformationGitCommit", "SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, \"GitCommit\", MakeString(pIsolate, SOURCEJS_GIT_COMMIT))", "SetString(pIsolate, LocalContext, LocalCoreInformation, \"GitCommit\", SOURCEJS_GIT_COMMIT)"],
+		["CoreRecordInformationSDKBranch", "SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, \"SDKBranch\", MakeString(pIsolate, SOURCEJS_SDK_BRANCH))", "SetString(pIsolate, LocalContext, LocalCoreInformation, \"SDKBranch\", SOURCEJS_SDK_BRANCH)"],
+		["CoreRecordInformationPlatform", "SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, \"Platform\", MakeString(pIsolate, SOURCEJS_TARGET_PLATFORM))", "SetString(pIsolate, LocalContext, LocalCoreInformation, \"Platform\", SOURCEJS_TARGET_PLATFORM)"],
+		["CoreRecordInformationArchitecture", "SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, \"Architecture\", MakeString(pIsolate, SOURCEJS_TARGET_ARCH))", "SetString(pIsolate, LocalContext, LocalCoreInformation, \"Architecture\", SOURCEJS_TARGET_ARCH)"],
+		["CoreRecordInformationRuntime", "SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, \"Runtime\", MakeString(pIsolate, \"v8\"))", "SetString(pIsolate, LocalContext, LocalCoreInformation, \"Runtime\", \"v8\")"],
+		["CoreRecordInformationGameName", "SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, \"GameName\", MakeString(pIsolate, PathGameRoot.filename().string()))", "SetValue(pIsolate, LocalContext, LocalCoreInformation, \"GameName\", MakeString(pIsolate, PathGameRoot.filename().string()))"],
+		["CoreRecordInformationSourceEngine", "SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, \"SourceEngine\", MakeString(pIsolate, \"source\"))", "SetString(pIsolate, LocalContext, LocalCoreInformation, \"SourceEngine\", \"source\")"],
+		["CoreRecordInformationSourceEngineBranch", "SetRecordProperty(pIsolate, LocalContext, LocalCoreInformation, \"SourceEngineBranch\", MakeString(pIsolate, SOURCEJS_SDK_BRANCH))", "SetString(pIsolate, LocalContext, LocalCoreInformation, \"SourceEngineBranch\", SOURCEJS_SDK_BRANCH)"],
 	].map(vecMutation => ({ Name: vecMutation[0], Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize core information with own data properties", CoreInformationSource: ReplaceOnce(g_strCoreInformationHelpers, vecMutation[1], vecMutation[2]) })),
 	{ Name: "CoreRecordRequireOwnExports", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Native require rejects inherited namespace exports", CoreInformationSource: ReplaceOnce(g_strCoreInformationHelpers, "if (MaybeHasNativeModule.FromJust()) {", "if (true) {") },
 	{ Name: "CoreRecordRequireUnwind", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Native require preserves package exception during C++ unwinding", CoreInformationSource: ReplaceOnce(g_strCoreInformationHelpers, "if (PackageLookupFailure.HasCaught()) {\n\t\t\t\t\t\tPackageLookupFailure.ReThrow();\n\t\t\t\t\t}\n\n\t\t\t\t\tthrow;", "throw;") },
 	{ Name: "CoreRecordVersionPredicate", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Core unversioned queries reflect non-empty and empty compiled strings", CoreInformationSource: ReplaceOnce(g_strCoreInformationHelpers, GetDefinition("IsCoreUnversionedCallback"), ReplaceOnce(GetDefinition("IsCoreUnversionedCallback"), "SOURCEJS_VERSION[0] == '\\0'", "SOURCEJS_VERSION[0] != '\\0'")) },
 	{ Name: "EntityHookOptionsEntityInheritedSet", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize positional entity-hook options with own fields", EntityHookSource: ReplaceOnce(g_strEntityHookAndGameDescriptionCallbacks, "SetRecordProperty(pIsolate, LocalContext, LocalOptions, kEntityOptionPropertyName, CallbackInformation[kEntityArgumentIndex])", "SetValue(pIsolate, LocalContext, LocalOptions, kEntityOptionPropertyName, CallbackInformation[kEntityArgumentIndex])") },
 	{ Name: "EntityHookOptionsIndexInheritedSet", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize positional entity-hook options with own fields", EntityHookSource: ReplaceOnce(g_strEntityHookAndGameDescriptionCallbacks, "SetRecordProperty(pIsolate, LocalContext, LocalOptions, kHookIndexOptionPropertyName, CallbackInformation[kHookIndexArgumentIndex])", "SetValue(pIsolate, LocalContext, LocalOptions, kHookIndexOptionPropertyName, CallbackInformation[kHookIndexArgumentIndex])") },
-	{ Name: "EntityRecordMethodsInheritedSet", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize Entity records with own methods", PropertySource: ReplaceOnce(g_strPlayerProperties, "return SetRecordFunction(pIsolate, LocalContext, LocalEntityObject, pszFunctionName, Callback, LocalFunctionData);", "return SetFunction(pIsolate, LocalContext, LocalEntityObject, pszFunctionName, Callback, LocalFunctionData);") },
+	{
+		Name: "EntityRecordMethodsInheritedSet",
+		Source: g_strThrowError,
+		GameEventProfile: true,
+		ExpectedFailure: "Initialize Entity records with own methods",
+		PropertySource: ReplaceOnce(g_strPlayerProperties, g_strInstallLiveRecordMethods,
+			ReplaceOnce(g_strInstallLiveRecordMethods, g_strOwnRecordMethodAssignment, `(${g_strIsEntityRecordMethod} ? LocalObject->Set(LocalContext, LocalName, LocalValue).FromMaybe(false) : ${g_strOwnRecordMethodAssignment})`)),
+	},
 	{ Name: "MissingConVarRecordInheritedSet", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize missing ConVar records with own Exists", ConVarSource: ReplaceOnce(g_strConVarProperties, 'if (!SetRecordProperty(pIsolate, LocalContext, LocalConVarObject, "Exists", v8::Boolean::New(pIsolate, false))) {', 'if (!SetBoolean(pIsolate, LocalContext, LocalConVarObject, "Exists", false)) {') },
-	{ Name: "EntityRecordInheritedSet", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize entity records with own data properties", SettersSource: ReplaceOnce(g_strSetters, "LocalObject->CreateDataProperty(LocalContext, LocalName, LocalValue)", "LocalObject->Set(LocalContext, LocalName, LocalValue)") },
+	{ Name: "EntityRecordInheritedSet", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize entity records with own data properties", SettersSource: ReplaceOnce(g_strSetters, "LocalObject->CreateDataProperty(LocalContext, LocalPropertyName, LocalValue)", "LocalObject->Set(LocalContext, LocalPropertyName, LocalValue)") },
 	{ Name: "EntityRecordAddressPartialResult", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Initialize entity records with own data properties", AddressSource: ReplaceOnce(g_strAddressRecord, g_strEntityRecordFailureTail, g_strEntityRecordFailureTail.replace("return {};", "return LocalObject;")) },
 	{ Name: "EntityRecordHandlePartialResult", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Do not return a partially initialized record after string failure", HandleSource: ReplaceOnce(g_strHandleRecord, g_strEntityRecordFailureTail, g_strEntityRecordFailureTail.replace("return {};", "return LocalObject;")) },
 	{ Name: "SpatialPartitionClusterRevalidation", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Preserve cluster first-entity identity and original getter contracts", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, g_strClusterHelpers, ReplaceOnce(g_strClusterHelpers, g_strClusterCallback, ReplaceOnce(g_strClusterCallback, "if (bNeedsEntityRevalidation) {", "if (bNeedsEntityRevalidation && false) {"))) },
@@ -4158,7 +4285,7 @@ const g_vecCases = [
 
 		return { Name: "PlayerTeam" + strName + "Boundary", Source: g_strThrowError, GameEventProfile: true, PlayerCollectionSource: ReplaceOnce(g_strPlayerCollectionHelpers, strDiagnostic, "return;") };
 	}),
-	{ Name: "PlayerTeamIndexPendingCpp", Source: g_strThrowError, GameEventProfile: true, PlayerCollectionSource: ReplaceOnce(g_strPlayerCollectionHelpers, "if (IndexTryCatch.HasCaught()) {\n\t\t\t\t\tIndexTryCatch.ReThrow();\n\t\t\t\t}\n\n\t\t\t\tthrow;", "throw;") },
+	{ Name: "PlayerTeamIndexPendingCpp", Source: g_strThrowError, GameEventProfile: true, PlayerCollectionSource: ReplaceOnce(g_strPlayerCollectionHelpers, "if (IndexConversionFailure.HasCaught()) {\n\t\t\t\t\tIndexConversionFailure.ReThrow();\n\t\t\t\t}\n\n\t\t\t\tthrow;", "throw;") },
 	{ Name: "PlayerTeamProfileFailureSentinel", Source: g_strThrowError, GameEventProfile: true, PlayerCollectionSource: ReplaceOnce(g_strPlayerCollectionHelpers, "if (LocalProfileName.IsEmpty()) {\n\t\t\t\treturn;", "if (LocalProfileName.IsEmpty()) {\n\t\t\t\tCallbackInformation.GetReturnValue().Set(false);\n\t\t\t\treturn;") },
 	...g_vecRecipientDictionaryVoiceCallbacks.map(strName => {
 		const strDiagnostic = "ThrowError(CallbackInformation.GetIsolate(), \"" + strName + " failed with a C++ exception.\");";
@@ -4169,10 +4296,10 @@ const g_vecCases = [
 	{ Name: "RecipientArrayFailureCommit", Source: g_strThrowError, GameEventProfile: true, RecipientDictionaryVoiceSource: ReplaceOnce(g_strRecipientDictionaryVoiceHelpers, "AddUniqueRecipientEntityIndex(vecRecipientEntityIndices, nEntityIndex, bIncludeBots);", "AddUniqueRecipientEntityIndex(vecRecipientEntityIndicesOut, nEntityIndex, bIncludeBots);\n\t\t\t\tAddUniqueRecipientEntityIndex(vecRecipientEntityIndices, nEntityIndex, bIncludeBots);") },
 	{ Name: "VoiceMissingProximitySlot", Source: g_strThrowError, GameEventProfile: true, NoVoiceProximity: true, RecipientDictionaryVoiceSource: ReplaceOnce(g_strRecipientDictionaryVoiceHelpers, "(nVTableIndex == GetVoiceSetClientProximityVTableIndex()) && !HasVoiceClientProximity<IVoiceServer>()", "false") },
 	{ Name: "VoiceFunctionAddressResult", Source: g_strThrowError, GameEventProfile: true, RecipientDictionaryVoiceSource: ReplaceOnce(g_strRecipientDictionaryVoiceHelpers, "return pFunctionAddress;", "return nullptr;") },
-	{ Name: "PlayerButtonSemanticValue", Source: g_strThrowError, GameEventProfile: true, RecipientDictionaryVoiceSource: ReplaceOnce(g_strRecipientDictionaryVoiceHelpers, "return SetRecordProperty(pIsolate, LocalContext, LocalPlayerButtonConstants, pszButtonConstantName, v8::Integer::New(pIsolate, nValue));", "return SetRecordProperty(pIsolate, LocalContext, LocalPlayerButtonConstants, pszButtonConstantName, v8::Integer::New(pIsolate, nValue + 1));") },
+	{ Name: "PlayerButtonSemanticValue", Source: g_strThrowError, GameEventProfile: true, RecipientDictionaryVoiceSource: ReplaceOnce(g_strRecipientDictionaryVoiceHelpers, "return SetRecordProperty(pIsolate, LocalContext, LocalPlayerButtonConstants, pszButtonConstantName, LocalButtonMask);", "return SetRecordProperty(pIsolate, LocalContext, LocalPlayerButtonConstants, pszButtonConstantName, v8::Integer::New(pIsolate, nButtonMask + 1));") },
 	{ Name: "EntityCollectionBoundary", Source: g_strThrowError, GameEventProfile: true, RecipientDictionaryVoiceSource: ReplaceOnce(g_strRecipientDictionaryVoiceHelpers, "ThrowError(CallbackInformation.GetIsolate(), \"GetAllEntitiesCallback failed with a C++ exception.\");", "return;") },
 	{ Name: "EntityCollectionSparseOutput", Source: g_strThrowError, GameEventProfile: true, RecipientDictionaryVoiceSource: ReplaceOnce(g_strRecipientDictionaryVoiceHelpers, "LocalEntityArray->CreateDataProperty(LocalContext, unOutputIndex, LocalEntity)", "LocalEntityArray->CreateDataProperty(LocalContext, unOutputIndex + 1, LocalEntity)") },
-	{ Name: "PlayerLifeStateSemanticValue", Source: g_strThrowError, GameEventProfile: true, RecipientDictionaryVoiceSource: ReplaceOnce(g_strRecipientDictionaryVoiceHelpers, "return SetRecordProperty(pIsolate, LocalContext, LocalPlayerLifeStateConstants, pszLifeStateName, v8::Integer::New(pIsolate, nValue));", "return SetRecordProperty(pIsolate, LocalContext, LocalPlayerLifeStateConstants, pszLifeStateName, v8::Integer::New(pIsolate, nValue + 1));") },
+	{ Name: "PlayerLifeStateSemanticValue", Source: g_strThrowError, GameEventProfile: true, RecipientDictionaryVoiceSource: ReplaceOnce(g_strRecipientDictionaryVoiceHelpers, "return SetRecordProperty(pIsolate, LocalContext, LocalPlayerLifeStateConstants, pszLifeStateName, LocalLifeState);", "return SetRecordProperty(pIsolate, LocalContext, LocalPlayerLifeStateConstants, pszLifeStateName, v8::Integer::New(pIsolate, nLifeState + 1));") },
 	...g_vecEntityClassDictionaryCallbacks.map(strName => {
 		const strDiagnostic = "ThrowError(CallbackInformation.GetIsolate(), \"" + strName + " failed with a C++ exception.\");";
 
@@ -4195,11 +4322,7 @@ const g_vecCases = [
 	{ Name: "FactoryKeyValueNameNUL", Source: g_strThrowError, GameEventProfile: true, PlayerIdentitySource: ReplaceOnce(g_strPlayerIdentityHelpers, "strKeyValueName.empty() || (strKeyValueName.find('\\0') != std::string::npos)", "strKeyValueName.empty()") },
 	{ Name: "FactoryKeyValueStringNUL", Source: g_strThrowError, GameEventProfile: true, PlayerIdentitySource: ReplaceOnce(g_strPlayerIdentityHelpers, "if (FactoryKeyValue.m_strValue.find('\\0') != std::string::npos)", "if (false)") },
 	...[...g_vecFactoryCallbacks, "DestroyEntityByHammerIDCallback"].map(strName => ({ Name: "EntityFactory" + strName + "Boundary", Source: g_strThrowError, GameEventProfile: true, FactoryCallbackSource: ReplaceOnce(g_strFactoryCallbacks, 'ThrowError(CallbackInformation.GetIsolate(), "' + strName + ' failed with a C++ exception.");', "return;") })),
-	...g_vecFactoryCallbacks.slice(0, g_unFactoryClassNameCallbackCount).map(strName => {
-		const strDefinition = ReplaceOnce(GetDefinition(strName), ") try {\n", ") try {\n\t\t\tEnterFixtureEventCallback(CallbackInformation.GetIsolate());\n");
-
-		return { Name: strName + "ClassNameNUL", Source: g_strThrowError, GameEventProfile: true, FactoryCallbackSource: ReplaceOnce(g_strFactoryCallbacks, strDefinition, ReplaceOnce(strDefinition, "strClassName.empty() || (strClassName.find('\\0') != std::string::npos)", "strClassName.empty()")) };
-	}),
+	{ Name: "EntityFactoryClassNameNUL", Source: g_strThrowError, GameEventProfile: true, FactoryCallbackSource: ReplaceOnce(g_strFactoryCallbacks, "strClassName.empty() || (strClassName.find('\\0') != std::string::npos)", "strClassName.empty()") },
 	{ Name: "EntityFactoryGetterKeyNUL", Source: g_strThrowError, GameEventProfile: true, FactoryCallbackSource: ReplaceOnce(g_strFactoryCallbacks, "strKeyName.empty() || (strKeyName.find('\\0') != std::string::npos)", "strKeyName.empty()") },
 	{ Name: "EntityFactoryResolverPendingCpp", Source: g_strThrowError, GameEventProfile: true, FactoryCallbackSource: ReplaceOnce(g_strFactoryCallbacks, "if (EntityResolutionFailure.HasCaught()) {\n\t\t\t\t\tEntityResolutionFailure.ReThrow();\n\t\t\t\t}\n\n\t\t\t\tthrow;", "throw;") },
 	{ Name: "EntityFactorySetterReentrantValue", Source: g_strThrowError, GameEventProfile: true, FactoryCallbackSource: ReplaceOnce(g_strFactoryCallbacks, g_strFactorySetter, g_strFactoryDeferredValueReadSetter) },
@@ -4210,6 +4333,8 @@ const g_vecCases = [
 		"EntityDatamapsGetFloatComponentProperty",
 		"EntityDatamapsSetFloatComponentProperty",
 	].map(strName => ({ Name: strName + "Boundary", Source: g_strThrowError, GameEventProfile: true, DatamapSource: ReplaceOnce(g_strDatamapCallbacks, 'ThrowError(' + ((strName === "FindEntityOutputNameByAddressCallback") ? "CallbackInformation" : "PropertyInformation") + '.GetIsolate(), "' + strName + ' failed with a C++ exception.");', "return;") })),
+	{ Name: "DatamapFieldPathRestoration", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Preserve datamap field path, offset and depth-first precedence", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, "strFieldPath.resize(unParentPathSize);", "strFieldPath.resize(strFieldPath.size());") },
+	{ Name: "DatamapFieldPrefixPrecedence", Source: g_strThrowError, GameEventProfile: true, ExpectedFailure: "Preserve datamap field path, offset and depth-first precedence", DatamapSource: ReplaceOnce(g_strDatamapCallbacks, "!strvChildFieldQuery.empty() &&", "false &&") },
 	{ Name: "DatamapColorPrimitiveGuard", Source: g_strThrowError, GameEventProfile: true, DatamapSource: ReplaceOnce(g_strDatamapCallbacks, "!LocalValue->IsInt32()", "false") },
 	{ Name: "DatamapColorInputPrimitiveGuard", Source: g_strThrowError, GameEventProfile: true, DatamapSource: ReplaceOnce(g_strDatamapCallbacks, "!LocalComponentValue->IsInt32()", "false") },
 	{ Name: "DatamapNameLookupNoexcept", Source: g_strThrowError, GameEventProfile: true, DatamapSource: ReplaceOnce(g_strDatamapCallbacks, "EntityDatamapsGetDatamapFromName(std::string const& strDatamapName) {", "EntityDatamapsGetDatamapFromName(std::string const& strDatamapName) noexcept {") },
@@ -4363,7 +4488,7 @@ const g_vecCases = [
 		["FilesystemTruncationProxy", g_strTruncationCallback, " || CallbackInformation[kOwnershipStateArgumentIndex]->IsProxy()", ""],
 		["KeyValuesStringNUL", g_strKeyValuesNativeStrings, "strValue.find('\\0') != std::string::npos", "false"],
 		["KeyValuesStringLength", g_strKeyValuesNativeStrings, "std::string(*UTF8Value, static_cast<std::size_t>(UTF8Value.length()))", "*UTF8Value"],
-		["KeyValuesHierarchyDescendants", g_strKeyValuesNativeHierarchy, "pKeyValues->GetFirstSubKey()", "pKeyValues->GetNextKey()"],
+		["KeyValuesHierarchyDescendants", g_strKeyValuesNativeHierarchy, "pCurrentKeyValues->GetFirstSubKey()", "pCurrentKeyValues->GetNextKey()"],
 		["ObserverRepeatedSelector", g_strPlayerObserver, "LocalContext, LocalResolvedPlayerValue, vecObserverTargetPropertyNames", "LocalContext, LocalPlayerValue, vecObserverTargetPropertyNames"],
 		["ActiveWeapon", g_strPlayerActiveWeaponSetter, "ResolveFixtureDropHandle(ActiveWeaponHandle, nResolvedWeaponIndex)", "((nResolvedWeaponIndex = ActiveWeaponHandle.GetEntryIndex()) >= 0)"],
 		["WeaponSlots", g_strPlayerWeaponIndices, "ResolveFixtureDropHandle(PlayerHandle, nResolvedPlayerIndex)", "((nResolvedPlayerIndex = PlayerHandle.GetEntryIndex()) >= 0)"],
@@ -4485,8 +4610,8 @@ const g_vecCases = [
 		"EntityDatamapsSetUnsignedProperty",
 		"EntityDatamapsGetBooleanProperty",
 		"EntityDatamapsSetBooleanProperty",
-		"EntityDatamapsGetCharProperty",
-		"EntityDatamapsSetCharProperty",
+		"EntityDatamapsGetCharacterProperty",
+		"EntityDatamapsSetCharacterProperty",
 		"EntityDatamapsGetFloatProperty",
 		"EntityDatamapsSetFloatProperty",
 		"EntityDatamapsGetDoubleProperty",
@@ -4527,7 +4652,7 @@ const g_vecCases = [
 	...[
 		{ Function: "GetObjectValue", Catcher: "PropertyFailure", Indentation: 4 },
 		{ Function: "RequireEventStringFromValue", Catcher: "ConversionFailure", Indentation: 4 },
-		{ Function: "GetEventVariableTypeFromDefinition", Catcher: "DefinitionFailure", Indentation: 5 },
+		{ Function: "GetEventVariableTypeFromDefinition", Catcher: "DefinitionFailure", Indentation: 4 },
 		{ Function: "BuildEventResourceText", Catcher: "ResourceFailure", Indentation: 5 },
 	].map(Guard => {
 		const strDefinition = GetDefinition(Guard.Function);
@@ -4567,7 +4692,7 @@ const g_vecCases = [
 	}),
 	...[
 		"GetConVarCallback",
-		"CVarsRequireConVarFromArguments",
+		"RequireConVarFromArguments",
 		"CreateConVarCallback",
 	].map(strName => {
 		const strDefinition = GetCVarOperationDefinition(strName);
@@ -4593,9 +4718,9 @@ const g_vecCases = [
 
 		return { Name: strName + "Translation", Source: g_strThrowError, CVarOperationSource: ReplaceOnce(g_strCVarOperations, strDefinition, strRegression) };
 	}),
-	{ Name: "ConVarNameNULPrefixOnly", Source: g_strThrowError, CVarLookupSource: ReplaceOnce(g_strCVarLookups, "if (std::memchr(pszEncodedName, '\\0', unEncodedNameLength))", "if (std::memchr(pszEncodedName, '\\0', unEncodedNameLength) == pszEncodedName)") },
+	{ Name: "ConVarNameNULPrefixOnly", Source: g_strThrowError, CVarLookupSource: ReplaceOnce(g_strCVarLookups, "if (std::memchr(pszEncodedName, '\\0', unEncodedNameByteCount))", "if (std::memchr(pszEncodedName, '\\0', unEncodedNameByteCount) == pszEncodedName)") },
 	{ Name: "ConVarNameUTF8ByteCount", Source: g_strThrowError, CVarLookupSource: ReplaceOnce(g_strCVarLookups, "static_cast<std::size_t>(UTF8Value.length())", "std::strlen(pszEncodedName)") },
-	{ Name: "ConVarNameEarlyOutputCommit", Source: g_strThrowError, CVarLookupSource: ReplaceOnce(g_strCVarLookups, "const std::size_t unEncodedNameLength =", "strConVarNameOut.assign(pszEncodedName, static_cast<std::size_t>(UTF8Value.length()));\n\n\t\t\tconst std::size_t unEncodedNameLength =") },
+	{ Name: "ConVarNameEarlyOutputCommit", Source: g_strThrowError, CVarLookupSource: ReplaceOnce(g_strCVarLookups, "const std::size_t unEncodedNameByteCount =", "strConVarNameOut.assign(pszEncodedName, static_cast<std::size_t>(UTF8Value.length()));\n\n\t\t\tconst std::size_t unEncodedNameByteCount =") },
 	{ Name: "ConVarNameEncodingDiagnostic", Source: g_strThrowError, CVarLookupSource: ReplaceOnce(ReplaceOnce(g_strCVarLookups, "if (!pszEncodedName) {\n\t\t\t\tThrowError(pIsolate, kConversionError);\n\t\t\t\tConversionFailure.ReThrow();\n\t\t\t\treturn false;\n\t\t\t}", "if (!pszEncodedName) {\n\t\t\t\treturn false;\n\t\t\t}"), '\t\t\tconstexpr char kConversionError[] = "ConVar name could not be encoded as UTF-8.";\n', "") },
 	...g_vecCVarLookupCallbacks.map(strName => ({ Name: strName + "NameValidation", Source: g_strThrowError, CVarLookupSource: ReplaceOnce(g_strCVarLookups, GetDefinition(strName), ReplaceOnce(GetDefinition(strName), "if (!ReadConVarName(pIsolate, CallbackInformation[kNameArgumentIndex], strConVarName))", "if (g_bConVarNameEncodingFailure && !ReadConVarName(pIsolate, CallbackInformation[kNameArgumentIndex], strConVarName))")) })),
 	{ Name: "CVarListSkipsRegisteredCommand", Source: g_strThrowError, CVarLookupSource: ReplaceOnce(g_strCVarLookups, "if (!AppendCommandBase(const_cast<ConCommandBase*>(pCommandBase)))", "if (!AppendCommandBase(nullptr))") },
@@ -4609,9 +4734,9 @@ const g_vecCases = [
 
 		return { Name: strName + "Translation", Source: g_strThrowError, CVarLookupSource: ReplaceOnce(g_strCVarLookups, strDefinition, strRegression) };
 	}),
-	{ Name: "CommandNameNULPrefixOnly", Source: g_strThrowError, CommandNameSource: ReplaceOnce(g_strCommandName, "if (std::memchr(pszEncodedName, '\\0', unEncodedNameLength))", "if (std::memchr(pszEncodedName, '\\0', unEncodedNameLength) == pszEncodedName)") },
+	{ Name: "CommandNameNULPrefixOnly", Source: g_strThrowError, CommandNameSource: ReplaceOnce(g_strCommandName, "if (std::memchr(pszEncodedName, '\\0', unEncodedNameByteCount))", "if (std::memchr(pszEncodedName, '\\0', unEncodedNameByteCount) == pszEncodedName)") },
 	{ Name: "CommandNameUTF8ByteCount", Source: g_strThrowError, CommandNameSource: ReplaceOnce(g_strCommandName, "static_cast<std::size_t>(UTF8Value.length())", "std::strlen(pszEncodedName)") },
-	{ Name: "CommandNameEarlyOutputCommit", Source: g_strThrowError, CommandNameSource: ReplaceOnce(g_strCommandName, "const std::size_t unEncodedNameLength =", "strCommandNameOut.assign(pszEncodedName, static_cast<std::size_t>(UTF8Value.length()));\n\n\t\t\tconst std::size_t unEncodedNameLength =") },
+	{ Name: "CommandNameEarlyOutputCommit", Source: g_strThrowError, CommandNameSource: ReplaceOnce(g_strCommandName, "const std::size_t unEncodedNameByteCount =", "strCommandNameOut.assign(pszEncodedName, static_cast<std::size_t>(UTF8Value.length()));\n\n\t\t\tconst std::size_t unEncodedNameByteCount =") },
 	{ Name: "CommandNameEncodingDiagnostic", Source: g_strThrowError, CommandNameSource: ReplaceOnce(g_strCommandName, "if (!pszEncodedName) {\n\t\t\t\tThrowError(pIsolate, kConversionError);\n\t\t\t\tConversionFailure.ReThrow();\n\t\t\t\treturn false;\n\t\t\t}", "if (!pszEncodedName) {\n\t\t\t\treturn false;\n\t\t\t}") },
 	{ Name: "CommandNameConversionException", Source: g_strThrowError, CommandNameSource: ReplaceOnce(g_strCommandName, "ConversionFailure.ReThrow();\n\t\t\t\treturn false;\n\t\t\t}\n\n\t\t\tv8::String::Utf8Value", "return false;\n\t\t\t}\n\n\t\t\tv8::String::Utf8Value") },
 	{ Name: "ChecksumEncodingFailure", Source: g_strThrowError, ChecksumAndEventSource: ReplaceOnce(g_strChecksumAndGameEvents, "if (!pszEncodedValue)", "if (!pszEncodedValue && !g_bChecksumEncodingFailure)") },
@@ -4639,14 +4764,37 @@ const g_vecCases = [
 		"SetNetworkRate",
 		"SetUpdateRate",
 	].map(strMethod => ({ Name: "ClientRecord" + strMethod + "InheritedSet", Source: g_strThrowError, ClientSource: ReplaceOnce(g_strClientHelpers, 'SetRecordFunction(pIsolate, LocalContext, LocalClientObject, "' + strMethod + '"', 'SetFunction(pIsolate, LocalContext, LocalClientObject, "' + strMethod + '"'), ExpectedFailure: "Initialize IClient records with own fields and methods" })),
-	...["Incoming", "Outgoing"].map(strFieldName => ({ Name: "ServerStatisticsRecord" + strFieldName + "InheritedSet", Source: g_strThrowError, ServerSource: ReplaceOnce(g_strServerHelpers, 'SetRecordProperty(pIsolate, LocalContext, LocalStatisticsObject, "' + strFieldName + '", v8::Number::New(pIsolate, fl' + strFieldName + '))', 'SetValue(pIsolate, LocalContext, LocalStatisticsObject, "' + strFieldName + '", v8::Number::New(pIsolate, fl' + strFieldName + '))'), ExpectedFailure: "Preserve native callback/property result and type Operation=engines/server Server.GetNetworkStatistics()" })),
+	...["Incoming", "Outgoing"].map(strFieldName => {
+		const strPropertyArguments = `(pIsolate, LocalContext, LocalStatisticsObject, "${strFieldName}", v8::Number::New(pIsolate, fl${strFieldName}Rate))`;
+
+		return {
+			Name: "ServerStatisticsRecord" + strFieldName + "InheritedSet",
+			Source: g_strThrowError,
+			ServerSource: ReplaceOnce(g_strServerHelpers, "SetRecordProperty" + strPropertyArguments, "SetValue" + strPropertyArguments),
+			ExpectedFailure: "Preserve native callback/property result and type Operation=engines/server Server.GetNetworkStatistics()",
+		};
+	}),
 	...[
 		"GetConnectedClientCount",
 		"GetServerPassword",
 		"IsReplayServer",
 		"GetClient",
 		"DisconnectClient",
-	].map(strMethod => ({ Name: "ServerRecord" + strMethod + "InheritedSet", Source: g_strThrowError, ServerSource: ReplaceOnce(g_strServerHelpers, 'SetRecordFunction(pIsolate, LocalContext, LocalEngineServerObject, "' + strMethod + '"', 'SetFunction(pIsolate, LocalContext, LocalEngineServerObject, "' + strMethod + '"'), ExpectedFailure: "Initialize IServer records with own methods" })),
+	].map(strMethod => {
+		g_Assert(g_strServerHelpers.includes('{ "' + strMethod + '", '), "Server record method exists: " + strMethod);
+
+		const strInstallArguments = "(pIsolate, LocalContext, LocalEngineServerObject, MethodBinding.m_pszMethodName, MethodBinding.m_Callback, LocalCallbackData)";
+		const strInstallRecordMethod = "SetRecordFunction" + strInstallArguments;
+		const strSelectedMethod = "(std::strcmp(MethodBinding.m_pszMethodName, " + JSON.stringify(strMethod) + ") == 0)";
+		const strMutatedInstall = "(" + strSelectedMethod + " ? SetFunction" + strInstallArguments + " : " + strInstallRecordMethod + ")";
+
+		return {
+			Name: "ServerRecord" + strMethod + "InheritedSet",
+			Source: g_strThrowError,
+			ServerSource: ReplaceOnce(g_strServerHelpers, strInstallRecordMethod, strMutatedInstall),
+			ExpectedFailure: "Initialize IServer records with own methods",
+		};
+	}),
 	...[
 		"Slay",
 		"ExecuteClientCommand",
@@ -4657,7 +4805,17 @@ const g_vecCases = [
 		"Ban",
 		"ChangeTeam",
 		"GiveNamedItem",
-	].map(strMethod => ({ Name: "PlayerRecord" + strMethod + "InheritedSet", Source: g_strThrowError, PropertySource: ReplaceOnce(g_strPlayerProperties, 'SetRecordFunction(pIsolate, LocalContext, LocalPlayerObject, "' + strMethod + '"', 'SetFunction(pIsolate, LocalContext, LocalPlayerObject, "' + strMethod + '"'), ExpectedFailure: "Initialize Player records with own methods" })),
+	].map(strMethod => {
+		const strInheritedAssignment = `(((RecordMode != LiveRecordMode::BLUEPRINT) && !${g_strIsEntityRecordMethod} && (std::strcmp(MethodBinding.m_pszName, "${strMethod}") == 0)) ? LocalObject->Set(LocalContext, LocalName, LocalValue).FromMaybe(false) : ${g_strOwnRecordMethodAssignment})`;
+
+		return {
+			Name: "PlayerRecord" + strMethod + "InheritedSet",
+			Source: g_strThrowError,
+			PropertySource: ReplaceOnce(g_strPlayerProperties, g_strInstallLiveRecordMethods,
+				ReplaceOnce(g_strInstallLiveRecordMethods, g_strOwnRecordMethodAssignment, strInheritedAssignment)),
+			ExpectedFailure: "Initialize Player records with own methods",
+		};
+	}),
 	{ Name: "ClientAddressCase", Source: g_strThrowError, ClientSource: ReplaceOnce(g_strClientHelpers, g_strClientAddressParser, ReplaceOnce(g_strClientAddressParser, 'constexpr char kAddressPropertyName[] = "Address";', 'constexpr char kAddressPropertyName[] = "address";')) },
 	{ Name: "ClientPropertyGuard", Source: g_strThrowError, ClientSource: ReplaceOnce(g_strClientHelpers, "if (LocalAddressPropertyName.IsEmpty())", "if (!LocalAddressPropertyName.IsEmpty())") },
 	...[
@@ -4685,15 +4843,19 @@ const g_vecCases = [
 	{ Name: "PlayerKickTranslation", Source: g_strThrowError, ServerSource: ReplaceOnce(g_strServerHelpers, 'ThrowError(CallbackInformation.GetIsolate(), "Player.Kick() failed because a native C++ exception occurred.");', "return;") },
 	...g_vecPlayerErrorProbes.map(Probe => ({ Name: Probe.Name + "Translation", Source: g_strThrowError, PlayerSource: ReplaceOnce(g_strPlayerHelpers, 'ThrowError(CallbackInformation.GetIsolate(), "' + Probe.Operation + ' failed because a native C++ exception occurred.");', "return;") })),
 	{ Name: "PlayerGetterTranslation", Source: g_strThrowError, PlayerSource: ReplaceOnce(g_strPlayerHelpers, 'ThrowError(PropertyCallbackInformation.GetIsolate(), "Player property failed because a native C++ exception occurred.");', "return;") },
-	{ Name: "BanWriteDispatchOrder", Source: g_strThrowError, PlayerSource: ReplaceOnce(g_strPlayerHelpers, 'RunServerCommand(pIsolate, "writeid", kOperation) && bWasBanned', 'bWasBanned && RunServerCommand(pIsolate, "writeid", kOperation)') },
-	{ Name: "PlayerOriginKeyCase", Source: g_strThrowError, PlayerSource: ReplaceOnce(g_strPlayerHelpers, 'LocalObject, "X", v8::Number::New(pIsolate, VectorValue.x)', 'LocalObject, "x", v8::Number::New(pIsolate, VectorValue.x)') },
+	{ Name: "BanWriteDispatchOrder", Source: g_strThrowError, PlayerSource: ReplaceOnce(g_strPlayerHelpers, 'RunServerCommand(pIsolate, "writeid", kOperation) && bBanOperationSucceeded', 'bBanOperationSucceeded && RunServerCommand(pIsolate, "writeid", kOperation)') },
+	{ Name: "PlayerOriginKeyCase", Source: g_strThrowError, PlayerSource: ReplaceOnce(g_strPlayerHelpers, 'LocalVectorObject, "X", v8::Number::New(pIsolate, VectorValue.x)', 'LocalVectorObject, "x", v8::Number::New(pIsolate, VectorValue.x)') },
 	...g_vecPlayerQueryProbes.map(Probe => ({ Name: Probe.Name + "Translation", Source: g_strThrowError, PropertySource: ReplaceOnce(g_strPlayerProperties, 'ThrowError(CallbackInformation.GetIsolate(), "' + Probe.Operation + ' failed because a native C++ exception occurred.");', "return;") })),
 	{ Name: "PlayerPropertyWriteTranslation", Source: g_strThrowError, PropertySource: ReplaceOnce(g_strPlayerProperties, 'ThrowError(PropertyCallbackInformation.GetIsolate(), "Player property write failed because a native C++ exception occurred.");', "return;") },
 	{ Name: "EntityPropertyTranslation", Source: g_strThrowError, PropertySource: ReplaceOnce(g_strPlayerProperties, 'ThrowError(PropertyCallbackInformation.GetIsolate(), "Entity property failed because a native C++ exception occurred.");', "return;") },
 	{ Name: "EntityPropertyWriteTranslation", Source: g_strThrowError, PropertySource: ReplaceOnce(g_strPlayerProperties, 'ThrowError(PropertyCallbackInformation.GetIsolate(), "Entity property write failed because a native C++ exception occurred.");', "return;") },
 	{ Name: "ConVarPropertyTranslation", Source: g_strThrowError, ConVarSource: ReplaceOnce(g_strConVarProperties, 'ThrowError(PropertyCallbackInformation.GetIsolate(), "ConVar property failed because a native C++ exception occurred.");', "return;") },
 	{ Name: "ConVarPropertyWriteTranslation", Source: g_strThrowError, ConVarSource: ReplaceOnce(g_strConVarProperties, 'ThrowError(PropertyCallbackInformation.GetIsolate(), "ConVar property write failed because a native C++ exception occurred.");', "return;") },
-	{ Name: "ConVarNaNValidation", Source: g_strThrowError, ConVarSource: ReplaceOnce(g_strConVarProperties, "!std::isfinite(dblValue) || (std::fabs(dblValue) > kMaximumNativeFloat)", "std::fabs(dblValue) > kMaximumNativeFloat") },
+	{
+		Name: "ConVarNaNValidation",
+		Source: g_strThrowError,
+		ConVarSource: ReplaceOnce(g_strConVarProperties, "!std::isfinite(dblFloatValue) || (std::fabs(dblFloatValue) > kMaximumNativeFloat)", "std::fabs(dblFloatValue) > kMaximumNativeFloat"),
+	},
 	...g_vecConCommandErrorProbes.map(Probe => ({ Name: "ConCommand" + Probe.Name + "Translation", Source: g_strThrowError, ConCommandSource: ReplaceOnce(g_strConCommandProperties, 'ThrowError(PropertyCallbackInformation.GetIsolate(), "' + Probe.Operation + ' failed because a native C++ exception occurred.");', "return;") })),
 	{ Name: "CoreVersionTranslation", Source: g_strThrowError, ConCommandSource: ReplaceOnce(g_strConCommandProperties, 'ThrowError(CallbackInformation.GetIsolate(), "core.GetVersion() failed because a native C++ exception occurred.");', "return;") },
 	{ Name: "ConCommandPropertyCase", Source: g_strThrowError, ConCommandSource: ReplaceOnce(g_strConCommandProperties, 'constexpr char kIsCommandPropertyName[] = "IsCommand";', 'constexpr char kIsCommandPropertyName[] = "isCommand";') },
@@ -4774,7 +4936,7 @@ function SelectFixtureCases() {
 	}
 
 	if (g_bEntityRecordsOnly) {
-		return g_vecCases.filter(Case => (Case.Name === "Current") || (Case.Name === "CurrentNoBaseEntity") || Case.Name.startsWith("EntityRecord") || Case.Name.startsWith("MissingConVarRecord") || ["HandleZeroValidity", "AddressKeyCase", "AddressNumber"].includes(Case.Name));
+		return g_vecCases.filter(Case => (Case.Name === "Current") || (Case.Name === "CurrentNoBaseEntity") || Case.Name.startsWith("EntityRecord") || Case.Name.startsWith("EntityCollection") || Case.Name.startsWith("MissingConVarRecord") || ["HandleZeroValidity", "AddressKeyCase", "AddressNumber"].includes(Case.Name));
 	}
 
 	if (g_bRuntimeRequireOnly) {
@@ -4856,6 +5018,8 @@ if (g_bRuntimeRequireOnly) {
 		"RuntimeCommonJSExportsExecuteCommonJS",
 		"RuntimeCommonJSExportsRequirePackageModule",
 		"RuntimeRecordsWithoutUInt64",
+		"RuntimeRecordsRuntimeSlot",
+		"RuntimeRecordsTokenSlot",
 		...g_vecRuntimeRecordControls.map(Control => Control.Name),
 	], "Keep private require metadata/failures, CommonJS initialization and runtime record factory/capability controls.");
 }
@@ -4955,22 +5119,6 @@ if (g_bMapLoadTypeOnly) {
 if (g_bInstallationOnly) {
 	g_Assert.deepEqual(g_vecSelectedCases.map(Case => Case.Name), [
 		"Current",
-		"InstallationMessageHookOwnArguments",
-		"InstallationMessageHookOwnFields",
-		"InstallationMessageRecipientOwnIndices",
-		"InstallationMessageRecipientOwnFields",
-		"InstallationMessageBitBufferOwnFields",
-		"InstallationProtobufOwnRecipientIndices",
-		"InstallationProtobufOwnRecipientFields",
-		"InstallationProtobufOwnBindingAddress",
-		"InstallationProtobufOwnBindingOperation",
-		"InstallationProtobufOwnMethods",
-		"InstallationGlobalsOwnMethods",
-		"InstallationBaseMessageFields",
-		"InstallationBaseMessageContainers",
-		"InstallationBaseMessageFractionBits",
-		"InstallationDialogOwnFields",
-		"InstallationGlobalsSDKBranchOwnField",
 		"InstallationRepeatedInt32Revalidation",
 		"InstallationRepeatedUInt32Revalidation",
 		"InstallationRepeatedFloatRevalidation",
@@ -5006,6 +5154,22 @@ if (g_bInstallationOnly) {
 		"InstallationRawName1",
 		"InstallationScopeCleanup",
 		"InstallationScopeClearOrder",
+		"InstallationMessageHookOwnArguments",
+		"InstallationMessageHookOwnFields",
+		"InstallationMessageRecipientOwnIndices",
+		"InstallationMessageRecipientOwnFields",
+		"InstallationMessageBitBufferOwnFields",
+		"InstallationProtobufOwnRecipientIndices",
+		"InstallationProtobufOwnRecipientFields",
+		"InstallationProtobufOwnBindingAddress",
+		"InstallationProtobufOwnBindingOperation",
+		"InstallationProtobufOwnMethods",
+		"InstallationGlobalsOwnMethods",
+		"InstallationBaseMessageFields",
+		"InstallationBaseMessageContainers",
+		"InstallationBaseMessageFractionBits",
+		"InstallationDialogOwnFields",
+		"InstallationGlobalsSDKBranchOwnField",
 	], "Keep the positive profile, every prior control and chat/name/lifecycle controls.");
 }
 

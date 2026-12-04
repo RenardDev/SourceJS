@@ -17,6 +17,7 @@ const g_vecMutations = [
 	{ Name: "CountOverflow", Old: "if (HookInformation.m_unDispatchCount < std::numeric_limits<std::size_t>::max())", New: "if (true)" },
 	{ Name: "ShutdownDetach", Old: "m_vecHooks.clear();\n\n\t\tm_pV8Runtime = nullptr;", New: "m_vecHooks.clear();" },
 	{ Name: "HookKind", Old: "FindOrCreateHook(strDispatchHookName, \"vsp\")", New: "FindOrCreateHook(strDispatchHookName, \"invalid\")" },
+	{ Name: "TickBridge", Old: "m_pV8Runtime->EmitTick(s_strTickEventName);", New: "m_pV8Runtime->EmitEvent(s_strTickEventName, \"[]\");" },
 ];
 const g_vecProfiles = (process.platform === "win32") ? [
 	{ Name: "Win32", Arguments: ["-G", "Visual Studio 17 2022", "-A", "Win32"] },
@@ -44,9 +45,11 @@ namespace SourceJS {
 	class V8Runtime {
 	public:
 		void EmitEvent(std::string const& strEventName, std::string const& strPayload);
+		void EmitTick(std::string const& strEventName);
 
 	public:
 		std::function<void(std::string const&, std::string const&)> m_Callback;
+		std::function<void(std::string const&)> m_TickCallback;
 	};
 } // namespace SourceJS
 
@@ -71,6 +74,12 @@ namespace SourceJS {
 	void V8Runtime::EmitEvent(std::string const& strEventName, std::string const& strPayload) {
 		if (m_Callback) {
 			m_Callback(strEventName, strPayload);
+		}
+	}
+
+	void V8Runtime::EmitTick(std::string const& strEventName) {
+		if (m_TickCallback) {
+			m_TickCallback(strEventName);
 		}
 	}
 } // namespace SourceJS
@@ -183,6 +192,25 @@ namespace {
 		Manager.Shutdown();
 		Manager.Shutdown();
 		Require(Manager.GetHooks().empty(), "repeated shutdown");
+
+		std::size_t unTickDispatches = 0;
+		Runtime.m_Callback = [](std::string const&, std::string const&) {
+			Require(false, "native tick used generic dispatch");
+		};
+		Runtime.m_TickCallback = [&Manager, &unTickDispatches](std::string const& strName) {
+			++unTickDispatches;
+			auto const& vecHooks = Manager.GetHooks();
+			Require((strName == "Tick") && (vecHooks.size() == 1) && (vecHooks.front().m_unDispatchCount == unTickDispatches), "native tick counted before delivery");
+		};
+
+		Manager.Initialize(&Runtime);
+		Manager.EmitTick();
+		Manager.EmitTick();
+		Require((unTickDispatches == 2) && (Manager.GetHooks().size() == 1), "native tick bridge");
+
+		Manager.Initialize(nullptr);
+		Manager.EmitTick();
+		Require((unTickDispatches == 2) && (Manager.GetHooks().front().m_unDispatchCount == 3), "detached native tick observation");
 	}
 } // namespace
 
@@ -194,7 +222,7 @@ int main(const int nArgumentCount, char**) {
 
 	try {
 		RunContracts();
-		std::puts("[native] hook registry, lifecycle, binary payload, aliasing, reentrancy and counter scenarios passed");
+		std::puts("[native] hook registry, lifecycle, binary payload, aliasing, reentrancy, tick and counter scenarios passed");
 
 		return 0;
 	} catch (std::exception const& Exception) {
@@ -233,14 +261,30 @@ function RunCommand(strCommand, vecArguments) {
 	g_Assert.equal(Result.status, 0, strCommand + ": " + (Result.error?.message ?? (Result.stdout + Result.stderr)));
 }
 
+function RunFixtureProcess(strProgram, vecArguments) {
+	let strExecutable = strProgram;
+	if (process.platform === "win32") {
+		const strRealProgram = g_FileSystem.realpathSync(strProgram);
+		const strRelativeProgram = g_Path.relative(g_FileSystem.realpathSync(g_strTemporaryRoot), strRealProgram);
+		g_Assert.match(strRelativeProgram, /^(?:Win32|X64)[/\\]Release[/\\]HookManagerContracts\.exe$/);
+
+		// Execute a private copy so a recently executed image cannot block the next link.
+		const strRunDirectory = g_FileSystem.mkdtempSync(g_Path.join(g_Path.dirname(strRealProgram), "Run-"));
+		strExecutable = g_Path.join(strRunDirectory, g_Path.basename(strRealProgram));
+		g_FileSystem.copyFileSync(strRealProgram, strExecutable, g_FileSystem.constants.COPYFILE_EXCL);
+	}
+
+	return g_ChildProcess.spawnSync(strExecutable, vecArguments, { encoding: "utf8", windowsHide: true, timeout: g_unCommandTimeoutMilliseconds });
+}
+
 function RunFixture(strProgram, bRegression) {
-	const Result = g_ChildProcess.spawnSync(strProgram, [], { encoding: "utf8", windowsHide: true, timeout: g_unCommandTimeoutMilliseconds });
+	const Result = RunFixtureProcess(strProgram, []);
 	g_Assert.equal(Result.status, bRegression ? 1 : 0, Result.error?.message ?? (Result.stdout + Result.stderr));
 
 	if (bRegression) {
 		g_Assert.match(Result.stderr, /\[native\] hook-manager failure:/, "Compiled regression must fail a native assertion.");
 	} else {
-		g_Assert.match(Result.stdout, /\[native\] hook registry, lifecycle, binary payload, aliasing, reentrancy and counter scenarios passed/);
+		g_Assert.match(Result.stdout, /\[native\] hook registry, lifecycle, binary payload, aliasing, reentrancy, tick and counter scenarios passed/);
 	}
 }
 
@@ -276,7 +320,7 @@ try {
 		const strProgram = (process.platform === "win32") ? g_Path.join(strBinaryRoot, "Release/HookManagerContracts.exe") : g_Path.join(strBinaryRoot, "HookManagerContracts");
 		RunFixture(strProgram, false);
 
-		const InvalidArgumentsResult = g_ChildProcess.spawnSync(strProgram, ["UnexpectedArgument"], { encoding: "utf8", windowsHide: true, timeout: g_unCommandTimeoutMilliseconds });
+		const InvalidArgumentsResult = RunFixtureProcess(strProgram, ["UnexpectedArgument"]);
 		g_Assert.equal(InvalidArgumentsResult.status, 2, InvalidArgumentsResult.error?.message ?? (InvalidArgumentsResult.stdout + InvalidArgumentsResult.stderr));
 		g_Assert.equal(InvalidArgumentsResult.signal, null, "Invalid arity must not terminate with a signal.");
 		g_Assert.match(InvalidArgumentsResult.stderr, /^Usage: HookManagerContracts\b/);

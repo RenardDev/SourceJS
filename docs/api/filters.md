@@ -1,14 +1,14 @@
 # `require("filters")`
 
-> AI navigation: use the contents to locate scans, live fields, recipient records, ownership, and errors. This hand-maintained reference follows the installed native module; navigation does not replace a full review when required.
+> AI navigation: the contents link to the native scans, result lifetimes, and error contracts.
 
-Module index: [SourceJS API Reference](README.md)
+[SourceJS API Reference](README.md)
 
-The root `filters` module exposes four low-level, one-shot scans over the current server state. It does not cache results and it does not aggregate the higher-level iterator modules. Import `filters/players`, `filters/entities`, `filters/recipients`, or `filters/weapons` when reusable predicates or mutable recipient collections are needed.
+The root `filters` module exposes four one-shot scans of the current server state. Each call builds a fresh result array. For reusable predicates or mutable recipient filters, import the relevant higher-level module. [Players](filters-players.md) | [Entities](filters-entities.md) | [Recipients](filters-recipients.md) | [Weapons](filters-weapons.md)
 
-Scans and live wrapper operations run synchronously on the server/game thread. They do not enqueue backend IO requests or accept `Blocking` options.
+Scans and live wrapper operations run synchronously on the game thread.
 
-The installed native `filters` module is required. Missing runtime/module lookup or required engine capabilities fails rather than installing a fallback collection. A module being present does not prove that every required engine interface is currently available.
+Import requires an active SourceJS runtime with the native `filters` module. Individual scans also depend on the corresponding engine interfaces.
 
 ## Contents
 
@@ -31,28 +31,22 @@ const {
 } = require("filters");
 ```
 
-The module has four public scan operations: `GetAllEntities`, `GetAllPlayers`, `GetAllRecipients`, and `GetAllWeapons`. It does not expose nested namespaces, a module-name field, or a default export.
-
 ## Result lifetime
 
-Separate scan calls are independent observations, not one atomic world snapshot; do not assume their counts or wrapper identities describe the same instant.
+Each call observes the server at the time of that scan. Calls made separately can reflect different counts or identities.
 
-Each call scans native state immediately and returns a new JavaScript array or recipient record:
-
-- arrays and recipient indexes are point-in-time collections;
-- entity, player, and weapon entries are fresh native wrappers whose accessors read current state while their indexes resolve; a wrapper does not pin an entity or preserve identity across index reuse;
-- `GetAllRecipients()` returns a point-in-time recipient record whose `RecipientPlayers` entries are live native Player wrappers;
-- the separate `filters/players` package returns compact player records with values captured by that scan;
-- no result keeps an entity or player alive across deletion, disconnect, index reuse, or a map transition;
-- do not store scan results as a permanent registry.
+- The returned arrays and the recipient record's `RecipientIndexes` capture membership for one scan.
+- Entity, player, and weapon entries are native wrappers. Their accessors read current state by index, including the Player wrappers in a recipient record's `RecipientPlayers` array.
+- Use a fresh scan after deletion, disconnect, index reuse, or a map transition. A retained wrapper can resolve to a different object after its index is reused.
+- To capture player field values during a scan, use the player iterator. [Player filters](filters-players.md)
 
 ## `GetAllPlayers`
 
 ### `GetAllPlayers()`
 
-Returns a new array containing every connected player recognized by `IPlayerInfoManager`, including bots. The array is ordered by entity index.
+Returns a new array of connected Player wrappers from `IPlayerInfoManager`, including bots, in entity-index order.
 
-Each result is a native Player wrapper with the live properties below and the native Entity fields and methods described under `GetAllEntities`:
+Player wrappers expose the live fields below alongside the Entity fields and methods. [Entity wrapper fields](#getallentities)
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -71,17 +65,17 @@ Each result is a native Player wrapper with the live properties below and the na
 
 The wrapper also provides `Slay()`, `ExecuteClientCommand(strCommand, bServerSide?)`, `SetName(strName)`, `Say(strMessage)`, `SayTeam(strMessage)`, `Kick(strMessage?)`, `Ban(nBanDuration?, bKickPlayer?, bWriteBanList?)`, and `ChangeTeam(TeamReference)`. SDKs with `CBasePlayer::GiveNamedItem` additionally provide `GiveNamedItem(strItem, nSubtype?, bRemoveIfNotCarried?)`; the final option exists only on SDKs whose method declares it.
 
-`ChangeTeam(TeamReference)` accepts a non-negative signed 32-bit team index or a selected-profile team name. Name lookup ignores ASCII case and removes underscores, hyphens, and ordinary spaces. An unknown name or nullish/negative selector fails the non-negative-team check instead of selecting all teams; this differs from the unrestricted-scan fallback used by team scan helpers. Use the canonical keys from `GetTeamNames()` in `players/teams` when selecting a configured team.
+`ChangeTeam(TeamReference)` accepts a non-negative signed 32-bit index or a name from the selected team profile. Name lookup ignores ASCII case, underscores, hyphens, and spaces. Unknown names, nullish selectors, and negative indexes fail the non-negative team check. Use the keys returned by `GetTeamNames()` for configured teams. [Team profiles](players-teams.md)
 
-Omitted native `Ban()` arguments default to `0`, `true`, and `true`. A supplied duration must be a primitive number containing a finite integer from `0` through `2147483647`; numeric `-0` is accepted as `0`. There is no numeric coercion: fractional, non-finite, out-of-range and non-number inputs, including explicit `undefined` or `null`, fail before receiver lookup or native command dispatch. Supplied flags must be primitive booleans. See the [compact-player duration contract](filters-players.md#compact-player-records). Command-dispatch success does not prove that a ban was applied or persisted by the engine.
+`Ban()` defaults to a duration of `0` minutes and enables both kicking and writing the ban list. Pass a finite integer from `0` through `2147483647` as a primitive number. Numeric `-0` is treated as `0`. Invalid durations, including explicit `undefined` and `null`, and flags other than primitive booleans throw before receiver lookup or command dispatch. The returned boolean reports whether SourceJS dispatched the requested server commands. [Compact-player duration contract](filters-players.md#compact-player-records)
 
-The scan already supplies live Player wrappers. Read them directly at the point of use; no additional `Player()` conversion is required:
+Read each live Player wrapper directly inside the loop.
 
 ```js
 const { GetAllPlayers } = require("filters");
 const { LogInfo } = require("loggers");
 
-const g_InspectCurrentPlayers = () => {
+const InspectCurrentPlayers = () => {
 	for (const Player of GetAllPlayers()) {
 		if (!Player.Connected) {
 			continue;
@@ -91,53 +85,52 @@ const g_InspectCurrentPlayers = () => {
 	}
 };
 
-g_InspectCurrentPlayers();
+InspectCurrentPlayers();
 ```
 
 ## `GetAllEntities`
 
 ### `GetAllEntities()`
 
-Scans edict indexes from zero through `CGlobalVars.maxEntities - 1`, skips free edicts, and returns a new array of native Entity objects.
+Scans indexes from zero through `CGlobalVars.maxEntities - 1` and returns a new array of Entity wrappers for non-free edicts.
 
 Every result has live `Index`, `Valid`, `Free`, `ClassName`, `StateFlags`, `NetworkSerialNumber`, `Edict`, `BaseEntity`, `Address`, `BaseHandle`, and `HandleValue` properties. Core methods are `RemoveEntity()` and, when the selected SDK exposes `CBaseEntity::AcceptInput`, `SlayEntity()` and `CallEntityInput(strInputName, InputValue?, flInputDelay?)`.
 
-SDK capability can add the complete typed send-property and datamap method families:
+The selected SDK can expose additional methods.
 
-- `GetEntityProperty` and `SetEntityProperty`, with `Integer`, `Float`, `String`, `Vector`, and `Entity` variants;
-- `GetEntityDataMap`, `GetEntityDataMapProperty`, and `SetEntityDataMapProperty`, with the same typed variants.
+- Send properties expose `GetEntityProperty` and `SetEntityProperty` with `Integer`, `Float`, `String`, `Vector`, and `Entity` suffixes for typed variants.
+- Datamaps expose `GetEntityDataMap` and the `GetEntityDataMapProperty` and `SetEntityDataMapProperty` families with those same typed variants.
 
-Use the scan to inspect the current world rather than maintaining a stale entity list:
+Count the current entities by class name and log the ten largest groups.
 
 ```js
 const { GetAllEntities } = require("filters");
 const { LogInfo } = require("loggers");
 
-const g_ReportBusiestEntityClasses = () => {
+const ReportBusiestEntityClasses = () => {
 	const unMaximumReportedEntityClassCount = 10;
 	const mapEntityCountsByClassName = new Map();
-
-	const CompareEntityClassCounts = (vecLeftClassCountEntry, vecRightClassCountEntry) => vecRightClassCountEntry[1] - vecLeftClassCountEntry[1];
 
 	for (const Entity of GetAllEntities()) {
 		const unEntityClassCount = mapEntityCountsByClassName.get(Entity.ClassName) ?? 0;
 		mapEntityCountsByClassName.set(Entity.ClassName, unEntityClassCount + 1);
 	}
 
+	const CompareEntityClassCounts = (vecLeftClassCountEntry, vecRightClassCountEntry) => vecRightClassCountEntry[1] - vecLeftClassCountEntry[1];
 	const vecBusiestEntityClasses = [...mapEntityCountsByClassName.entries()].sort(CompareEntityClassCounts).slice(0, unMaximumReportedEntityClassCount);
 	LogInfo("RootFilterEntityClasses %s", JSON.stringify(vecBusiestEntityClasses));
 };
 
-g_ReportBusiestEntityClasses();
+ReportBusiestEntityClasses();
 ```
 
-See [`entities/entity`](entities-entity.md) for every Entity operation and its selected-SDK rules.
+The Entity reference lists methods and SDK availability. [Entity operations](entities-entity.md)
 
 ## `GetAllRecipients`
 
 ### `GetAllRecipients()`
 
-Builds a point-in-time recipient record for all connected human clients. Bots are deliberately excluded; use `GetAllRecipients()` from [`filters/recipients`](filters-recipients.md) when they must be included.
+Builds a point-in-time recipient record for connected human clients. To include bots, use `GetAllRecipients()` from the recipient filter module. [Recipient filters](filters-recipients.md)
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -145,13 +138,13 @@ Builds a point-in-time recipient record for all connected human clients. Bots ar
 | `RecipientPlayers` | object[] | Fresh native Player wrappers for indexes still connected while the result is built. |
 | `RecipientCount` | number | Number of collected recipient indexes. |
 
-The record can be passed directly to message APIs because they consume its `RecipientIndexes` array. Delivery still requires the corresponding message capability in a running SourceJS server context:
+Pass the record to message APIs that consume `RecipientIndexes`. This example requires `SayText2` support in the running server.
 
 ```js
 const { GetAllRecipients } = require("filters");
 const { SayText2 } = require("messages");
 
-const g_SendConfigurationReloadMessage = () => {
+const SendConfigurationReloadMessage = () => {
 	const Recipients = GetAllRecipients();
 	if (Recipients.RecipientCount === 0) {
 		return;
@@ -159,33 +152,33 @@ const g_SendConfigurationReloadMessage = () => {
 
 	const Message = new SayText2("SourceJS configuration reloaded.", { Chat: true });
 	if (!Message.SendUserMessage(Recipients)) {
-		throw new Error("The configuration message could not be delivered.");
+		throw new Error("The configuration message could not be sent.");
 	}
 };
 
-g_SendConfigurationReloadMessage();
+SendConfigurationReloadMessage();
 ```
 
-The root result is an ordinary JavaScript record, not a `RecipientFilter` instance or mutable native recipient state. Editing `RecipientIndexes` does not synchronize `RecipientCount` or `RecipientPlayers`; those fields describe the original scan. Use [`filters/recipients`](filters-recipients.md) for `RecipientFilter`, `AddRecipient()`/`RemoveRecipient()`/`UpdateRecipients()`, team selection, bot inclusion, and player resolution.
+The result is a plain JavaScript record. If you edit `RecipientIndexes`, `RecipientCount` and `RecipientPlayers` still describe the original scan. Use a `RecipientFilter` for coordinated changes through `AddRecipient()`, `RemoveRecipient()`, or `UpdateRecipients()`. [Recipient filters](filters-recipients.md)
 
 ## `GetAllWeapons`
 
 ### `GetAllWeapons()`
 
-Scans current non-free edicts and returns a new array for entities whose class names start with `weapon_`. It does not consult a game-specific weapon catalog. Each result has the complete native Entity fields and methods described above plus:
+Scans non-free edicts and returns a new array of wrappers for entities with the `weapon_` class-name prefix. Each wrapper exposes the Entity fields and methods plus the two fields below. [Entity wrapper fields](#getallentities)
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `IsWeapon` | boolean | Whether the current class name starts with `weapon_`. |
 | `Weapon` | string | Class name with the `weapon_` prefix removed. |
 
-Build current diagnostics from the returned objects instead of assuming a game-specific weapon list:
+Group the current weapon entity indexes by weapon name and log each group.
 
 ```js
 const { GetAllWeapons } = require("filters");
 const { LogInfo } = require("loggers");
 
-const g_ReportWeaponIndexesByName = () => {
+const ReportWeaponIndexesByName = () => {
 	const mapWeaponIndexesByName = new Map();
 	for (const Weapon of GetAllWeapons()) {
 		let vecWeaponIndexes = mapWeaponIndexesByName.get(Weapon.Weapon);
@@ -204,17 +197,17 @@ const g_ReportWeaponIndexesByName = () => {
 	}
 };
 
-g_ReportWeaponIndexesByName();
+ReportWeaponIndexesByName();
 ```
 
-Use [`filters/weapons`](filters-weapons.md) for reusable class/tag predicates and [`weapons/entity`](weapons-entity.md) for the decorated weapon API.
+The weapon iterator adds reusable class and tag predicates. The decorated weapon API adds game-specific operations. [Weapon filters](filters-weapons.md) | [Weapon entity API](weapons-entity.md)
 
 ## Errors and ownership
 
 - `GetAllPlayers()` and `GetAllRecipients()` require `IPlayerInfoManager`, `IVEngineServer`, and current globals/edicts.
 - `GetAllEntities()` requires `CGlobalVars` and `IVEngineServer` edicts.
-- `GetAllWeapons()` requires `CGlobalVars` and `IVEngineServer` edicts; classification uses each edict's class name.
-- Missing engine prerequisites throw; an empty current world returns an empty collection.
-- Returned arrays and `RecipientIndexes`/`RecipientPlayers` arrays belong to JavaScript and may be changed without changing the engine.
+- `GetAllWeapons()` requires `CGlobalVars` and `IVEngineServer` edicts.
+- Missing engine interfaces cause the scan to throw. A successful scan with no matches returns an empty array or a recipient record with zero recipients.
+- JavaScript owns the returned arrays, including `RecipientIndexes` and `RecipientPlayers`. Editing array membership affects only that result.
 - `Address`, `Edict.Address`, and `BaseEntity.Address` are borrowed engine addresses represented as `bigint`. Never deallocate them or reuse them after the entity becomes invalid.
-- Re-run the appropriate scan after disconnects, deletion, creation, or map transitions. If identity must survive deferred work, retain and compare the original serial-aware handle or client identity: a current getter can resolve a new occupant of the same index.
+- For deferred work within the same map, capture a valid `HandleValue` during the scan and compare it with a fresh result before acting on an entity index. A value of `-1` means the handle is unavailable. Re-resolve player identities after disconnects and discard old results on map transitions.

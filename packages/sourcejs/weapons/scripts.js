@@ -5,10 +5,11 @@ const { GetModule } = require("internal/runtime");
 const { KeyValues } = require("keyvalues");
 const { GAME_ROOT } = require("paths");
 
-const g_WeaponsScriptsRuntime = GetModule("weapons/scripts");
-const g_mapScriptCache = new Map();
 const g_strWeaponClassPrefix = "weapon_";
 const g_WeaponScriptClassNamePattern = /^weapon_[a-z0-9_]+$/;
+
+const g_WeaponScriptsRuntime = GetModule("weapons/scripts");
+const g_mapScriptCache = new Map();
 
 function GetWeaponClassNameFromValue(strWeaponScriptName) {
 	if ((typeof strWeaponScriptName !== "string") || !strWeaponScriptName.trim()) {
@@ -16,7 +17,9 @@ function GetWeaponClassNameFromValue(strWeaponScriptName) {
 	}
 
 	const strNormalizedWeaponScriptName = strWeaponScriptName.trim().toLowerCase();
-	const strWeaponClassName = strNormalizedWeaponScriptName.startsWith(g_strWeaponClassPrefix) ? strNormalizedWeaponScriptName : `${g_strWeaponClassPrefix}${strNormalizedWeaponScriptName}`;
+	const strWeaponClassName = strNormalizedWeaponScriptName.startsWith(g_strWeaponClassPrefix)
+		? strNormalizedWeaponScriptName
+		: `${g_strWeaponClassPrefix}${strNormalizedWeaponScriptName}`;
 	if (!g_WeaponScriptClassNamePattern.test(strWeaponClassName)) {
 		throw new TypeError("GetWeaponClassNameFromValue() accepts only letters, digits, and underscores.");
 	}
@@ -24,26 +27,39 @@ function GetWeaponClassNameFromValue(strWeaponScriptName) {
 	return strWeaponClassName;
 }
 
-function GetScriptPath(strWeaponScriptName) {
-	const strPath = `${GAME_ROOT.replace(/\\/g, "/")}/scripts/${GetWeaponClassNameFromValue(strWeaponScriptName)}.txt`;
-	const strNormalizedPath = strPath.replace(/\/+/g, "/");
+function GetMountedScriptPath(strWeaponClassName) {
+	return `scripts/${strWeaponClassName}.txt`;
+}
 
-	return strPath.startsWith("//") ? ("/" + strNormalizedPath) : strNormalizedPath;
+function GetLooseScriptPath(strMountedScriptPath) {
+	const strLooseScriptPath = `${GAME_ROOT.replace(/\\/g, "/")}/${strMountedScriptPath}`;
+	const strNormalizedPath = strLooseScriptPath.replace(/\/+/g, "/");
+
+	return strLooseScriptPath.startsWith("//") ? ("/" + strNormalizedPath) : strNormalizedPath;
+}
+
+function GetScriptPath(strWeaponScriptName) {
+	return GetLooseScriptPath(GetMountedScriptPath(GetWeaponClassNameFromValue(strWeaponScriptName)));
+}
+
+function FindScriptPath(strWeaponClassName) {
+	const strMountedScriptPath = GetMountedScriptPath(strWeaponClassName);
+	const strLooseScriptPath = GetLooseScriptPath(strMountedScriptPath);
+	if (DoesFileExist(strLooseScriptPath)) {
+		return strLooseScriptPath;
+	}
+
+	// The engine resolves relative paths through its game search paths, including mounted packs.
+	return DoesFileExist(strMountedScriptPath) ? strMountedScriptPath : null;
 }
 
 function Has(strWeaponScriptName) {
-	return DoesFileExist(GetScriptPath(strWeaponScriptName));
+	return FindScriptPath(GetWeaponClassNameFromValue(strWeaponScriptName)) !== null;
 }
 
-function Load(strWeaponScriptName) {
-	const strWeaponClassName = GetWeaponClassNameFromValue(strWeaponScriptName);
+function LoadScriptRecord(strWeaponClassName, strWeaponScriptFilePath) {
 	if (g_mapScriptCache.has(strWeaponClassName)) {
 		return g_mapScriptCache.get(strWeaponClassName);
-	}
-
-	const strWeaponScriptFilePath = GetScriptPath(strWeaponClassName);
-	if (!DoesFileExist(strWeaponScriptFilePath)) {
-		throw new Error(`weapons/scripts.Load() could not find weapon script Path="${strWeaponScriptFilePath}".`);
 	}
 
 	const WeaponScriptRecord = {
@@ -58,13 +74,29 @@ function Load(strWeaponScriptName) {
 	return WeaponScriptRecord;
 }
 
+function Load(strWeaponScriptName) {
+	const strWeaponClassName = GetWeaponClassNameFromValue(strWeaponScriptName);
+	if (g_mapScriptCache.has(strWeaponClassName)) {
+		return g_mapScriptCache.get(strWeaponClassName);
+	}
+
+	const strWeaponScriptFilePath = FindScriptPath(strWeaponClassName);
+	if (strWeaponScriptFilePath === null) {
+		throw new Error(`weapons/scripts.Load() could not find weapon script Path="${GetMountedScriptPath(strWeaponClassName)}".`);
+	}
+
+	return LoadScriptRecord(strWeaponClassName, strWeaponScriptFilePath);
+}
+
 // Preserve the public query contract: allocate a snapshot and load missing
 // scripts/owned KeyValues into the cache; returned records share those owners.
 function GetAll() {
 	const vecWeaponScriptRecords = [];
-	for (const strWeaponClassName of g_WeaponsScriptsRuntime.GetClasses()) {
-		if (Has(strWeaponClassName)) {
-			vecWeaponScriptRecords.push(Load(strWeaponClassName));
+	for (const strNativeClassName of g_WeaponScriptsRuntime.GetClasses()) {
+		const strWeaponClassName = GetWeaponClassNameFromValue(strNativeClassName);
+		const strWeaponScriptFilePath = FindScriptPath(strWeaponClassName);
+		if (strWeaponScriptFilePath !== null) {
+			vecWeaponScriptRecords.push(LoadScriptRecord(strWeaponClassName, strWeaponScriptFilePath));
 		}
 	}
 
@@ -84,11 +116,11 @@ function ClearCache() {
 
 const g_WeaponScriptsAPI = {
 	GetAll,
-	GetClasses: g_WeaponsScriptsRuntime.GetClasses,
+	GetClasses: g_WeaponScriptsRuntime.GetClasses,
 	ClearCache,
 	Has,
 	Load,
-	GetNames: g_WeaponsScriptsRuntime.GetNames,
+	GetNames: g_WeaponScriptsRuntime.GetNames,
 	GetScriptPath,
 };
 

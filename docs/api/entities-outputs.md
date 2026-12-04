@@ -1,12 +1,20 @@
 # `require("entities/outputs")`
 
-> Warning: this module resolves and hooks `CBaseEntityOutput::FireOutput` in live server memory. Use addresses only during the callback that supplied them, remove every owned hook during plugin unload, and use the table of contents to keep ABI and lifetime rules together.
+> AI navigation: start with the selected SDK profile and function resolution, then check the callback argument and lifetime contracts before installing a hook.
 
-The [package](../../packages/sourcejs/entities/outputs.js), backed by [native hook bindings](../../src/sourcejs/MemoryHookManager.cpp), loads the selected Source 1 ABI profile from runtime `SOURCE_DATA_ROOT/entityoutputs` (packaged beneath `addons/sourcejs/data/sourcejs/entityoutputs`), resolves `CBaseEntityOutput::FireOutput` through `memory/manager`, lazily creates or reuses one module-scoped function hook, and converts its payload into Entity and Variant values.
+The module loads the selected Source 1 ABI profile from
+`SOURCE_DATA_ROOT/entityoutputs`, packaged under
+`addons/sourcejs/data/sourcejs/entityoutputs`. It resolves
+`CBaseEntityOutput::FireOutput` through `memory/manager`, creates the shared
+hook on demand, and decodes each invocation into Entity and Variant values.
+[Package](../../packages/sourcejs/entities/outputs.js) · [Native hook manager](../../src/sourcejs/MemoryHookManager.cpp)
 
-Use `listeners.RegisterEntityOutputListener` for ordinary observation. Use this module when a plugin needs the raw function address, ABI signature, mutable hook arguments, deliberate output suppression, or direct trampoline access.
+Use `listeners.RegisterEntityOutputListener` to observe map outputs. Use
+`entities/outputs` for ABI details and direct access to the output hook.
 
-Install and remove hooks on the game thread. Entity/Variant decoding requires the live engine world; hooks do not make engine or V8 access safe from worker threads. Export cleanup through the case-sensitive SourceJS-owned `Unload` lifecycle key; no lowercase alias is installed, and a function exported only as `UnloadPlugin` is not called automatically.
+Install and remove hooks on the game thread. Decode Entity and Variant values
+against the live engine world, and keep borrowed invocation addresses within
+their callback. Export hook cleanup under the case-sensitive `Unload` key.
 
 ## Table of contents
 
@@ -23,66 +31,92 @@ Install and remove hooks on the game thread. Entity/Variant decoding requires th
 
 ## Import and capabilities
 
+Import the whole module to list its 15 exported functions and check whether
+the active SDK's profile file is available. Use named imports for individual
+operations.
+
 ```js
-const g_EntityOutputs = require("entities/outputs");
+const EntityOutputs = require("entities/outputs");
 const { LogInfo } = require("loggers");
 
-const g_ReportEntityOutputCapabilities = function ReportEntityOutputCapabilities() {
-	LogInfo("ReportEntityOutputCapabilities Result=%j", { HasCurrentProfile: g_EntityOutputs.HasEntityOutputData(), ExportNames: Object.keys(g_EntityOutputs).sort(), SupportedSDKBranches: g_EntityOutputs.GetSupportedEntityOutputSDKBranches() });
-};
+function ReportEntityOutputCapabilities() {
+	LogInfo("ReportEntityOutputCapabilities Result=%j", {
+		HasCurrentProfile: EntityOutputs.HasEntityOutputData(),
+		ExportNames: Object.keys(EntityOutputs).sort(),
+		SupportedSDKBranches: EntityOutputs.GetSupportedEntityOutputSDKBranches(),
+	});
+}
 
-g_ReportEntityOutputCapabilities();
+ReportEntityOutputCapabilities();
 ```
-
-The whole-module import is intentional in this capability inventory because the example inspects the exact runtime export set. Operational examples below import each function directly.
-
-The module has exactly 15 PascalCase exports. It does not install lower-camel compatibility aliases:
 
 | Export | Result |
 | --- | --- |
-| [`GetSupportedEntityOutputSDKBranches()`](#getsupportedentityoutputsdkbranches) | SDK branch names present in the required index. |
+| [`GetSupportedEntityOutputSDKBranches()`](#getsupportedentityoutputsdkbranches) | New array of SDK branch names from the profile index. |
 | [`HasEntityOutputData(strSDKBranch = GetActiveSDKBranch())`](#hasentityoutputdatastrsdkbranch--getactivesdkbranch) | Trims and lowercases a non-empty branch name, then returns whether the branch is indexed and its profile file exists. Throws `TypeError` for a non-string or blank branch name. |
-| [`GetEntityOutputDataFilePath(strSDKBranch = GetActiveSDKBranch())`](#getentityoutputdatafilepathstrsdkbranch--getactivesdkbranch) | Resolves the branch profile and returns its absolute Source filesystem path under `SOURCE_DATA_ROOT/entityoutputs`. It does not check that the file exists. Invalid/blank branch names throw `TypeError`, unsupported branches throw `RangeError`, and a missing indexed data-file entry throws `Error`. |
+| [`GetEntityOutputDataFilePath(strSDKBranch = GetActiveSDKBranch())`](#getentityoutputdatafilepathstrsdkbranch--getactivesdkbranch) | Absolute Source filesystem path for the indexed profile. Use `HasEntityOutputData()` to check file availability. |
 | [`LoadEntityOutputData(strSDKBranch = GetActiveSDKBranch())`](#loadentityoutputdatastrsdkbranch--getactivesdkbranch) | Loads and parses the profile on a cache miss, then returns that profile's shared cached record object. |
 | [`ClearEntityOutputDataCache()`](#clearentityoutputdatacache) | Clears the index and profile caches and returns `true`. |
 | [`ParseEntityOutputINI(strEntityOutputINIText)`](#parseentityoutputinistrentityoutputinitext) | Strictly parses one profile without caching it. |
 | [`GetEntityFireOutputData(strSDKBranch = GetActiveSDKBranch())`](#getentityfireoutputdatastrsdkbranch--getactivesdkbranch) | Returns the selected profile's cached `Functions.FireOutput` descriptor object; throws if that descriptor is absent. |
 | [`GetEntityFireOutputIdentifier(strSDKBranch = GetActiveSDKBranch())`](#getentityfireoutputidentifierstrsdkbranch--getactivesdkbranch) | Returns the selected profile's active-platform binary identifier string (symbol or byte signature); throws if the profile has no non-empty identifier for that platform. |
-| `GetEntityFireOutputArguments(strSDKBranch = GetActiveSDKBranch())` | Returns a new array of raw hook argument types: `"address"` for the C++ `this` argument first, followed by the selected profile's platform/architecture argument types. Windows x64 requires `ArgumentsWindowsX64`; it never falls back to the x86 layout. |
+| [`GetEntityFireOutputArguments(strSDKBranch = GetActiveSDKBranch())`](#abi-arguments) | New array of raw hook argument types. It starts with `"address"` for C++ `this`, followed by the selected profile's types for the active ABI. Windows x64 requires `ArgumentsWindowsX64`. |
 | [`GetEntityFireOutputAddress(strSDKBranch = GetActiveSDKBranch())`](#getentityfireoutputaddressstrsdkbranch--getactivesdkbranch) | Returns the resolved nonzero function address as `bigint`; throws `ReferenceError` if the profile identifier cannot be resolved. |
-| [`GetEntityFireOutputHookOptions(strSDKBranch = GetActiveSDKBranch(), HookOverrides = {})`](#getentityfireoutputhookoptionsstrsdkbranch--getactivesdkbranch-hookoverrides--) | Returns a new `memory/hooks.CreateFunctionHook()` options object with `Address`, `Arguments`, `Convention`, and `ReturnType: "void"`; spreads `HookOverrides` last, so overrides replace matching defaults. |
-| [`NormalizeEntityFireOutputArguments(vecFireOutputArgumentValues, unStackAddress = undefined)`](#normalizeentityfireoutputargumentsvecfireoutputargumentvalues-unstackaddress--undefined) | Returns a new normalized array. Windows x86 accepts nine raw values with the pre-hook's nonzero BigInt `StackAddress`, or copies five already-normalized values. Windows x64 and Linux require and copy exactly five values. Non-array input throws `TypeError`; invalid lengths throw `RangeError`. |
-| [`GetEntityFireOutputContext(HookPayload)`](#getentityfireoutputcontexthookpayload) | Requires `HookPayload.Arguments`, normalizes it, and returns that array plus four non-negative BigInt addresses, finite `Delay`, nullable `OutputName`, nullable Variant `Value`, and nullable `Activator`/`Caller` entity wrappers. |
-| [`CreateEntityFireOutputHook(HookCallback = undefined, strSDKBranch = undefined, bRollbackNewHookOnFailure = false)`](#createentityfireoutputhookhookcallback--undefined-strsdkbranch--undefined-brollbacknewhookonfailure--false) | Returns the single module-scoped hook, creating it with the requested (or active) SDK branch when absent; an existing hook is reused and the branch argument is ignored. A non-`undefined` callback must be a function and is registered with `.Pre()`; `undefined` creates/reuses without registering one. The optional boolean enables failed-registration rollback only for a native record created by this call; the default preserves the cached hook. |
-| [`RemoveEntityFireOutputHook()`](#removeentityfireoutputhook) | Calls `Remove()` on the active hook and clears the module-scoped reference only on success. Returns `false` if no hook is active or removal fails, and `true` after successful removal. |
+| [`GetEntityFireOutputHookOptions(strSDKBranch = GetActiveSDKBranch(), HookOverrides = {})`](#getentityfireoutputhookoptionsstrsdkbranch--getactivesdkbranch-hookoverrides--) | New options record for `memory/hooks.CreateFunctionHook()`. The function resolves `Address`, `Arguments`, and `Convention`, sets `ReturnType` to `"void"`, then applies `HookOverrides`. |
+| [`NormalizeEntityFireOutputArguments(vecFireOutputArgumentValues, unStackAddress = undefined)`](#normalizeentityfireoutputargumentsvecfireoutputargumentvalues-unstackaddress--undefined) | New five-value array. Windows x86 also accepts nine raw values with the pre-hook's nonzero `bigint` `StackAddress` in the valid x86 range. Invalid input type throws `TypeError` and invalid length throws `RangeError`. |
+| [`GetEntityFireOutputContext(HookPayload)`](#getentityfireoutputcontexthookpayload) | Requires `HookPayload.Arguments`, normalizes it, and returns that array plus four non-negative `bigint` addresses, finite `Delay`, nullable `OutputName`, nullable Variant `Value`, and nullable `Activator`/`Caller` entity wrappers. |
+| [`CreateEntityFireOutputHook(HookCallback = undefined, strSDKBranch = undefined, bRollbackNewHookOnFailure = false)`](#createentityfireoutputhookhookcallback--undefined-strsdkbranch--undefined-brollbacknewhookonfailure--false) | Shared hook. The branch is used when initializing it. A supplied function is registered with `.Pre()`. The rollback option attempts removal after failed registration only for a native record created by the call. |
+| [`RemoveEntityFireOutputHook()`](#removeentityfireoutputhook) | `false` when there is no active hook. Otherwise returns the boolean from `Remove()` and clears the shared reference on success. Exceptions from `Remove()` propagate. |
 
-For profile APIs, the internal `GetActiveSDKBranch()` reads the real-time `GetGlobalVariables().SDKBranch` property whenever the branch argument is omitted. `CreateEntityFireOutputHook()` resolves that default only when it creates the shared hook. Passing a branch never selects another loaded engine; it selects profile data for diagnostics or explicit low-level work.
+The profile APIs default to `GetGlobalVariables().SDKBranch` when the branch
+argument is omitted. An explicit branch selects profile data. The shared
+hook reads the branch only when initializing.
 
-The shipped index currently maps `blade`, `bms`, `csgo`, `css`, `dods`, `gmod`, `hl2dm`, `l4d2`, `orangebox`, `sdk2013`, and `tf2`. Other SourceJS SDK branches can be valid server targets while having no entity-output profile. `HasEntityOutputData(strSDKBranch)` reports `false` for those branches; APIs that require a profile throw.
+The shipped index covers `blade`, `bms`, `csgo`, `css`, `dods`, `gmod`,
+`hl2dm`, `l4d2`, `orangebox`, `sdk2013`, and `tf2`. Check
+`HasEntityOutputData(strSDKBranch)` for runtime availability. Operations that
+require a profile throw when the branch is unsupported.
 
 ## Profiles and cache
 
 ### `GetSupportedEntityOutputSDKBranches()`
 
-Reads `entityoutputs/index.json` and returns its exact profile keys. The returned array is a point-in-time list; changing it does not edit the index.
+Loads the profile index on the first read and returns a fresh array of its
+`Profiles` keys. These keys are SDK branch names.
 
 ### `HasEntityOutputData(strSDKBranch = GetActiveSDKBranch())`
 
-Trims and lowercases a non-empty branch string, then returns `true` only when the normalized branch is indexed and its mapped INI file exists. A well-formed unknown branch returns `false`; a non-string or blank branch throws `TypeError`.
+Trims and lowercases the branch string. Returns `true` when the branch is
+indexed and its mapped INI exists, or `false` for an unknown branch or missing
+file. A malformed branch name or index can throw.
 
 ### `GetEntityOutputDataFilePath(strSDKBranch = GetActiveSDKBranch())`
 
-Returns the mapped INI path below `SOURCE_DATA_ROOT/entityoutputs` without checking whether the file exists. Slash normalization preserves a valid leading UNC pair (`//server/share`); it does not establish path containment. Invalid or blank branch names throw `TypeError`; unsupported branches throw `RangeError`; missing file mappings or invalid/empty file names throw `Error`.
+Joins `SOURCE_DATA_ROOT/entityoutputs` and the mapped INI filename. Slash
+normalization preserves a leading UNC pair such as `//server/share`. Use a
+trusted packaged index and check file existence separately. An invalid or blank
+branch throws `TypeError`, an unsupported branch throws `RangeError`, and an
+invalid or empty filename throws `Error`.
 
 ### `LoadEntityOutputData(strSDKBranch = GetActiveSDKBranch())`
 
-On a cache miss, parses the mapped INI and caches the result by profile name. Branches such as `css`, `dods`, `hl2dm`, `sdk2013`, and `tf2` share the `orangebox` profile and therefore receive the same cached object.
+On a cache miss, checks that the mapped INI exists, reads it, and caches the
+parsed record by profile name. The `css`, `dods`, `hl2dm`, `orangebox`,
+`sdk2013`, and `tf2` branches share the `orangebox` profile and receive the
+same cached object.
 
-The returned record and its nested values are shared, mutable cache objects in the current plugin context, not a live view of the INI file. Changes to fields consumed by later `LoadEntityOutputData()`, `GetEntityFireOutputData()`, or address-resolution calls are visible until `ClearEntityOutputDataCache()` clears the caches; the next load rereads and parses the file.
+The returned record and nested values belong to the plugin context's mutable
+cache. Later lookups in that context see local edits to the record. Clear the
+caches to load a new copy from disk.
 
 ### `ClearEntityOutputDataCache()`
 
-Clears both the parsed index and every loaded profile, then returns `true`. Existing JavaScript references remain ordinary objects, but later loads create new records from disk. Removing a live hook is a separate operation.
+Clears the index and profile caches and returns `true`. Existing references
+retain their data, and later loads read new records from disk. Use
+`RemoveEntityFireOutputHook()` to remove an owned live hook.
+
+Run the cache example in a fresh plugin context with the packaged L4D2
+profile. It temporarily edits the cached record and verifies the reload.
 
 ```js
 const {
@@ -93,22 +127,24 @@ const {
 } = require("entities/outputs");
 const { LogInfo } = require("loggers");
 
-const g_VerifyEntityOutputCache = function VerifyEntityOutputCache() {
+function VerifyEntityOutputCache() {
 	const strSDKBranch = "l4d2";
 	if (!HasEntityOutputData(strSDKBranch)) {
 		throw new Error("The L4D2 entity-output profile is not installed.");
 	}
 
 	const FirstProfile = LoadEntityOutputData(strSDKBranch);
-	const SameProfile = LoadEntityOutputData(strSDKBranch);
-	LogInfo("VerifyEntityOutputCache CachedIdentity=%s Path=%s", FirstProfile === SameProfile, GetEntityOutputDataFilePath(strSDKBranch));
+	const bCacheIdentity = FirstProfile === LoadEntityOutputData(strSDKBranch);
+	if (!bCacheIdentity) {
+		throw new Error("Repeated reads returned different cached profiles.");
+	}
 
+	const strProfilePath = GetEntityOutputDataFilePath(strSDKBranch);
 	const strOriginalBinary = FirstProfile.Binary;
 	const strTemporaryBinary = `${strOriginalBinary}_documentation`;
 
 	try {
 		FirstProfile.Binary = strTemporaryBinary;
-
 		if (LoadEntityOutputData(strSDKBranch).Binary !== strTemporaryBinary) {
 			throw new Error("LoadEntityOutputData() did not return the edited cached profile.");
 		}
@@ -122,50 +158,67 @@ const g_VerifyEntityOutputCache = function VerifyEntityOutputCache() {
 		throw new Error("Clearing the cache did not reload the profile from disk.");
 	}
 
+	LogInfo("VerifyEntityOutputCache CachedIdentity=%s Path=%s", bCacheIdentity, strProfilePath);
 	LogInfo("VerifyEntityOutputCache ReloadedBinary=%s", ReloadedProfile.Binary);
-};
+}
 
-g_VerifyEntityOutputCache();
+VerifyEntityOutputCache();
 ```
 
 ## Profile records
 
 ### Profile object
 
-`LoadEntityOutputData()` and `ParseEntityOutputINI()` return:
+`LoadEntityOutputData()` and `ParseEntityOutputINI()` return the same record
+shape.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `Binary` | `string` | Binary name passed to `memory/manager.ResolveBinaryIdentifier()`, normally `"server"`. |
-| `ServerCheckEnabled` | `boolean` | Whether the profile's server check is enabled. |
+| `ServerCheckEnabled` | `boolean` | Normalized value of the INI's `server_check` field. |
 | `Functions` | `object` | Function descriptors keyed by PascalCase names. |
 
 ### FireOutput descriptor
 
-`Profile.Functions.FireOutput` and `GetEntityFireOutputData()` expose:
+Read `Profile.Functions.FireOutput` directly or obtain the descriptor with
+`GetEntityFireOutputData()`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `IdentifierLinux` | `string` | Linux ELF symbol or signature. |
 | `IdentifierWindows` | `string` | Windows signature or exported symbol. |
 | `ArgumentsLinux` | `string[]` | Profile argument types before SourceJS adds `this`. |
-| `ArgumentsWindows` | `string[]` | Windows x86 layout: five `uint` words containing the inline by-value Variant, then activator/caller addresses and delay. |
-| `ArgumentsWindowsX64` | `string[]` | Windows x64 layout: address of the by-value Variant copy, activator/caller addresses, then delay. |
+| `ArgumentsWindows` | `string[]` | Windows x86 uses five `uint` words for the inline by-value Variant, then activator and caller addresses and delay. |
+| `ArgumentsWindowsX64` | `string[]` | Windows x64 uses the address of the by-value Variant copy, then activator and caller addresses and delay. |
 
-The normalized top-level record exposes only `Binary`, `ServerCheckEnabled`, and `Functions`. Descriptor keys are normalized to PascalCase; additional descriptor values are retained under those normalized keys, though the module uses only the fields listed above. The descriptor and its argument arrays are mutable references in the shared cached profile. A hook uses the options supplied when it is created; later profile edits do not update it. Remove the active hook before changing profile data, then create a new hook to apply those changes.
+Descriptor names and keys are normalized to PascalCase, including any
+additional descriptor fields. A cached profile shares its descriptor and
+argument arrays across lookups in the same context. The hook captures its
+options at creation. To apply profile changes, remove the owned hook before
+creating a fresh one.
 
 ### `ParseEntityOutputINI(strEntityOutputINIText)`
 
-Parses one INI string without accessing the filesystem or cache. The returned record fields and descriptor names use PascalCase. A `#` starts a comment only outside a quoted value; an escaped quote does not close that value. Exact `True` and `False` values become booleans; argument type names are trimmed, lowercased, and validated by `memory/helpers.Type.NormalizeDataType()`.
+Parses the supplied INI text into a new profile record. A `#` starts a comment
+outside quoted values, and an escaped quote leaves the quoted value open.
+Exact `True` and `False` values become booleans. Argument type names are
+trimmed, lowercased, and validated by `memory/helpers.Type.NormalizeDataType()`.
 
-The INI requires a non-empty `binary` and a `[function]` section, and every nested function descriptor must be an object. `server_check` defaults to `true`; when present, it must be boolean. Parsing normalizes those external INI keys to the PascalCase record fields above. Duplicate sections, nested sections without a parent, duplicate keys, malformed lines, and unknown memory types throw.
+Supply a non-empty `binary`, a `[function]` section, and an object for every
+nested function descriptor. The optional `server_check` field is boolean and
+defaults to `true`. Duplicate sections or keys, nested sections without a
+parent, malformed lines, and unknown memory types throw.
+
+The example parses an in-memory profile. Use the packaged profile for the
+active SDK when resolving or installing a hook.
 
 ```js
 const { ParseEntityOutputINI } = require("entities/outputs");
 const { LogInfo } = require("loggers");
 
-const g_VerifyParsedEntityOutputProfile = function VerifyParsedEntityOutputProfile() {
-	const unWindowsProfileArgumentCount = 8;
+function VerifyParsedEntityOutputProfile() {
+	const unWindowsX86ProfileArgumentCount = 8;
+	const unLinuxAndWindowsX64ProfileArgumentCount = 4;
 	const Profile = ParseEntityOutputINI(`
 binary = server
 server_check = True
@@ -182,79 +235,95 @@ server_check = True
 		throw new Error("ParseEntityOutputINI() returned unexpected Binary or ServerCheckEnabled values.");
 	}
 
-	if (Profile.Functions.FireOutput.ArgumentsWindows.length !== unWindowsProfileArgumentCount) {
-		throw new Error("ParseEntityOutputINI() returned an unexpected Windows FireOutput argument count.");
+	const FireOutput = Profile.Functions.FireOutput;
+	if ((FireOutput.ArgumentsWindows.length !== unWindowsX86ProfileArgumentCount)
+		|| (FireOutput.ArgumentsLinux.length !== unLinuxAndWindowsX64ProfileArgumentCount)
+		|| (FireOutput.ArgumentsWindowsX64.length !== unLinuxAndWindowsX64ProfileArgumentCount)) {
+		throw new Error("ParseEntityOutputINI() returned unexpected FireOutput argument counts.");
 	}
 
 	LogInfo("VerifyParsedEntityOutputProfile Result=%j", {
-		WindowsArgumentTypes: Profile.Functions.FireOutput.ArgumentsWindows,
-		WindowsX64ArgumentTypes: Profile.Functions.FireOutput.ArgumentsWindowsX64,
+		WindowsArgumentTypes: FireOutput.ArgumentsWindows,
+		WindowsX64ArgumentTypes: FireOutput.ArgumentsWindowsX64,
 		ServerCheckEnabled: Profile.ServerCheckEnabled,
 		Binary: Profile.Binary,
-		IdentifierLinux: Profile.Functions.FireOutput.IdentifierLinux,
+		IdentifierLinux: FireOutput.IdentifierLinux,
 	});
-};
+}
 
-g_VerifyParsedEntityOutputProfile();
+VerifyParsedEntityOutputProfile();
 ```
 
 ## Function resolution
 
 ### `GetEntityFireOutputData(strSDKBranch = GetActiveSDKBranch())`
 
-Returns the shared cached `Functions.FireOutput` descriptor object. Throws if the active profile has no `FireOutput` descriptor.
+Returns the selected profile's shared `Functions.FireOutput` record. Throws
+when the profile lacks that descriptor.
 
 ### `GetEntityFireOutputIdentifier(strSDKBranch = GetActiveSDKBranch())`
 
-Selects `IdentifierWindows` or `IdentifierLinux` from the current `memory/manager.PLATFORM`. Unsupported platforms, or a selected value that is missing, empty, or not a string, throw.
+Uses `memory/manager.PLATFORM` to select `IdentifierWindows` or
+`IdentifierLinux`. The platform must be supported and its identifier must
+be a non-empty string.
 
-Linux profiles commonly identify FireOutput by a mangled ELF symbol such as `_ZN17CBaseEntityOutput10FireOutputE9variant_tP11CBaseEntityS2_f`; Windows profiles commonly use a byte signature. The native resolver receives either form as a string and returns the resolved address as a JavaScript `bigint`.
+Packaged Linux profiles commonly use a mangled ELF symbol. Packaged Windows
+profiles commonly use a byte signature. The native resolver accepts the
+identifier string and returns an address as a JavaScript `bigint`.
 
 ### `GetEntityFireOutputAddress(strSDKBranch = GetActiveSDKBranch())`
 
-Calls `memory/manager.ResolveBinaryIdentifier(EntityOutputData.Binary, strSelectedFireOutputIdentifier)`. The native resolver decides whether the selected identifier is a symbol or signature. SourceJS does not guess in JavaScript or fall back to a fake address. Returns the resolved address as `bigint`; a null native address (`0n`) throws `ReferenceError`.
+Calls `memory/manager.ResolveBinaryIdentifier()` with the profile's `Binary`
+and the selected identifier. Returns the positive `bigint` function address.
+An unresolved address or invalid resolver result throws `ReferenceError`.
 
 ### `GetEntityFireOutputHookOptions(strSDKBranch = GetActiveSDKBranch(), HookOverrides = {})`
 
-Returns a new object suitable for `memory/hooks.CreateFunctionHook()`:
+Builds a new `memory/hooks.CreateFunctionHook()` options record with these
+defaults.
 
 | Field | Value |
 | --- | --- |
 | `Address` | Resolved `FireOutput` address as `bigint`. |
 | `Arguments` | Complete argument type array from `GetEntityFireOutputArguments()`, including the leading `"address"` for `this`. |
-| `Convention` | `"thiscall"` on Windows or `"cdecl"` on Linux. The native x64 implementation selects Windows x64 or System V AMD64 argument placement; `"win64"`/`"sysv"` are not accepted option strings. |
-| `ReturnType` | Always `"void"`. |
+| `Convention` | `"thiscall"` on Windows or `"cdecl"` on Linux. The native x64 implementation uses the calling ABI for that platform. |
+| `ReturnType` | `"void"`. |
 
-Own enumerable properties from `HookOverrides` are applied last. `HookOverrides` defaults to `{}`; a supplied non-`undefined` value must be a non-null, non-array object or a `TypeError` is thrown. This is intended for an ABI expert who has verified a game-specific correction. Overriding `Address`, `Arguments`, `Convention`, or `ReturnType` incorrectly can crash the server.
+`HookOverrides` defaults to `{}`. Arrays, `null`, and non-object values throw
+`TypeError`. The function resolves the defaults first, then copies the
+overrides' own enumerable properties. Use ABI overrides only with values
+verified for the running game and architecture.
 
 ```js
 const {
-	GetEntityFireOutputArguments,
+	HasEntityOutputData,
 	GetEntityFireOutputData,
-	GetEntityFireOutputHookOptions,
+	LoadEntityOutputData,
 	GetEntityFireOutputIdentifier,
 	GetEntityFireOutputAddress,
-	HasEntityOutputData,
-	LoadEntityOutputData,
+	GetEntityFireOutputArguments,
+	GetEntityFireOutputHookOptions,
 } = require("entities/outputs");
 const { LogInfo } = require("loggers");
 
-const g_ReportEntityFireOutputResolution = function ReportEntityFireOutputResolution() {
+function ReportEntityFireOutputResolution() {
 	if (!HasEntityOutputData()) {
 		throw new Error("ReportEntityFireOutputResolution() requires an entity-output profile for the active SDK branch.");
 	}
 
 	const FireOutputDescriptor = GetEntityFireOutputData();
 	const EntityOutputProfile = LoadEntityOutputData();
-	const strFireOutputIdentifier = GetEntityFireOutputIdentifier();
-	const unFireOutputAddress = GetEntityFireOutputAddress();
-	const vecFireOutputArgumentTypes = GetEntityFireOutputArguments();
-	const FireOutputHookOptions = GetEntityFireOutputHookOptions();
 	if (FireOutputDescriptor !== EntityOutputProfile.Functions.FireOutput) {
 		throw new Error("GetEntityFireOutputData() did not return the shared cached FireOutput descriptor.");
 	}
 
-	if ((FireOutputHookOptions.Address !== unFireOutputAddress) || (FireOutputHookOptions.ReturnType !== "void") || (JSON.stringify(FireOutputHookOptions.Arguments) !== JSON.stringify(vecFireOutputArgumentTypes))) {
+	const strFireOutputIdentifier = GetEntityFireOutputIdentifier();
+	const unFireOutputAddress = GetEntityFireOutputAddress();
+	const vecFireOutputArgumentTypes = GetEntityFireOutputArguments();
+	const FireOutputHookOptions = GetEntityFireOutputHookOptions();
+	if ((FireOutputHookOptions.Address !== unFireOutputAddress) ||
+		(FireOutputHookOptions.ReturnType !== "void") ||
+		(JSON.stringify(FireOutputHookOptions.Arguments) !== JSON.stringify(vecFireOutputArgumentTypes))) {
 		throw new Error("GetEntityFireOutputHookOptions() returned unexpected Address, ReturnType, or Arguments values.");
 	}
 
@@ -267,14 +336,16 @@ const g_ReportEntityFireOutputResolution = function ReportEntityFireOutputResolu
 		ReturnType: FireOutputHookOptions.ReturnType,
 		FireOutputArgumentTypes: vecFireOutputArgumentTypes,
 	});
-};
+}
 
-g_ReportEntityFireOutputResolution();
+ReportEntityFireOutputResolution();
 ```
 
 ## ABI arguments
 
-`GetEntityFireOutputArguments(strSDKBranch = GetActiveSDKBranch())` always adds the hidden `CBaseEntityOutput* this` address expected by SourceJS memory hooks.
+`GetEntityFireOutputArguments(strSDKBranch = GetActiveSDKBranch())` returns a
+new array of argument type names. It prepends `"address"` for the
+hidden `CBaseEntityOutput* this` address expected by SourceJS memory hooks.
 
 | Platform | Architecture | `Convention` option | Raw type layout |
 | --- | --- | --- | --- |
@@ -283,15 +354,29 @@ g_ReportEntityFireOutputResolution();
 | Linux | x86 | `cdecl` | `address, address, address, address, float` |
 | Linux | x64 | `cdecl` (native System V AMD64 ABI) | `address, address, address, address, float` |
 
-The profiles select `ArgumentsWindows` for Windows x86, `ArgumentsWindowsX64` for Windows x64, and `ArgumentsLinux` for both Linux architectures. Missing architecture data throws rather than reusing a different ABI. The runtime architecture labels are `x86` and `x64`, not `x86_64`.
+SourceJS selects `ArgumentsWindows` for Windows x86, `ArgumentsWindowsX64`
+for Windows x64, and `ArgumentsLinux` for both Linux architectures. It
+throws if the selected profile has no argument list for that ABI. The runtime
+architecture labels are `x86` and `x64`.
 
-Actual-SDK compiler probes for L4D2 x86 and TF2 x64 on Windows and Linux confirm these parameter shapes, not successful hooks in every game binary. In particular, a correct x64 type list does not make an x86 byte signature valid on x64. Verify the selected binary's identifier and ABI before installing a hook; `HookOverrides` must preserve a supported decoding shape or use callback-specific decoding.
+Compiler probes against the L4D2 x86 and TF2 x64 SDKs on Windows and Linux
+covered the parameter layouts. Verify that the identifier resolves in the
+running game binary before installing a hook, especially when using Windows
+byte signatures across architectures. If `HookOverrides` changes the ABI
+layout, use callback-specific decoding unless the resulting layout still
+matches a supported shape below.
 
-Windows x86 passes a 20-byte `variant_t` inline as five words. The fifth word is the Variant's type, **not its address**. Its storage begins immediately after the four-byte return address at `HookPayload.StackAddress + 4n`. Windows x64 and Linux pass the nontrivially copyable Variant indirectly, so their second raw value already supplies its address. `StackAddress` is borrowed native entry-stack storage available only during a pre-hook callback; never retain or dereference it afterwards.
+Windows x86 passes a 20-byte `variant_t` inline as five words, with the type
+in the fifth word. The Variant storage starts at `HookPayload.StackAddress + 4n`,
+immediately after the return address. Windows x64 and Linux pass `variant_t`
+indirectly, with its address in the second raw value. The pre-hook callback
+borrows `StackAddress` and the Variant storage for the duration of the
+callback.
 
 ### `NormalizeEntityFireOutputArguments(vecFireOutputArgumentValues, unStackAddress = undefined)`
 
-Returns a new canonical five-element array by layout; it does not validate the ordinary argument element types:
+Returns a new five-element array. The canonical layout used by
+`GetEntityFireOutputContext()` is as follows.
 
 | Index | Value |
 | --- | --- |
@@ -301,52 +386,79 @@ Returns a new canonical five-element array by layout; it does not validate the o
 | `3` | `unCallerAddress`, a raw `CBaseEntity*` value as `bigint`, or `0n`. |
 | `4` | `flOutputDelay`, the raw delay value in seconds. |
 
-Windows x86 accepts nine raw values only with a nonzero BigInt `unStackAddress` that fits an x86 address and leaves room for the return-address offset; it selects indexes 0 and 6–8 and derives the Variant address from that stack address. Missing/non-BigInt/negative stack addresses throw `TypeError`; zero or overflowing stack addresses throw `RangeError`. Five already-normalized Windows x86 values need no stack address. Windows x64 and Linux require exactly five values and do not use `unStackAddress`. A non-array input throws `TypeError`; unsupported counts throw `RangeError`.
+On Windows x86, a nine-element input supplies indexes 0 and 6–8. The function
+derives the Variant address from `unStackAddress + 4n`. A missing, negative,
+or non-`bigint` stack address throws `TypeError`. A zero stack address or an
+offset that would exceed the 32-bit address range throws `RangeError`.
 
-Length and offset checks do not prove mapped memory, object lifetime, or a correct binary profile. `GetEntityFireOutputContext()` additionally requires non-negative BigInt addresses and a finite numeric delay; the native Variant reader validates the selected SDK storage range.
+All supported platforms also accept a five-element input and return a shallow
+copy without reading `unStackAddress`. A non-array input throws `TypeError`.
+An unsupported argument count throws `RangeError`.
+
+Normalization checks the array layout and, for nine Windows x86 arguments,
+the entry-stack address. `GetEntityFireOutputContext()` separately checks
+that ordinary address values are non-negative `bigint` values and the delay
+is a finite number. The native Variant reader validates the selected SDK
+storage range. The caller must supply live storage from the correct binary
+profile.
+
+This example checks argument normalization using synthetic address values. It
+does not dereference them or install a hook.
 
 ```js
 const { GetEntityFireOutputArguments, NormalizeEntityFireOutputArguments } = require("entities/outputs");
 const { LogInfo } = require("loggers");
 
-const g_VerifyNormalizedEntityFireOutputArguments = function VerifyNormalizedEntityFireOutputArguments() {
-	const unWindowsRawArgumentCount = 9;
-	const unNormalizedArgumentCount = 5;
+function VerifyNormalizedEntityFireOutputArguments() {
+	const unWindowsX86RawArgumentCount = 9;
 	const unWindowsX86ReturnAddressByteCount = 4n;
 	const unOutputAddress = 0x710000n;
 	const unValueAddress = 0x720000n;
 	const unActivatorAddress = 0x730000n;
 	const unCallerAddress = 0x740000n;
 	const flOutputDelay = 0.25;
-	const vecRawFireOutputArgumentTypes = GetEntityFireOutputArguments();
 	const vecExpectedFireOutputValues = [unOutputAddress, unValueAddress, unActivatorAddress, unCallerAddress, flOutputDelay];
-	const vecSampleFireOutputArgumentValues = (vecRawFireOutputArgumentTypes.length === unWindowsRawArgumentCount) ? [unOutputAddress, 73, 0, 0, 0xFFFFFFFF, 5, unActivatorAddress, unCallerAddress, flOutputDelay] : vecExpectedFireOutputValues;
-	const unSampleStackAddress = unValueAddress - unWindowsX86ReturnAddressByteCount;
+
+	const vecRawFireOutputArgumentTypes = GetEntityFireOutputArguments();
+	const bInlineVariant = vecRawFireOutputArgumentTypes.length === unWindowsX86RawArgumentCount;
+	const vecSampleFireOutputArgumentValues = bInlineVariant
+		? [unOutputAddress, 73, 0, 0, 0xFFFFFFFF, 5, unActivatorAddress, unCallerAddress, flOutputDelay]
+		: vecExpectedFireOutputValues;
+	const unSampleStackAddress = bInlineVariant ? (unValueAddress - unWindowsX86ReturnAddressByteCount) : undefined;
 	const vecNormalizedFireOutputValues = NormalizeEntityFireOutputArguments(vecSampleFireOutputArgumentValues, unSampleStackAddress);
-	const bMatchingNormalizedAddresses = (vecNormalizedFireOutputValues.length === unNormalizedArgumentCount)
-		&& (vecNormalizedFireOutputValues[0] === unOutputAddress)
-		&& (vecNormalizedFireOutputValues[1] === unValueAddress)
-		&& (vecNormalizedFireOutputValues[2] === unActivatorAddress)
-		&& (vecNormalizedFireOutputValues[3] === unCallerAddress);
-	const bMatchingNormalizedDelay = vecNormalizedFireOutputValues[4] === flOutputDelay;
-	if (!bMatchingNormalizedAddresses || !bMatchingNormalizedDelay) {
+	if ((vecNormalizedFireOutputValues.length !== vecExpectedFireOutputValues.length) ||
+		!vecExpectedFireOutputValues.every((Value, unIndex) => Value === vecNormalizedFireOutputValues[unIndex])) {
 		throw new Error("NormalizeEntityFireOutputArguments() returned unexpected address or delay values.");
 	}
 
 	const FormatValue = Value => (typeof Value === "bigint") ? `0x${Value.toString(16).toUpperCase()}` : Value;
 	LogInfo("VerifyNormalizedEntityFireOutputArguments Values=%j", vecNormalizedFireOutputValues.map(FormatValue));
-};
+}
 
-g_VerifyNormalizedEntityFireOutputArguments();
+VerifyNormalizedEntityFireOutputArguments();
 ```
 
 ## Decoded output context
 
 ### `GetEntityFireOutputContext(HookPayload)`
 
-Requires a memory pre-hook payload with an `Arguments` array and, for Windows x86's nine-value layout, the native pre-hook's `StackAddress` BigInt field. It reads `StackAddress` only for that inline layout, normalizes the ABI values, validates every address as a non-negative `bigint`, validates the delay as a finite number, resolves entities, finds the output name through the caller's real datamap, and reads the temporary Variant. Name lookup passes the resolved caller Entity wrapper to `entities/helpers.FindEntityOutputNameByAddress()`, not the raw BigInt caller address. Without a resolved caller, `OutputName` is `null` and lookup is skipped; with a resolved caller, the output address must be non-zero and fit native `uintptr_t`. Field names are exact; other casing is not inspected.
+Pass the memory pre-hook payload with its case-sensitive `Arguments` array.
+For nine Windows x86 arguments, the function also reads `StackAddress` as a
+`bigint`. It normalizes the arguments, checks that each address is a
+non-negative `bigint` and that the delay is a finite number, then resolves
+the entities, looks up the output name, and decodes the temporary Variant.
 
-A non-zero activator or caller address resolving to entity index `0` produces the world Entity wrapper, not `null`. A `0n` address produces `null` without resolving an entity.
+A nonzero activator or caller address that resolves to index `0` yields the
+world Entity wrapper. A `0n` address or a lookup with no live edict yields
+`null`. The context keeps the original address for the duration of the
+callback.
+
+When the caller resolves, `entities/helpers.FindEntityOutputNameByAddress()`
+uses its Entity wrapper to look up the name in the datamap. The output address
+must then be nonzero and fit native `uintptr_t`. `OutputName` is `null` if the
+caller is unresolved or the datamap has no matching external name. The
+`EntityOutput` listener dispatches only named outputs and accepts a `null`
+activator.
 
 The returned object has these fields:
 
@@ -359,25 +471,34 @@ The returned object has these fields:
 | `CallerAddress` | `bigint` | Native caller address, or `0n`. |
 | `Delay` | `number` | Delay in seconds. |
 | `OutputName` | `string \| null` | Datamap external name such as `"OnUser1"`. |
-| `Value` | `Variant` record or `null` | Decoded `{ Address, TypeID, Type, Value }` record. |
+| `Value` | `Variant` record or `null` | Decoded `{ Address, TypeID, Type, Value }` record, or `null` for `0n` `ValueAddress`. |
 | `Activator` | `Entity \| null` | Entity wrapper resolved from the activator address, or `null`. |
 | `Caller` | `Entity \| null` | Entity wrapper resolved from the caller address, or `null`. |
 
-The Variant's decoded `Value` is a read-time value, not a writable native view. Its `Address` is the same temporary `variant_t*` exposed as `ValueAddress`, represented as `bigint`. Entity wrappers resolve their indexes on each access: deletion can invalidate them, and index reuse can make them observe another entity. They do not retain callback identity or native lifetime. The four top-level addresses and the nested Variant address are callback-lifetime values and must not be retained for later ticks.
+Variant decoding reads the value at the time of the callback. Its `Address`
+equals `ValueAddress`. Use that address and the four top-level addresses
+only during the callback. Entity wrappers resolve their indexes on each
+access. Deletion can invalidate a wrapper, and a reused index can resolve
+to a different entity on a later tick.
 
-The logging examples convert BigInts to strings only in reporting data, without changing the API values. Native address fields and register words use hexadecimal; a BigInt Variant payload uses an exact decimal string. Numeric Vector/Color records remain structured values.
+The examples convert addresses and register words to hexadecimal strings
+for logging. A `bigint` Variant payload becomes an exact decimal string.
+Numeric Vector and Color records keep their structured values.
 
-The lifecycle example below assumes exclusive ownership of the module-scoped hook. Callback registration can fail after creation, so installation attempts removal before propagating the failure. A false cleanup result can mean either no active hook or failed removal; the error reports that result without assuming which occurred.
+Run the lifecycle example only when the plugin has exclusive ownership of
+the module-scoped hook. If callback registration fails after creation, the
+example attempts removal before propagating the failure. A `false` cleanup
+result means either an absent active hook or a failed removal.
 
 ```js
 const {
-	CreateEntityFireOutputHook,
 	GetEntityFireOutputContext,
+	CreateEntityFireOutputHook,
 	RemoveEntityFireOutputHook,
 } = require("entities/outputs");
 const { LogInfo } = require("loggers");
 
-const g_ObserveEntityFireOutput = function ObserveEntityFireOutput(HookPayload) {
+function ObserveEntityFireOutput(HookPayload) {
 	const EntityFireOutputContext = GetEntityFireOutputContext(HookPayload);
 	const ActivatorEntity = EntityFireOutputContext.Activator;
 	const CallerEntity = EntityFireOutputContext.Caller;
@@ -387,6 +508,7 @@ const g_ObserveEntityFireOutput = function ObserveEntityFireOutput(HookPayload) 
 	const FireOutputValue = (FireOutputValueRecord === null) ? null : FireOutputValueRecord.Value;
 	const strFireOutputType = (FireOutputValueRecord === null) ? null : FireOutputValueRecord.Type;
 	const FireOutputLogValue = (typeof FireOutputValue === "bigint") ? FireOutputValue.toString() : FireOutputValue;
+
 	LogInfo("ObserveEntityFireOutput Result=%j", {
 		Delay: EntityFireOutputContext.Delay,
 		ActivatorEntityIndex: nActivatorEntityIndex,
@@ -396,13 +518,13 @@ const g_ObserveEntityFireOutput = function ObserveEntityFireOutput(HookPayload) 
 		FireOutputType: strFireOutputType,
 		OutputName: EntityFireOutputContext.OutputName,
 	});
-};
+}
 
-const g_InstallEntityFireOutputHook = function InstallEntityFireOutputHook() {
+function InstallEntityFireOutputHook() {
 	let EntityFireOutputHook = null;
 
 	try {
-		EntityFireOutputHook = CreateEntityFireOutputHook(g_ObserveEntityFireOutput);
+		EntityFireOutputHook = CreateEntityFireOutputHook(ObserveEntityFireOutput);
 	} catch (InstallationFailure) {
 		let bHookRemoved = false;
 
@@ -426,37 +548,59 @@ const g_InstallEntityFireOutputHook = function InstallEntityFireOutputHook() {
 
 		throw new Error("CreateEntityFireOutputHook() returned an invalid ID, Address, or TrampolineAddress.");
 	}
-};
+}
 
-const g_UnloadPlugin = function UnloadPlugin() {
+function UnloadPlugin() {
 	if (!RemoveEntityFireOutputHook()) {
 		throw new Error("FireOutput hook removal failed.");
 	}
-};
+}
 
-g_InstallEntityFireOutputHook();
+InstallEntityFireOutputHook();
 
-module.exports.Unload = g_UnloadPlugin;
+module.exports.Unload = UnloadPlugin;
 ```
 
-The callback intentionally returns `undefined`. For this `void` hook, any non-nullish callback result is treated as a successful override and skips the original function; no native return value is written.
+The callback returns `undefined` so the original `FireOutput` still runs.
+Returning a value other than `undefined` or `null` from this `void` pre-hook
+skips the original function. The override leaves the native return storage
+untouched.
 
 ## Hook lifecycle
 
 ### `CreateEntityFireOutputHook(HookCallback = undefined, strSDKBranch = undefined, bRollbackNewHookOnFailure = false)`
 
-Creates the native function hook on first use. Later calls return the same hook object; a supplied callback is added to its pre-hook callback list. The callback must be a function when provided, and a failed native callback registration throws instead of being treated as success. When `strSDKBranch` is `undefined`, the first creation uses the trimmed, lowercase `GetGlobalVariables().SDKBranch`; later calls do not reselect the shared hook.
+The first call acquires the native function hook and caches its object in
+the module context. When `strSDKBranch` is `undefined`, that call uses the
+trimmed, lowercase `GetGlobalVariables().SDKBranch`. Later calls use the
+cached object and ignore the branch argument. On every call, an optional
+`HookCallback` must be a function. SourceJS adds it to the pre-hook callback
+list and throws if native registration fails.
 
-With the default `bRollbackNewHookOnFailure = false`, callback-registration failure does not roll back the shared hook. The low-level examples below assume exclusive ownership and attempt removal when either creation or callback registration throws. Coordinate ownership before applying this cleanup to a hook shared with another subsystem.
+The default `bRollbackNewHookOnFailure = false` leaves the hook cached if
+registration fails. The low-level examples assume exclusive ownership and
+attempt removal when creation or registration throws. Coordinate ownership
+before applying that cleanup to a shared hook.
 
-With `bRollbackNewHookOnFailure = true`, creation requires the current native `Created` boolean metadata. If callback registration fails, the function attempts to remove only a native record created by that call; an already cached hook or an existing native record is preserved, including foreign callbacks. Successful cleanup clears the shared cache and rethrows the registration failure unchanged. Cleanup failure retains the cache and throws `AggregateError` with the registration failure first and cleanup failure second; a false removal result becomes a cleanup error. An invalid non-boolean flag throws before acquisition. This mode is used by `EntityOutputListenerManager`; it does not change successful last-listener teardown ownership.
+The rollback flag must be a boolean. With `true`, a fresh acquisition
+requires boolean `Created` metadata. Missing or invalid metadata throws
+`TypeError` before callback registration and leaves the acquired hook cached.
+If registration fails, SourceJS attempts to remove only a native record
+created by that call. Cached or reused records retain their callbacks.
+
+Successful rollback clears the cached object and rethrows the registration
+error. If removal throws or returns `false`, the object stays cached and the
+function throws `AggregateError` with the registration error first and the
+cleanup error second. `EntityOutputListenerManager` uses rollback for first
+listener registration. Its normal last-listener teardown follows the
+listener manager's ownership rules.
 
 The returned native hook object has:
 
 | Member | Type | Meaning |
 | --- | --- | --- |
 | `ID` | `number` | Positive hook ID. |
-| `Created` | `boolean` | Whether the underlying `CreateFunctionHook()` call created the native record, rather than reused one. This is a creation snapshot, not an ownership lease; cached calls return the same object and do not refresh it. |
+| `Created` | `boolean` | `true` when the underlying `CreateFunctionHook()` call created the native record. This describes the original acquisition and stays the same on cached calls. |
 | `Address` | `bigint` | Patched function address. |
 | `TrampolineAddress` | `bigint` | Callable Detours trampoline address. |
 | `Pre(Callback)` | `function` | Registers a pre-hook callback and returns whether registration succeeded. |
@@ -478,33 +622,49 @@ The callback supplied to `CreateEntityFireOutputHook()` receives the standard pr
 | `SetHookReturnValue(HookReturnValue)` | Writes a native return value for non-`void` signatures; this `FireOutput` hook has a `void` signature. |
 | `CallHookTrampoline(CallOptions?)` | Calls the original through Detours and returns `ReturnValue` and `Registers`. |
 
-`CallHookTrampoline({ Arguments, Registers, CallerCleanup })` accepts replacement raw arguments, register inputs, and an optional caller-cleanup override coerced to boolean. The result contains only `{ ReturnValue, Registers }`; only the PascalCase fields and methods shown here are installed. A completed native trampoline invocation suppresses SourceJS's automatic original call, including when later result construction fails. Invalid options can throw before any native call. Calling the trampoline explicitly again invokes the original again; it is not an exactly-once wrapper.
+`CallHookTrampoline({ Arguments, Registers, CallerCleanup })` accepts
+replacement raw arguments and register inputs. It coerces the optional
+caller-cleanup override to boolean. The result is `{ ReturnValue, Registers }`.
+Once the native trampoline runs, SourceJS suppresses the automatic call to
+the original even if result construction fails. Each explicit trampoline
+invocation calls the original again. Invalid options can throw before the
+native call.
 
-Omitting the options argument uses the current raw arguments and default register inputs. Passing `undefined` or `null` explicitly is not equivalent to omitting it: a supplied argument must be an object.
+Omit the options argument to use the current raw arguments and default
+register inputs. Supply an object when passing the argument explicitly.
+Explicit `undefined` or `null` throws.
 
 ### `RemoveEntityFireOutputHook()`
 
-Returns `false` when no hook exists or native removal fails. The module-scoped handle is cleared only after successful removal, so failure can be retried. Removing an individual callback or calling the hook object's `Remove()` method does not clear the package's shared handle; use this function for package lifecycle cleanup.
+Returns `true` and clears the module cache if native removal succeeds.
+Returns `false` if there is no cached hook or native removal fails. Native
+exceptions propagate and the cached object remains available for retry.
+Use this function when tearing down the package's shared hook. The native
+hook's callback removal methods and `Remove()` leave the package cache in
+place.
+
+Run the following example in a plugin that owns the shared hook. It registers
+two pre-hook callbacks, unregisters the second, and removes the hook on unload.
 
 ```js
 const { CreateEntityFireOutputHook, RemoveEntityFireOutputHook } = require("entities/outputs");
 const { LogInfo } = require("loggers");
 
-const g_FirstCallback = function FirstCallback() {
+function FirstCallback() {
 	LogInfo("ObserveFirstEntityOutput Callback=First");
-};
+}
 
-const g_SecondCallback = function SecondCallback() {
+function SecondCallback() {
 	LogInfo("ObserveSecondEntityOutput Callback=Second");
-};
+}
 
-const g_VerifySharedEntityFireOutputHook = function VerifySharedEntityFireOutputHook() {
+function VerifySharedEntityFireOutputHook() {
 	let EntityFireOutputHook = null;
 	let SameEntityFireOutputHook = null;
 
 	try {
-		EntityFireOutputHook = CreateEntityFireOutputHook(g_FirstCallback);
-		SameEntityFireOutputHook = CreateEntityFireOutputHook(g_SecondCallback);
+		EntityFireOutputHook = CreateEntityFireOutputHook(FirstCallback);
+		SameEntityFireOutputHook = CreateEntityFireOutputHook(SecondCallback);
 	} catch (InstallationFailure) {
 		let bHookRemoved = false;
 
@@ -521,39 +681,42 @@ const g_VerifySharedEntityFireOutputHook = function VerifySharedEntityFireOutput
 		throw new Error("Entity-output hook identity changed inside one module instance.");
 	}
 
-	if (!EntityFireOutputHook.RemovePre(g_SecondCallback)) {
+	if (!EntityFireOutputHook.RemovePre(SecondCallback)) {
 		throw new Error("The second pre-hook callback could not be unregistered.");
 	}
 
-	LogInfo("VerifySharedEntityFireOutputHook ID=%d Address=%s TrampolineAddress=%s", EntityFireOutputHook.ID, `0x${EntityFireOutputHook.Address.toString(16).toUpperCase()}`, `0x${EntityFireOutputHook.TrampolineAddress.toString(16).toUpperCase()}`);
-};
+	const strAddress = `0x${EntityFireOutputHook.Address.toString(16).toUpperCase()}`;
+	const strTrampolineAddress = `0x${EntityFireOutputHook.TrampolineAddress.toString(16).toUpperCase()}`;
+	LogInfo("VerifySharedEntityFireOutputHook ID=%d Address=%s TrampolineAddress=%s", EntityFireOutputHook.ID, strAddress, strTrampolineAddress);
+}
 
-const g_UnloadPlugin = function UnloadPlugin() {
+function UnloadPlugin() {
 	if (!RemoveEntityFireOutputHook()) {
 		throw new Error("Entity-output hook removal failed.");
 	}
-};
+}
 
-g_VerifySharedEntityFireOutputHook();
+VerifySharedEntityFireOutputHook();
 
-module.exports.Unload = g_UnloadPlugin;
+module.exports.Unload = UnloadPlugin;
 ```
 
 ## Practical workflows
 
 ### Observe one output
 
-Compare the external datamap name, not an internal field name:
+Compare `OutputName` with the external name from the datamap. This example
+logs only `OnUser1` invocations.
 
 ```js
 const {
-	CreateEntityFireOutputHook,
 	GetEntityFireOutputContext,
+	CreateEntityFireOutputHook,
 	RemoveEntityFireOutputHook,
 } = require("entities/outputs");
 const { LogInfo } = require("loggers");
 
-const g_ObserveNamedEntityOutput = function ObserveNamedEntityOutput(HookPayload) {
+function ObserveNamedEntityOutput(HookPayload) {
 	const EntityFireOutputContext = GetEntityFireOutputContext(HookPayload);
 	if (EntityFireOutputContext.OutputName !== "OnUser1") {
 		return;
@@ -567,14 +730,15 @@ const g_ObserveNamedEntityOutput = function ObserveNamedEntityOutput(HookPayload
 	const EntityOutputValue = (EntityOutputValueRecord === null) ? null : EntityOutputValueRecord.Value;
 	const EntityOutputLogValue = (typeof EntityOutputValue === "bigint") ? EntityOutputValue.toString() : EntityOutputValue;
 	const strEntityOutputEvent = `entity ${EntityFireOutputContext.Caller.Index} fired ${EntityFireOutputContext.OutputName}`;
-	LogInfo("ObserveNamedEntityOutput Result=%j", { EntityOutputValue: EntityOutputLogValue, EntityOutputEvent: strEntityOutputEvent });
-};
 
-const g_InstallNamedEntityOutputObserver = function InstallNamedEntityOutputObserver() {
+	LogInfo("ObserveNamedEntityOutput Result=%j", { EntityOutputValue: EntityOutputLogValue, EntityOutputEvent: strEntityOutputEvent });
+}
+
+function InstallNamedEntityOutputObserver() {
 	let EntityFireOutputHook = null;
 
 	try {
-		EntityFireOutputHook = CreateEntityFireOutputHook(g_ObserveNamedEntityOutput);
+		EntityFireOutputHook = CreateEntityFireOutputHook(ObserveNamedEntityOutput);
 	} catch (InstallationFailure) {
 		let bHookRemoved = false;
 
@@ -595,43 +759,48 @@ const g_InstallNamedEntityOutputObserver = function InstallNamedEntityOutputObse
 
 		throw new Error("Entity-output hook did not expose its native address.");
 	}
-};
+}
 
-const g_UnloadPlugin = function UnloadPlugin() {
+function UnloadPlugin() {
 	if (!RemoveEntityFireOutputHook()) {
 		throw new Error("Entity-output hook removal failed.");
 	}
-};
+}
 
-g_InstallNamedEntityOutputObserver();
+InstallNamedEntityOutputObserver();
 
-module.exports.Unload = g_UnloadPlugin;
+module.exports.Unload = UnloadPlugin;
 ```
 
 ### Cap an output delay above one second
 
-The delay is always the final raw argument on every supported ABI. `SetHookArgument()` updates the live call frame immediately and mirrors the value into `HookPayload.Arguments`. Direct changes to that payload array are also copied to the call frame after the callback completes; the normalized `EntityFireOutputContext.Arguments` is a separate copy and does not propagate changes.
+The delay is the last raw argument on every supported ABI.
+`SetHookArgument()` updates the live call frame immediately and mirrors
+the value into `HookPayload.Arguments`. Hook dispatch also applies changes
+from that raw array after the callback. Treat the separate normalized
+`EntityFireOutputContext.Arguments` array as a snapshot for inspection.
 
 ```js
 const {
-	CreateEntityFireOutputHook,
 	GetEntityFireOutputContext,
+	CreateEntityFireOutputHook,
 	RemoveEntityFireOutputHook,
 } = require("entities/outputs");
 
-const g_ClampEntityOutputDelay = function ClampEntityOutputDelay(HookPayload) {
+function ClampEntityOutputDelay(HookPayload) {
 	const flMaximumOutputDelay = 1.0;
 	const EntityFireOutputContext = GetEntityFireOutputContext(HookPayload);
 	if ((EntityFireOutputContext.OutputName === "OnTrigger") && (EntityFireOutputContext.Delay > flMaximumOutputDelay)) {
-		HookPayload.SetHookArgument(HookPayload.Arguments.length - 1, flMaximumOutputDelay);
+		const unDelayArgumentIndex = HookPayload.Arguments.length - 1;
+		HookPayload.SetHookArgument(unDelayArgumentIndex, flMaximumOutputDelay);
 	}
-};
+}
 
-const g_InstallEntityOutputDelayClamp = function InstallEntityOutputDelayClamp() {
+function InstallEntityOutputDelayClamp() {
 	let EntityFireOutputHook = null;
 
 	try {
-		EntityFireOutputHook = CreateEntityFireOutputHook(g_ClampEntityOutputDelay);
+		EntityFireOutputHook = CreateEntityFireOutputHook(ClampEntityOutputDelay);
 	} catch (InstallationFailure) {
 		let bHookRemoved = false;
 
@@ -652,44 +821,47 @@ const g_InstallEntityOutputDelayClamp = function InstallEntityOutputDelayClamp()
 
 		throw new Error("Entity-output hook did not expose its native address.");
 	}
-};
+}
 
-const g_UnloadPlugin = function UnloadPlugin() {
+function UnloadPlugin() {
 	if (!RemoveEntityFireOutputHook()) {
 		throw new Error("Entity-output hook removal failed.");
 	}
-};
+}
 
-g_InstallEntityOutputDelayClamp();
+InstallEntityOutputDelayClamp();
 
-module.exports.Unload = g_UnloadPlugin;
+module.exports.Unload = UnloadPlugin;
 ```
 
 ### Deliberately suppress an output
 
-Returning a value other than `undefined` or `null` from the pre-hook skips the automatic original call; because `FireOutput` is `void`, no native return value is written. Use this only when suppressing the engine output is intentional:
+Returning a value other than `undefined` or `null` from the pre-hook skips
+the automatic call to the original. For `void` `FireOutput`, this leaves
+the native return storage untouched. Use an override only for outputs the
+plugin is meant to suppress.
 
 ```js
 const {
-	CreateEntityFireOutputHook,
 	GetEntityFireOutputContext,
+	CreateEntityFireOutputHook,
 	RemoveEntityFireOutputHook,
 } = require("entities/outputs");
 
-const g_SuppressEntityBreakOutput = function SuppressEntityBreakOutput(HookPayload) {
+function SuppressEntityBreakOutput(HookPayload) {
 	const EntityFireOutputContext = GetEntityFireOutputContext(HookPayload);
 	if (EntityFireOutputContext.OutputName === "OnBreak") {
 		return 0;
 	}
 
 	return undefined;
-};
+}
 
-const g_InstallEntityBreakOutputSuppression = function InstallEntityBreakOutputSuppression() {
+function InstallEntityBreakOutputSuppression() {
 	let EntityFireOutputHook = null;
 
 	try {
-		EntityFireOutputHook = CreateEntityFireOutputHook(g_SuppressEntityBreakOutput);
+		EntityFireOutputHook = CreateEntityFireOutputHook(SuppressEntityBreakOutput);
 	} catch (InstallationFailure) {
 		let bHookRemoved = false;
 
@@ -710,32 +882,34 @@ const g_InstallEntityBreakOutputSuppression = function InstallEntityBreakOutputS
 
 		throw new Error("Entity-output hook did not expose its native address.");
 	}
-};
+}
 
-const g_UnloadPlugin = function UnloadPlugin() {
+function UnloadPlugin() {
 	if (!RemoveEntityFireOutputHook()) {
 		throw new Error("Entity-output hook removal failed.");
 	}
-};
+}
 
-g_InstallEntityBreakOutputSuppression();
+InstallEntityBreakOutputSuppression();
 
-module.exports.Unload = g_UnloadPlugin;
+module.exports.Unload = UnloadPlugin;
 ```
 
 ### Call the Detours trampoline immediately
 
-This example invokes the original once from inside the hook and reports the captured post-call registers. The result includes the native binding's general-purpose, flags, x87, and SSE fields; it is not a promise to capture CPU state beyond those exposed fields:
+This example invokes the original once from inside the hook and reports
+the post-call register fields exposed by the native binding. Those fields
+cover general-purpose registers, flags, x87, and SSE.
 
 ```js
 const {
-	CreateEntityFireOutputHook,
 	GetEntityFireOutputContext,
+	CreateEntityFireOutputHook,
 	RemoveEntityFireOutputHook,
 } = require("entities/outputs");
 const { LogInfo } = require("loggers");
 
-const g_CallUserEntityOutputTrampoline = function CallUserEntityOutputTrampoline(HookPayload) {
+function CallUserEntityOutputTrampoline(HookPayload) {
 	const EntityFireOutputContext = GetEntityFireOutputContext(HookPayload);
 	if (EntityFireOutputContext.OutputName !== "OnUser2") {
 		return;
@@ -743,23 +917,29 @@ const g_CallUserEntityOutputTrampoline = function CallUserEntityOutputTrampoline
 
 	const flImmediateOutputDelay = 0.0;
 	const vecTrampolineArguments = [...HookPayload.Arguments];
-	vecTrampolineArguments[vecTrampolineArguments.length - 1] = flImmediateOutputDelay;
+	const unDelayArgumentIndex = vecTrampolineArguments.length - 1;
+	vecTrampolineArguments[unDelayArgumentIndex] = flImmediateOutputDelay;
 
 	const HookCallContext = HookPayload.CallHookTrampoline({ Arguments: vecTrampolineArguments, Registers: {} });
-	if ((HookCallContext === null) || (typeof HookCallContext !== "object") || Array.isArray(HookCallContext) || (HookCallContext.Registers === null) || (typeof HookCallContext.Registers !== "object") || Array.isArray(HookCallContext.Registers)) {
+	if ((HookCallContext === null) || (typeof HookCallContext !== "object") || Array.isArray(HookCallContext)) {
+		throw new Error("The Detours trampoline did not return a captured register context.");
+	}
+
+	const CapturedRegisters = HookCallContext.Registers;
+	if ((CapturedRegisters === null) || (typeof CapturedRegisters !== "object") || Array.isArray(CapturedRegisters)) {
 		throw new Error("The Detours trampoline did not return a captured register context.");
 	}
 
 	const FormatRegister = ([strRegisterName, RegisterValue]) => [strRegisterName, (typeof RegisterValue === "bigint") ? `0x${RegisterValue.toString(16).toUpperCase()}` : RegisterValue];
-	const Registers = Object.fromEntries(Object.entries(HookCallContext.Registers).map(FormatRegister));
-	LogInfo("CallUserEntityOutputTrampoline Registers=%j ReturnValue=%s", Registers, HookCallContext.ReturnValue);
-};
+	const ReportedRegisters = Object.fromEntries(Object.entries(CapturedRegisters).map(FormatRegister));
+	LogInfo("CallUserEntityOutputTrampoline Registers=%j ReturnValue=%s", ReportedRegisters, HookCallContext.ReturnValue);
+}
 
-const g_InstallUserEntityOutputTrampoline = function InstallUserEntityOutputTrampoline() {
+function InstallUserEntityOutputTrampoline() {
 	let EntityFireOutputHook = null;
 
 	try {
-		EntityFireOutputHook = CreateEntityFireOutputHook(g_CallUserEntityOutputTrampoline);
+		EntityFireOutputHook = CreateEntityFireOutputHook(CallUserEntityOutputTrampoline);
 	} catch (InstallationFailure) {
 		let bHookRemoved = false;
 
@@ -780,28 +960,33 @@ const g_InstallUserEntityOutputTrampoline = function InstallUserEntityOutputTram
 
 		throw new Error("Entity-output hook did not expose its Detours trampoline.");
 	}
-};
+}
 
-const g_UnloadPlugin = function UnloadPlugin() {
+function UnloadPlugin() {
 	if (!RemoveEntityFireOutputHook()) {
 		throw new Error("Entity-output hook removal failed.");
 	}
-};
+}
 
-g_InstallUserEntityOutputTrampoline();
+InstallUserEntityOutputTrampoline();
 
-module.exports.Unload = g_UnloadPlugin;
+module.exports.Unload = UnloadPlugin;
 ```
 
 ### Prefer the high-level listener for observation
 
-On the successful lifecycle path, the listener manager creates the hook for its first entity-output listener and removes it when the last listener is disposed. Listener return values do not suppress the engine output. A failed first registration can still leave the low-level shared hook installed; registration is not a transactional rollback guarantee. Do not mix direct hook removal with an active listener manager.
+The listener manager acquires the shared hook when the first entity-output
+listener registers and removes it when the last listener is disposed.
+Listener return values do not suppress the engine output. If first
+registration fails, a reused hook remains installed. A newly created hook
+can also remain installed if rollback fails. Let the listener manager own
+hook removal while it has active listeners.
 
 ```js
 const { RegisterEntityOutputListener } = require("listeners");
 const { LogInfo } = require("loggers");
 
-const g_ObserveEntityOutput = function ObserveEntityOutput(strEntityOutputName, ActivatorEntity, CallerEntity, EntityOutputValueRecord, flDelay, EntityOutputContext) {
+function ObserveEntityOutput(strEntityOutputName, ActivatorEntity, CallerEntity, EntityOutputValueRecord, flDelay, EntityOutputContext) {
 	if (CallerEntity === null) {
 		throw new Error("A named entity output did not resolve its caller.");
 	}
@@ -809,6 +994,7 @@ const g_ObserveEntityOutput = function ObserveEntityOutput(strEntityOutputName, 
 	const nActivatorEntityIndex = (ActivatorEntity === null) ? null : ActivatorEntity.Index;
 	const EntityOutputValueData = (EntityOutputValueRecord === null) ? null : EntityOutputValueRecord.Value;
 	const EntityOutputLogValue = (typeof EntityOutputValueData === "bigint") ? EntityOutputValueData.toString() : EntityOutputValueData;
+
 	LogInfo("ObserveEntityOutput Result=%j", {
 		Delay: flDelay,
 		EntityOutputValue: EntityOutputLogValue,
@@ -817,31 +1003,45 @@ const g_ObserveEntityOutput = function ObserveEntityOutput(strEntityOutputName, 
 		ActivatorEntityIndex: nActivatorEntityIndex,
 		CallerEntityIndex: CallerEntity.Index,
 	});
-};
+}
 
-const g_EntityOutputListener = RegisterEntityOutputListener(g_ObserveEntityOutput);
+const g_EntityOutputListener = RegisterEntityOutputListener(ObserveEntityOutput);
 
-const g_UnloadPlugin = function UnloadPlugin() {
+function UnloadPlugin() {
 	if (!g_EntityOutputListener.DisposeListener()) {
 		throw new Error("Entity-output listener disposal failed.");
 	}
-};
+}
 
-module.exports.Unload = g_UnloadPlugin;
+module.exports.Unload = UnloadPlugin;
 ```
 
 ## Errors and lifetime
 
-- Profile names and INI text must be strings. Only unquoted exact `True`/`False` INI values become booleans; quoted values remain strings. Argument-type fields are subsequently normalized to arrays of canonical type names.
-- Addresses in hook payloads are non-negative `bigint` values. Numbers, strings, object wrappers, and `null` are rejected.
-- A wrong ABI argument count throws before any value is interpreted as an engine address.
-- Windows x86's nine-value layout additionally requires the pre-hook's nonzero BigInt `StackAddress`; its Variant type word is never interpreted as an address. Windows x64 and Linux require five values and do not inspect `StackAddress`.
-- A stale non-zero entity address can fail during entity-index resolution. A non-negative entity index is passed to `Entity()`; world index `0` is valid, not the null sentinel. A negative result becomes `null`. Zero (`0n`) activator, caller, or Variant addresses become `null` values where applicable.
-- `OutputName` is `null` when the caller address is `0n` or the non-zero output address is not one of the caller's current output fields. A non-zero caller with a zero (`0n`) output address throws. Only the exact `OutputName` field is exposed; other casing is not aliased.
-- The native Variant address, call-frame storage, and engine addresses carried by raw ABI values are valid only during the current `FireOutput` call. The decoded `Value` is a JavaScript snapshot; Entity wrappers keep their ordinary live-index lifetime.
-- A cached profile may be edited, but changing ABI data while its old hook exists does not rebuild that hook.
-- `RemoveEntityFireOutputHook()` removes all callbacks on the shared hook. Coordinate ownership when multiple subsystems use this low-level API in one plugin.
-- Hook callbacks execute synchronously on the thread that enters `FireOutput` (normally the server thread). Do not wait for blocking CPR/HTTP, Redis, SOCI, or socket requests inside them.
+- Pass string branch names and INI text. The parser converts exact unquoted
+  `True` and `False` to booleans and preserves quoted values as strings.
+  Profile normalization converts argument-type fields to arrays of canonical
+  type names.
+- Supply non-negative `bigint` values for hook addresses. An unsupported
+  ABI argument count throws before any entity lookup or Variant read.
+- For nine Windows x86 arguments, supply the pre-hook's nonzero `bigint`
+  `StackAddress`. It identifies the return-address slot immediately before
+  the inline Variant. The five-value layout needs only the `Arguments` array.
+- The world index `0` is valid for `Entity()`. A zero address, negative index,
+  or address lookup with no live edict produces a `null` entity wrapper.
+- `OutputName` is `null` when the caller is unresolved or the datamap has no
+  matching output name. A resolved caller requires a nonzero output address
+  that fits native `uintptr_t`.
+- Use borrowed Variant and call-frame addresses only during the callback.
+  Decoded Variant data is a read-time value, and Entity wrappers continue to
+  resolve their live indexes.
+- Apply ABI changes before creating the shared hook. Updating the cached
+  profile changes later lookups. The installed hook keeps its original ABI.
+- `RemoveEntityFireOutputHook()` removes the shared hook and its callbacks.
+  Coordinate ownership if other subsystems use that hook.
+- Hook callbacks execute synchronously on the thread that enters `FireOutput`,
+  normally the server thread. Keep blocking CPR/HTTP, Redis, SOCI, and socket
+  operations outside the callback.
 
 ## Related modules
 

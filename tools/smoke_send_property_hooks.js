@@ -101,6 +101,31 @@ function RunProxy(unPropertyAddress, nEntityIndex, vecOriginalValues) {
 	return vecOriginalValues.map((Value, unIndex) => g_mapValues.get(g_unOutputAddress + (4n * BigInt(unIndex))));
 }
 
+function VerifySendPropertyHookDocumentation(Properties) {
+	const strDocumentationPath = g_Path.join(__dirname, "../docs/api/entities-props.md");
+	const strDocumentation = g_FileSystem.readFileSync(strDocumentationPath, "utf8");
+	const vecExamples = Array.from(strDocumentation.matchAll(/```js\r?\n([\s\S]*?)```/g), (vecMatch) => vecMatch[1]);
+	const vecHookExamples = vecExamples.filter((strSource) => strSource.includes('const { AddSendPropertyHook } = require("entities/props");'));
+	g_Assert.equal(vecHookExamples.length, 1);
+
+	const PluginModule = { exports: {} };
+	g_VM.runInNewContext(vecHookExamples[0], {
+		module: PluginModule,
+		require(strModuleName) {
+			g_Assert.equal(strModuleName, "entities/props");
+
+			return Properties;
+		},
+	}, { filename: strDocumentationPath });
+
+	g_Assert.deepEqual(RunProxy(g_unHealthProperty, 4, [100]), [42]);
+	g_Assert.deepEqual(RunProxy(g_unHealthProperty, 4, [25]), [25]);
+
+	PluginModule.exports.Unload();
+	g_Assert.equal(g_setCallbacks.size, 0);
+	g_Assert.deepEqual(RunProxy(g_unHealthProperty, 4, [100]), [100]);
+}
+
 const g_strSource = g_Path.join(__dirname, "../packages/sourcejs/entities/props.js");
 const g_Module = { exports: {} };
 g_VM.runInNewContext(g_FileSystem.readFileSync(g_strSource, "utf8"), { module: g_Module, require: RequireDependency });
@@ -142,5 +167,7 @@ const g_Invalid = AddSendPropertyHook(4, "m_vecOrigin", () => [10, Number.NaN, 3
 g_Assert.throws(() => RunProxy(g_unVectorProperty, 4, [1, 2, 3]), { name: "TypeError" });
 g_Assert.equal(g_mapValues.get(g_unOutputAddress), 1, "A bad replacement does not partially write the vector.");
 g_Assert.ok(g_Invalid.Remove());
+
+VerifySendPropertyHookDocumentation(g_Module.exports);
 
 console.log("SendProp proxy hook smoke passed: shared proxy, entity/property isolation, output-only writes and callback removal.");

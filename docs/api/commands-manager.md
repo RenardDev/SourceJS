@@ -46,7 +46,7 @@ console.log(CommandRegistrationManager);
 | `Runtime` | Read/write property containing the supplied command registration adapter. |
 | `Registrations` | Read/write property containing the live owned-registration `Set`. |
 
-`Register()` adds a new registration to the owned set before loading it and returns it on success. If loading fails, it removes a fully rolled-back resource but retains one needing cleanup, then propagates the error. `Unregister()` rejects resources not owned by this manager, unloads and removes the resource, then returns `true`.
+`Register()` adds a new registration to the owned set before loading it and returns it on success. If loading fails, it removes a fully rolled-back resource but retains one needing cleanup, then propagates the error. `Unregister()` rejects resources not owned by this manager. It removes the resource and returns `true` after a successful unload. An unload error propagates and leaves the resource in the set. If `Unload()` returns `false` because the resource was already unloaded, `Unregister()` throws and also retains it.
 
 `UnloadAll()` unloads and removes every currently owned resource and returns `true`; a false unload result or exception stops the pass and leaves the failing and unprocessed resources owned. Previously removed resources stay removed; a retry is not a rollback. An already manually unloaded resource causes an error rather than being removed. Native falsy unregistration results cause `CommandRegistration.Unload()` to throw; successful cleanup depends on the adapter accurately reporting removal. Do not mutate `Runtime` or `Registrations`, or re-enter lifecycle methods from the adapter.
 
@@ -58,16 +58,16 @@ console.log(CommandRegistrationManager);
 const { CommandRegistrationManager } = require("commands/manager");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ServerCommandModule = GetCommandModuleRuntime("server");
-const g_ServerCommandRegistrationRuntime = Object.freeze({ Register: g_ServerCommandModule.RegisterCommand, Unregister: g_ServerCommandModule.UnregisterCommand });
+const ServerCommandModule = GetCommandModuleRuntime("server");
+const ServerCommandRegistrationRuntime = Object.freeze({ Register: ServerCommandModule.RegisterCommand, Unregister: ServerCommandModule.UnregisterCommand });
 
 function UnloadPlugin() {
-	if (!g_RegistrationManager.UnloadAll()) {
+	if (!RegistrationManager.UnloadAll()) {
 		throw new Error("Unable to unload all command registrations.");
 	}
 }
 
-const g_RegistrationManager = new CommandRegistrationManager(g_ServerCommandRegistrationRuntime);
+const RegistrationManager = new CommandRegistrationManager(ServerCommandRegistrationRuntime);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -79,24 +79,24 @@ const { HANDLED } = require("commands");
 const { CommandRegistrationManager } = require("commands/manager");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ServerCommandModule = GetCommandModuleRuntime("server");
-const g_ServerCommandRegistrationRuntime = Object.freeze({ Register: g_ServerCommandModule.RegisterCommand, Unregister: g_ServerCommandModule.UnregisterCommand });
+const ServerCommandModule = GetCommandModuleRuntime("server");
+const ServerCommandRegistrationRuntime = Object.freeze({ Register: ServerCommandModule.RegisterCommand, Unregister: ServerCommandModule.UnregisterCommand });
 
 function HandleRuntimeStateCommand() {
 	return HANDLED;
 }
 
 function UnloadPlugin() {
-	if (!g_RegistrationManager.UnloadAll()) {
+	if (!RegistrationManager.UnloadAll()) {
 		throw new Error("Unable to unload all command registrations.");
 	}
 }
 
-const g_RegistrationManager = new CommandRegistrationManager(g_ServerCommandRegistrationRuntime);
-g_RegistrationManager.Register("sjs_runtime_state", HandleRuntimeStateCommand);
+const RegistrationManager = new CommandRegistrationManager(ServerCommandRegistrationRuntime);
+RegistrationManager.Register("sjs_runtime_state", HandleRuntimeStateCommand);
 
-const g_ManagerState = { RegistrationCount: g_RegistrationManager.Registrations.size, UsesServerRuntime: g_RegistrationManager.Runtime === g_ServerCommandRegistrationRuntime };
-console.log(JSON.stringify(g_ManagerState));
+const ManagerState = { RegistrationCount: RegistrationManager.Registrations.size, UsesServerRuntime: RegistrationManager.Runtime === ServerCommandRegistrationRuntime };
+console.log(JSON.stringify(ManagerState));
 
 exports.Unload = UnloadPlugin;
 ```
@@ -109,8 +109,8 @@ const { CommandRegistrationManager } = require("commands/manager");
 const { GetGlobalVariables } = require("globals");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ServerCommandModule = GetCommandModuleRuntime("server");
-const g_ServerCommandRegistrationRuntime = Object.freeze({ Register: g_ServerCommandModule.RegisterCommand, Unregister: g_ServerCommandModule.UnregisterCommand });
+const ServerCommandModule = GetCommandModuleRuntime("server");
+const ServerCommandRegistrationRuntime = Object.freeze({ Register: ServerCommandModule.RegisterCommand, Unregister: ServerCommandModule.UnregisterCommand });
 
 function ShowMapInformation() {
 	console.log(GetGlobalVariables().MapName);
@@ -119,13 +119,13 @@ function ShowMapInformation() {
 }
 
 function UnloadPlugin() {
-	if (!g_RegistrationManager.UnloadAll()) {
+	if (!RegistrationManager.UnloadAll()) {
 		throw new Error("Unable to unload all command registrations.");
 	}
 }
 
-const g_RegistrationManager = new CommandRegistrationManager(g_ServerCommandRegistrationRuntime);
-g_RegistrationManager.Register(["sjs_mapinfo"], ShowMapInformation);
+const RegistrationManager = new CommandRegistrationManager(ServerCommandRegistrationRuntime);
+RegistrationManager.Register(["sjs_mapinfo"], ShowMapInformation);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -137,8 +137,8 @@ const { HANDLED } = require("commands");
 const { CommandRegistrationManager } = require("commands/manager");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ServerCommandModule = GetCommandModuleRuntime("server");
-const g_ServerCommandRegistrationRuntime = Object.freeze({ Register: g_ServerCommandModule.RegisterCommand, Unregister: g_ServerCommandModule.UnregisterCommand });
+const ServerCommandModule = GetCommandModuleRuntime("server");
+const ServerCommandRegistrationRuntime = Object.freeze({ Register: ServerCommandModule.RegisterCommand, Unregister: ServerCommandModule.UnregisterCommand });
 
 function HandleMapInformationCommand() {
 	return HANDLED;
@@ -149,14 +149,14 @@ function HandlePlayerCountCommand() {
 }
 
 function UnloadPlugin() {
-	if (!g_RegistrationManager.UnloadAll()) {
+	if (!RegistrationManager.UnloadAll()) {
 		throw new Error("Unable to unload all command registrations.");
 	}
 }
 
-const g_RegistrationManager = new CommandRegistrationManager(g_ServerCommandRegistrationRuntime);
-g_RegistrationManager.Register(["sjs_mapinfo"], HandleMapInformationCommand);
-g_RegistrationManager.Register(["sjs_player_count"], HandlePlayerCountCommand);
+const RegistrationManager = new CommandRegistrationManager(ServerCommandRegistrationRuntime);
+RegistrationManager.Register(["sjs_mapinfo"], HandleMapInformationCommand);
+RegistrationManager.Register(["sjs_player_count"], HandlePlayerCountCommand);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -168,21 +168,21 @@ const { HANDLED } = require("commands");
 const { CommandRegistrationManager } = require("commands/manager");
 const { GetCommandModuleRuntime } = require("internal/commands");
 
-const g_ServerCommandModule = GetCommandModuleRuntime("server");
-const g_ServerCommandRegistrationRuntime = Object.freeze({ Register: g_ServerCommandModule.RegisterCommand, Unregister: g_ServerCommandModule.UnregisterCommand });
+const ServerCommandModule = GetCommandModuleRuntime("server");
+const ServerCommandRegistrationRuntime = Object.freeze({ Register: ServerCommandModule.RegisterCommand, Unregister: ServerCommandModule.UnregisterCommand });
 
 function HandleDiagnosticsCommand() {
 	return HANDLED;
 }
 
 function UnloadPlugin() {
-	if (!g_RegistrationManager.Unregister(g_DiagnosticsRegistration)) {
+	if (!RegistrationManager.Unregister(DiagnosticsRegistration)) {
 		throw new Error("Unable to unregister the diagnostics command.");
 	}
 }
 
-const g_RegistrationManager = new CommandRegistrationManager(g_ServerCommandRegistrationRuntime);
-const g_DiagnosticsRegistration = g_RegistrationManager.Register(["sjs_diagnostics"], HandleDiagnosticsCommand);
+const RegistrationManager = new CommandRegistrationManager(ServerCommandRegistrationRuntime);
+const DiagnosticsRegistration = RegistrationManager.Register(["sjs_diagnostics"], HandleDiagnosticsCommand);
 
 exports.Unload = UnloadPlugin;
 ```

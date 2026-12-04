@@ -442,21 +442,17 @@ function CreateFixture(unNativeAddressByteCount, unFireEventVTableIndex) {
 
 					HookID: Handle.ID,
 
-					SetHookArgument(nIndex, Value) {
-						if (!Number.isSafeInteger(nIndex) || (nIndex < 0) || (nIndex >= vecHookArguments.length)) {
+					SetHookArgument(nArgumentIndex, Value) {
+						if (!Number.isSafeInteger(nArgumentIndex) || (nArgumentIndex < 0) || (nArgumentIndex >= vecHookArguments.length)) {
 							throw new RangeError("Invalid hook argument index.");
 						}
 
-						vecHookArguments[nIndex] = Value;
-
-						return Value;
+						vecHookArguments[nArgumentIndex] = Value;
 					},
 
 					SetHookReturnValue(Value) {
 						ReturnValue = Value;
 						bSkipOriginal = true;
-
-						return Value;
 					},
 
 					TrampolineAddress: Handle.TrampolineAddress,
@@ -485,8 +481,6 @@ function CreateFixture(unNativeAddressByteCount, unFireEventVTableIndex) {
 
 					SetHookReturnValue(Value) {
 						ReturnValue = Value;
-
-						return Value;
 					},
 
 					Type: "post",
@@ -982,7 +976,7 @@ function VerifyEventDocumentationCleanupFailures(vecBlocks) {
 								};
 
 								if (Stage.Field.startsWith("SETTER")) {
-									Context.SetHookReturnValue = () => undefined;
+									Context.SetHookReturnValue = () => false;
 								}
 
 								if (Stage.Field === "SETTER_SUPPRESSED") {

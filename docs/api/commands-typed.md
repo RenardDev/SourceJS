@@ -17,10 +17,12 @@
 - [`TypedPlayerCommandRegistration`](#typedplayercommandregistration)
 - [Configured Typed Registration Classes](#configured-typed-registration-classes)
 - [Examples](#examples)
+- [Safe use and common mistakes](#safe-use-and-common-mistakes)
+- [Related files](#related-files)
 
 This page is maintained by hand. Examples build real typed command trees, converters, registrations and validation paths.
 
-Selected-SDK rule: unavailable native operations are omitted. Calling an absent export throws a normal JavaScript error; SourceJS does not install fallback stubs.
+The command tree and validation logic are implemented in JavaScript. Registration uses the native server, client, and chat command modules installed by SourceJS.
 
 ## Location and purpose
 
@@ -118,8 +120,8 @@ The constructor copies `Language` and `Tokens` from the options without type val
 | `Arguments` | Getter returning the original mutable payload argument array, not a copy or the converted typed arguments. |
 | `Index` | Writable property reading and updating the original payload's `Index`; assignment is not validated here. |
 | `TeamOnly` | Getter coerces the original payload's `TeamOnly` to boolean; the setter writes `Boolean(bTeamOnlyFlag)` back to that payload. This does not validate the command's origin. |
-| [`Reply`](#typedcommandcontextreply) | `Reply(strReplyMessage, strLanguageCode = null, TranslationTokens = {})`; forwards to the configured class's `SendMessage` and preserves its result or exception. |
-| [`IsPrivateCommand`](#typedcommandcontextisprivatecommand) | `IsPrivateCommand()` |
+| [`Reply`](#typedcommandcontextreply) | `Reply(strReplyMessage, strLanguageCode = null, TranslationTokens = {})` forwards all three arguments to `SendMessage` and preserves its result or exception. The built-in senders use the message text and ignore the language and translation tokens. |
+| [`IsPrivateCommand`](#typedcommandcontextisprivatecommand) | `IsPrivateCommand()` returns whether the original command's `Name` starts with `/`. |
 | `AutoCommandReturn` | Read-only property containing the channel-specific automatic return value. |
 
 ## `TypedCommandParser`
@@ -232,9 +234,14 @@ RequireExactlyTwoArguments(["Ren", "Ellis"]);
 ```js
 const { CommandTreeNode } = require("commands/typed");
 
-const g_MapCommandTreeNode = new CommandTreeNode(["sjs", "map"], "Show the current map.");
-g_MapCommandTreeNode.Description = "Print the current map name.";
-console.log(JSON.stringify({ Commands: g_MapCommandTreeNode.Commands, Description: g_MapCommandTreeNode.Description, Signature: g_MapCommandTreeNode.Signature }));
+const MapCommandTreeNode = new CommandTreeNode(["sjs", "map"], "Show the current map.");
+MapCommandTreeNode.Description = "Print the current map name.";
+
+console.log(JSON.stringify({
+	Commands: MapCommandTreeNode.Commands,
+	Description: MapCommandTreeNode.Description,
+	Signature: MapCommandTreeNode.Signature,
+}));
 ```
 
 ### `CommandTreeStore`
@@ -242,13 +249,20 @@ console.log(JSON.stringify({ Commands: g_MapCommandTreeNode.Commands, Descriptio
 ```js
 const { CommandTreeNode, CommandTreeStore } = require("commands/typed");
 
-const g_CommandTreeRoot = new CommandTreeStore(["sjs"], "SourceJS commands");
-g_CommandTreeRoot.SetCommand("map", new CommandTreeNode(["sjs", "map"], "Show the current map."));
-g_CommandTreeRoot.SetCommand("players", new CommandTreeNode(["sjs", "players"], "Show connected players."));
+const CommandTreeRoot = new CommandTreeStore(["sjs"], "SourceJS commands");
+CommandTreeRoot.SetCommand("map", new CommandTreeNode(["sjs", "map"], "Show the current map."));
+CommandTreeRoot.SetCommand("players", new CommandTreeNode(["sjs", "players"], "Show connected players."));
 
-g_CommandTreeRoot.Description = "SourceJS administration commands";
-console.log(JSON.stringify({ Children: Array.from(g_CommandTreeRoot.Children.keys()), Commands: g_CommandTreeRoot.Commands, Description: g_CommandTreeRoot.Description, Signature: g_CommandTreeRoot.Signature, Size: g_CommandTreeRoot.Size }));
-console.log(g_CommandTreeRoot.HelpText);
+CommandTreeRoot.Description = "SourceJS administration commands";
+
+console.log(JSON.stringify({
+	Children: Array.from(CommandTreeRoot.Children.keys()),
+	Commands: CommandTreeRoot.Commands,
+	Description: CommandTreeRoot.Description,
+	Signature: CommandTreeRoot.Signature,
+	Size: CommandTreeRoot.Size,
+}));
+console.log(CommandTreeRoot.HelpText);
 ```
 
 ### `InvalidArgumentValue`
@@ -273,10 +287,10 @@ ParsePositiveInteger("12");
 ```js
 const { PRIVATE_COMMAND_PREFIX } = require("commands/typed");
 
-const g_strCommandName = "/admin";
-const g_bIsPrivate = g_strCommandName.startsWith(PRIVATE_COMMAND_PREFIX);
+const strCommandName = "/admin";
+const bIsPrivate = strCommandName.startsWith(PRIVATE_COMMAND_PREFIX);
 
-console.log(`Hide command from chat: ${g_bIsPrivate}`);
+console.log(`Hide command from chat: ${bIsPrivate}`);
 ```
 
 ### `SubCommandError`
@@ -288,11 +302,11 @@ function ShowMap() {
 	return undefined;
 }
 
-const g_CommandParser = new TypedCommandParser();
-g_CommandParser.AddCommand(["sjs", "map"], [], ShowMap, "Show the current map.");
+const CommandParser = new TypedCommandParser();
+CommandParser.AddCommand(["sjs", "map"], [], ShowMap, "Show the current map.");
 
 try {
-	g_CommandParser.ParseCommand({ Arguments: ["sjs", "unknown"] });
+	CommandParser.ParseCommand({ Arguments: ["sjs", "unknown"] });
 } catch (ErrorValue) {
 	if (ErrorValue instanceof SubCommandError) {
 		console.log(ErrorValue.message);
@@ -312,11 +326,11 @@ function ShowMap() {
 	return undefined;
 }
 
-const g_CommandParser = new TypedCommandParser();
-g_CommandParser.AddCommand(["sjs", "map"], [], ShowMap, "Show the current map.");
+const CommandParser = new TypedCommandParser();
+CommandParser.AddCommand(["sjs", "map"], [], ShowMap, "Show the current map.");
 
 try {
-	g_CommandParser.ParseCommand({ Arguments: ["sjs"] });
+	CommandParser.ParseCommand({ Arguments: ["sjs"] });
 } catch (ErrorValue) {
 	if (ErrorValue instanceof SubCommandExpectedError) {
 		console.log(ErrorValue.message);
@@ -336,11 +350,11 @@ function ShowMap() {
 	return undefined;
 }
 
-const g_CommandParser = new TypedCommandParser();
-g_CommandParser.AddCommand(["sjs", "map"], [], ShowMap, "Show the current map.");
+const CommandParser = new TypedCommandParser();
+CommandParser.AddCommand(["sjs", "map"], [], ShowMap, "Show the current map.");
 
 try {
-	g_CommandParser.ParseCommand({ Arguments: ["sjs", "players"] });
+	CommandParser.ParseCommand({ Arguments: ["sjs", "players"] });
 } catch (ErrorValue) {
 	if (ErrorValue instanceof SubCommandNotFound) {
 		console.log(ErrorValue.message);
@@ -378,15 +392,27 @@ function GetParameterName(ParameterDescriptor) {
 }
 
 function UnloadPlugin() {
-	if (!g_VolumeCommandRegistration.Unload()) {
+	if (!VolumeCommandRegistration.Unload()) {
 		throw new Error("Volume command registration is not loaded.");
 	}
 }
 
-const g_VolumeCommandRegistration = new TypedClientCommandRegistration(["sjs_volume"], { Permission: "sourcejs.volume", FailureCallback: RejectVolumeCommand, Description: "Set the client volume.", Parameters: [{ Name: "value", Type: Number }] });
-g_VolumeCommandRegistration.Register(SetVolume);
+const VolumeCommandRegistration = new TypedClientCommandRegistration(["sjs_volume"], {
+	Permission: "sourcejs.volume",
+	FailureCallback: RejectVolumeCommand,
+	Description: "Set the client volume.",
+	Parameters: [{ Name: "value", Type: Number }],
+});
+VolumeCommandRegistration.Register(SetVolume);
 
-console.log(JSON.stringify({ CommandPath: g_VolumeCommandRegistration.Commands, Permission: g_VolumeCommandRegistration.Permission, HasFailureCallback: g_VolumeCommandRegistration.FailureCallback !== null, Description: g_VolumeCommandRegistration.Description, Parameters: g_VolumeCommandRegistration.Parameters.map(GetParameterName), CommandSignature: g_VolumeCommandRegistration.CommandNode.Signature }));
+console.log(JSON.stringify({
+	CommandPath: VolumeCommandRegistration.Commands,
+	Permission: VolumeCommandRegistration.Permission,
+	HasFailureCallback: VolumeCommandRegistration.FailureCallback !== null,
+	Description: VolumeCommandRegistration.Description,
+	Parameters: VolumeCommandRegistration.Parameters.map(GetParameterName),
+	CommandSignature: VolumeCommandRegistration.CommandNode.Signature,
+}));
 
 exports.Unload = UnloadPlugin;
 ```
@@ -396,12 +422,26 @@ exports.Unload = UnloadPlugin;
 ```js
 const { TypedCommandContext, TypedSayCommandRegistration } = require("commands/typed");
 
-const g_CommandPayload = { Kind: "say", Name: "/ready", Raw: "/ready", Index: 1, Arguments: ["/ready"], Message: "/ready", TeamOnly: false };
-const g_CommandContext = new TypedCommandContext(g_CommandPayload, TypedSayCommandRegistration);
-console.log(JSON.stringify({ AutomaticCommandReturn: g_CommandContext.AutoCommandReturn, CommandMatches: g_CommandContext.Command === g_CommandPayload, ClientIndex: g_CommandContext.Index, TeamOnly: g_CommandContext.TeamOnly, TypedCommandRegistrationClass: g_CommandContext.TypedCommand.name }));
+const CommandPayload = {
+	Kind: "say",
+	Name: "/ready",
+	Raw: "/ready",
+	Index: 1,
+	Arguments: ["/ready"],
+	Message: "/ready",
+	TeamOnly: false,
+};
+const CommandContext = new TypedCommandContext(CommandPayload, TypedSayCommandRegistration);
+console.log(JSON.stringify({
+	AutomaticCommandReturn: CommandContext.AutoCommandReturn,
+	CommandMatches: CommandContext.Command === CommandPayload,
+	ClientIndex: CommandContext.Index,
+	TeamOnly: CommandContext.TeamOnly,
+	TypedCommandRegistrationClass: CommandContext.TypedCommand.name,
+}));
 
-if (g_CommandContext.IsPrivateCommand()) {
-	if (!g_CommandContext.Reply("Ready command context inspected.")) {
+if (CommandContext.IsPrivateCommand()) {
+	if (!CommandContext.Reply("Ready command context inspected.")) {
 		throw new Error("Unable to send the context response.");
 	}
 }
@@ -434,8 +474,18 @@ function GetParameterName(ParameterDescriptor) {
 	return ParameterDescriptor.Name;
 }
 
-const g_CommandNode = new TypedCommandNode(["sjs", "gravity"], [{ Name: "value", Type: Number, Required: true, Rest: false }], SetGravity, "Set server gravity.", "sourcejs.admin", RejectGravityChange, true);
-console.log(JSON.stringify({ CallbackName: g_CommandNode.Callback.name, CommandToRegister: g_CommandNode.CommandToRegister, Commands: g_CommandNode.Commands, Description: g_CommandNode.Description, FailureCallbackName: g_CommandNode.FailureCallback.name, Parameters: g_CommandNode.Parameters.map(GetParameterName), Permission: g_CommandNode.Permission, RequiresRegistration: g_CommandNode.RequiresRegistration, Signature: g_CommandNode.Signature }));
+const CommandNode = new TypedCommandNode(["sjs", "gravity"], [{ Name: "value", Type: Number, Required: true, Rest: false }], SetGravity, "Set server gravity.", "sourcejs.admin", RejectGravityChange, true);
+console.log(JSON.stringify({
+	CallbackName: CommandNode.Callback.name,
+	CommandToRegister: CommandNode.CommandToRegister,
+	Commands: CommandNode.Commands,
+	Description: CommandNode.Description,
+	FailureCallbackName: CommandNode.FailureCallback.name,
+	Parameters: CommandNode.Parameters.map(GetParameterName),
+	Permission: CommandNode.Permission,
+	RequiresRegistration: CommandNode.RequiresRegistration,
+	Signature: CommandNode.Signature,
+}));
 ```
 
 ### `TypedCommandParser`
@@ -461,12 +511,21 @@ function GetCommandSignature(CommandTreeNode) {
 	return CommandTreeNode.Signature;
 }
 
-const g_CommandParser = new TypedCommandParser(["sjs"], "SourceJS commands");
-const g_GravityCommandNode = g_CommandParser.AddCommand(["sjs", "gravity"], [{ Name: "value", Type: Number }], SetGravity, "Set server gravity.");
+const CommandParser = new TypedCommandParser(["sjs"], "SourceJS commands");
+const GravityCommandNode = CommandParser.AddCommand(["sjs", "gravity"], [{ Name: "value", Type: Number }], SetGravity, "Set server gravity.");
 
-const g_vecCommandTreeNodeSignatures = Array.from(g_CommandParser.Values(), GetCommandSignature);
-console.log(JSON.stringify({ Children: Array.from(g_CommandParser.Children.keys()), Commands: g_CommandParser.Commands, Description: g_CommandParser.Description, GravityCommandNodeMatches: g_CommandParser.GetNode(["sjs"]).GetCommand("gravity") === g_GravityCommandNode, HasRoot: g_CommandParser.HasCommand("sjs"), Signature: g_CommandParser.Signature, Size: g_CommandParser.Size, CommandTreeNodeSignatures: g_vecCommandTreeNodeSignatures }));
-console.log(g_CommandParser.HelpText);
+const vecCommandTreeNodeSignatures = Array.from(CommandParser.Values(), GetCommandSignature);
+console.log(JSON.stringify({
+	Children: Array.from(CommandParser.Children.keys()),
+	Commands: CommandParser.Commands,
+	Description: CommandParser.Description,
+	GravityCommandNodeMatches: CommandParser.GetNode(["sjs"]).GetCommand("gravity") === GravityCommandNode,
+	HasRoot: CommandParser.HasCommand("sjs"),
+	Signature: CommandParser.Signature,
+	Size: CommandParser.Size,
+	CommandTreeNodeSignatures: vecCommandTreeNodeSignatures,
+}));
+console.log(CommandParser.HelpText);
 ```
 
 ### `TypedPlayerCommandRegistration`
@@ -474,8 +533,8 @@ console.log(g_CommandParser.HelpText);
 ```js
 const { TypedClientCommandRegistration, TypedPlayerCommandRegistration } = require("commands/typed");
 
-const g_ClientCommandRegistration = new TypedClientCommandRegistration(["sjs_ready"]);
-console.log(g_ClientCommandRegistration instanceof TypedPlayerCommandRegistration);
+const ClientCommandRegistration = new TypedClientCommandRegistration(["sjs_ready"]);
+console.log(ClientCommandRegistration instanceof TypedPlayerCommandRegistration);
 ```
 
 ### `TypedPlayerCommandRegistration.RunCommand` and configured static API
@@ -484,11 +543,11 @@ console.log(g_ClientCommandRegistration instanceof TypedPlayerCommandRegistratio
 const { HANDLED } = require("commands");
 const { TypedClientCommandRegistration, TypedCommandContext } = require("commands/typed");
 
-let g_dblInvocationCount = 0;
+let dblInvocationCount = 0;
 
 function RunDiagnostic(CommandContext, dblCount) {
-	g_dblInvocationCount += dblCount;
-	if (!CommandContext.Reply(`Diagnostic invocation count: ${g_dblInvocationCount}`)) {
+	dblInvocationCount += dblCount;
+	if (!CommandContext.Reply(`Diagnostic invocation count: ${dblInvocationCount}`)) {
 		throw new Error("Unable to send the diagnostic response.");
 	}
 
@@ -496,28 +555,46 @@ function RunDiagnostic(CommandContext, dblCount) {
 }
 
 function UnloadPlugin() {
-	if (!g_DiagnosticCommandRegistration.Unload()) {
+	if (!DiagnosticCommandRegistration.Unload()) {
 		throw new Error("Diagnostic command registration is not loaded.");
 	}
 }
 
-const g_DiagnosticCommandRegistration = new TypedClientCommandRegistration(["sjs_typed_diagnostic"], { Parameters: [{ Name: "count", Type: Number }] });
-g_DiagnosticCommandRegistration.Register(RunDiagnostic);
+const DiagnosticCommandRegistration = new TypedClientCommandRegistration(["sjs_typed_diagnostic"], { Parameters: [{ Name: "count", Type: Number }] });
+DiagnosticCommandRegistration.Register(RunDiagnostic);
 
-const g_CommandPayload = { Kind: "client", Name: "sjs_typed_diagnostic", Raw: "sjs_typed_diagnostic 2", Index: 1, Arguments: ["sjs_typed_diagnostic", "2"], Message: "", TeamOnly: false };
-const g_CommandContext = new TypedCommandContext(g_CommandPayload, TypedClientCommandRegistration);
-const g_CommandNode = TypedClientCommandRegistration.Parser.GetCommand(["sjs_typed_diagnostic"]);
-const g_vecConvertedArgumentValues = TypedClientCommandRegistration.Parser.CleanCommand(g_CommandNode, ["2"]);
-const g_unRunCommandReturn = TypedClientCommandRegistration.RunCommand(g_CommandContext, g_CommandNode, g_vecConvertedArgumentValues);
-const g_unHandledCommandReturn = TypedClientCommandRegistration.HandleCommand(g_CommandPayload);
-const g_unCallbackCommandReturn = TypedClientCommandRegistration.CommandHandler(g_CommandPayload);
-const g_unAutomaticCommandReturn = TypedClientCommandRegistration.GetCommandReturn();
+const CommandPayload = {
+	Kind: "client",
+	Name: "sjs_typed_diagnostic",
+	Raw: "sjs_typed_diagnostic 2",
+	Index: 1,
+	Arguments: ["sjs_typed_diagnostic", "2"],
+	Message: "",
+	TeamOnly: false,
+};
+const CommandContext = new TypedCommandContext(CommandPayload, TypedClientCommandRegistration);
+const CommandNode = TypedClientCommandRegistration.Parser.GetCommand(["sjs_typed_diagnostic"]);
+const vecConvertedArgumentValues = TypedClientCommandRegistration.Parser.CleanCommand(CommandNode, ["2"]);
+const unRunCommandReturn = TypedClientCommandRegistration.RunCommand(CommandContext, CommandNode, vecConvertedArgumentValues);
+const unHandledCommandReturn = TypedClientCommandRegistration.HandleCommand(CommandPayload);
+const unCallbackCommandReturn = TypedClientCommandRegistration.CommandHandler(CommandPayload);
+const unAutomaticCommandReturn = TypedClientCommandRegistration.GetCommandReturn();
 
-if (!TypedClientCommandRegistration.SendMessage(g_CommandContext, "Static typed API completed.")) {
+if (!TypedClientCommandRegistration.SendMessage(CommandContext, "Static typed API completed.")) {
 	throw new Error("Unable to send the static API response.");
 }
 
-console.log(JSON.stringify({ AutomaticCommandReturn: g_unAutomaticCommandReturn, CallbackCommandReturn: g_unCallbackCommandReturn, CommandHandlerType: typeof TypedClientCommandRegistration.CommandHandler, HandledCommandReturn: g_unHandledCommandReturn, InvocationCount: g_dblInvocationCount, ManagerOwnsNativeRegistration: TypedClientCommandRegistration.Manager.Registrations.size > 0, NativeRegistrationExists: TypedClientCommandRegistration.NativeRegistrations.has("sjs_typed_diagnostic"), TypedCommandParserNodeMatches: TypedClientCommandRegistration.Parser.GetCommand(["sjs_typed_diagnostic"]) === g_CommandNode, RunCommandReturn: g_unRunCommandReturn }));
+console.log(JSON.stringify({
+	AutomaticCommandReturn: unAutomaticCommandReturn,
+	CallbackCommandReturn: unCallbackCommandReturn,
+	CommandHandlerType: typeof TypedClientCommandRegistration.CommandHandler,
+	HandledCommandReturn: unHandledCommandReturn,
+	InvocationCount: dblInvocationCount,
+	ManagerOwnsNativeRegistration: TypedClientCommandRegistration.Manager.Registrations.size > 0,
+	NativeRegistrationExists: TypedClientCommandRegistration.NativeRegistrations.has("sjs_typed_diagnostic"),
+	TypedCommandParserNodeMatches: TypedClientCommandRegistration.Parser.GetCommand(["sjs_typed_diagnostic"]) === CommandNode,
+	RunCommandReturn: unRunCommandReturn,
+}));
 
 exports.Unload = UnloadPlugin;
 ```
@@ -535,13 +612,13 @@ function MarkReady(TypedCommandContext) {
 }
 
 function UnloadPlugin() {
-	if (!g_ReadyCommandRegistration.Unload()) {
+	if (!ReadyCommandRegistration.Unload()) {
 		throw new Error("Ready command registration is not loaded.");
 	}
 }
 
-const g_ReadyCommandRegistration = new TypedSayCommandRegistration(["/ready"], { Description: "Say Ready in chat; no readiness state is stored." });
-g_ReadyCommandRegistration.Register(MarkReady);
+const ReadyCommandRegistration = new TypedSayCommandRegistration(["/ready"], { Description: "Say Ready in chat; no readiness state is stored." });
+ReadyCommandRegistration.Register(MarkReady);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -566,13 +643,13 @@ function SetGravity(TypedCommandContext, dblValue) {
 }
 
 function UnloadPlugin() {
-	if (!g_GravityCommandRegistration.Unload()) {
+	if (!GravityCommandRegistration.Unload()) {
 		throw new Error("Gravity command registration is not loaded.");
 	}
 }
 
-const g_GravityCommandRegistration = new TypedServerCommandRegistration(["sjs", "gravity"], { Description: "Set server gravity.", Parameters: [{ Name: "value", Type: Number }] });
-g_GravityCommandRegistration.Register(SetGravity);
+const GravityCommandRegistration = new TypedServerCommandRegistration(["sjs", "gravity"], { Description: "Set server gravity.", Parameters: [{ Name: "value", Type: Number }] });
+GravityCommandRegistration.Register(SetGravity);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -606,11 +683,13 @@ try {
 
 ### `FilterPlayers`
 
+`FilterPlayers(strPlayerExpression)` returns an array of matching players. It recognizes `*`, `all`, and `#all`, plus singular and plural `human` and `bot` selectors with an optional `#`. These selectors are case-insensitive. A `team:` selector converts its suffix with `Number` and throws `InvalidArgumentValue` unless the result is an integer. Other expressions match a case-sensitive player name or the player's index in decimal text.
+
 ```js
 const { FilterPlayers } = require("commands/typed");
 
-const g_vecHumanPlayers = FilterPlayers("#humans");
-for (const PlayerRecord of g_vecHumanPlayers) {
+const vecHumanPlayers = FilterPlayers("#humans");
+for (const PlayerRecord of vecHumanPlayers) {
 	console.log(`${PlayerRecord.Index}: ${PlayerRecord.Name}`);
 }
 ```
@@ -628,13 +707,13 @@ function SetVolume(TypedCommandContext, dblValue) {
 }
 
 function UnloadPlugin() {
-	if (!g_VolumeCommandRegistration.Unload()) {
+	if (!VolumeCommandRegistration.Unload()) {
 		throw new Error("Volume command registration is not loaded.");
 	}
 }
 
-const g_VolumeCommandRegistration = RegisterTypedClientCommand(["sjs_volume"], { Parameters: [{ Name: "value", Type: Number }] });
-g_VolumeCommandRegistration.Register(SetVolume);
+const VolumeCommandRegistration = RegisterTypedClientCommand(["sjs_volume"], { Parameters: [{ Name: "value", Type: Number }] });
+VolumeCommandRegistration.Register(SetVolume);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -652,13 +731,13 @@ function MarkReady(TypedCommandContext) {
 }
 
 function UnloadPlugin() {
-	if (!g_ReadyCommandRegistration.Unload()) {
+	if (!ReadyCommandRegistration.Unload()) {
 		throw new Error("Failed to unload the ready command.");
 	}
 }
 
-const g_ReadyCommandRegistration = RegisterTypedSayCommand(["/ready"], { Description: "Say Ready in chat; no readiness state is stored." });
-g_ReadyCommandRegistration.Register(MarkReady);
+const ReadyCommandRegistration = RegisterTypedSayCommand(["/ready"], { Description: "Say Ready in chat; no readiness state is stored." });
+ReadyCommandRegistration.Register(MarkReady);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -683,77 +762,87 @@ function SetGravity(TypedCommandContext, dblValue) {
 }
 
 function UnloadPlugin() {
-	if (!g_GravityCommandRegistration.Unload()) {
+	if (!GravityCommandRegistration.Unload()) {
 		throw new Error("Failed to unload the gravity command.");
 	}
 }
 
-const g_GravityCommandRegistration = RegisterTypedServerCommand(["sjs", "gravity"], { Description: "Set server gravity.", Parameters: [{ Name: "value", Type: Number }] });
-g_GravityCommandRegistration.Register(SetGravity);
+const GravityCommandRegistration = RegisterTypedServerCommand(["sjs", "gravity"], { Description: "Set server gravity.", Parameters: [{ Name: "value", Type: Number }] });
+GravityCommandRegistration.Register(SetGravity);
 
 exports.Unload = UnloadPlugin;
 ```
 
 ### `CommandTreeStore.DeleteCommand`
 
+`DeleteCommand(strCommandName)` removes the exact key and returns `true` if it existed.
+
 ```js
 const { CommandTreeNode, CommandTreeStore } = require("commands/typed");
 
-const g_CommandTree = new CommandTreeStore(["sjs"]);
-g_CommandTree.SetCommand("map", new CommandTreeNode(["sjs", "map"], "Show the current map."));
+const CommandTree = new CommandTreeStore(["sjs"]);
+CommandTree.SetCommand("map", new CommandTreeNode(["sjs", "map"], "Show the current map."));
 
-if (!g_CommandTree.DeleteCommand("map")) {
+if (!CommandTree.DeleteCommand("map")) {
 	throw new Error("The map command was not found.");
 }
 
-console.log(g_CommandTree.HasCommand("map"));
+console.log(CommandTree.HasCommand("map"));
 ```
 
 ### `CommandTreeStore.GetCommand`
 
+`GetCommand(strCommandName)` returns the node stored under the exact key, or `undefined` if the key is absent.
+
 ```js
 const { CommandTreeNode, CommandTreeStore } = require("commands/typed");
 
-const g_CommandTree = new CommandTreeStore(["sjs"]);
-g_CommandTree.SetCommand("map", new CommandTreeNode(["sjs", "map"], "Show the current map."));
+const CommandTree = new CommandTreeStore(["sjs"]);
+CommandTree.SetCommand("map", new CommandTreeNode(["sjs", "map"], "Show the current map."));
 
-console.log(g_CommandTree.GetCommand("map").Description);
+console.log(CommandTree.GetCommand("map").Description);
 ```
 
 ### `CommandTreeStore.HasCommand`
 
+`HasCommand(strCommandName)` returns whether the exact key exists.
+
 ```js
 const { CommandTreeNode, CommandTreeStore } = require("commands/typed");
 
-const g_CommandTree = new CommandTreeStore(["sjs"]);
-g_CommandTree.SetCommand("players", new CommandTreeNode(["sjs", "players"]));
+const CommandTree = new CommandTreeStore(["sjs"]);
+CommandTree.SetCommand("players", new CommandTreeNode(["sjs", "players"]));
 
-if (g_CommandTree.HasCommand("players")) {
+if (CommandTree.HasCommand("players")) {
 	console.log("Player command is present in this tree.");
 }
 ```
 
 ### `CommandTreeStore.SetCommand`
 
+`SetCommand(strCommandName, CommandNode)` stores the node under the supplied key, replaces any previous value, and returns `CommandNode`.
+
 ```js
 const { CommandTreeNode, CommandTreeStore } = require("commands/typed");
 
-const g_CommandTree = new CommandTreeStore(["sjs"]);
-g_CommandTree.SetCommand("gravity", new CommandTreeNode(["sjs", "gravity"], "Set server gravity."));
+const CommandTree = new CommandTreeStore(["sjs"]);
+CommandTree.SetCommand("gravity", new CommandTreeNode(["sjs", "gravity"], "Set server gravity."));
 
-console.log(g_CommandTree.HelpText);
+console.log(CommandTree.HelpText);
 ```
 
 ### `CommandTreeStore.Values`
 
+`Values()` returns an iterator over the store's live nodes in insertion order.
+
 ```js
 const { CommandTreeNode, CommandTreeStore } = require("commands/typed");
 
-const g_CommandTree = new CommandTreeStore(["sjs"]);
-g_CommandTree.SetCommand("map", new CommandTreeNode(["sjs", "map"]));
-g_CommandTree.SetCommand("players", new CommandTreeNode(["sjs", "players"]));
+const CommandTree = new CommandTreeStore(["sjs"]);
+CommandTree.SetCommand("map", new CommandTreeNode(["sjs", "map"]));
+CommandTree.SetCommand("players", new CommandTreeNode(["sjs", "players"]));
 
-for (const CommandNode of g_CommandTree.Values()) {
+for (const CommandNode of CommandTree.Values()) {
 	console.log(CommandNode.Signature);
 }
 ```
@@ -763,9 +852,17 @@ for (const CommandNode of g_CommandTree.Values()) {
 ```js
 const { TypedCommandContext, TypedSayCommandRegistration } = require("commands/typed");
 
-const g_CommandPayload = { Kind: "say", Name: "/ready", Raw: "/ready", Index: 1, Arguments: ["/ready"], Message: "/ready", TeamOnly: false };
-const g_CommandContext = new TypedCommandContext(g_CommandPayload, TypedSayCommandRegistration);
-console.log(g_CommandContext.IsPrivateCommand());
+const CommandPayload = {
+	Kind: "say",
+	Name: "/ready",
+	Raw: "/ready",
+	Index: 1,
+	Arguments: ["/ready"],
+	Message: "/ready",
+	TeamOnly: false,
+};
+const CommandContext = new TypedCommandContext(CommandPayload, TypedSayCommandRegistration);
+console.log(CommandContext.IsPrivateCommand());
 ```
 
 ### `TypedCommandContext.Reply`
@@ -773,9 +870,17 @@ console.log(g_CommandContext.IsPrivateCommand());
 ```js
 const { TypedCommandContext, TypedSayCommandRegistration } = require("commands/typed");
 
-const g_CommandPayload = { Kind: "say", Name: "/ready", Raw: "/ready", Index: 1, Arguments: ["/ready"], Message: "/ready", TeamOnly: false };
-const g_CommandContext = new TypedCommandContext(g_CommandPayload, TypedSayCommandRegistration);
-if (!g_CommandContext.Reply("Ready command context inspected.")) {
+const CommandPayload = {
+	Kind: "say",
+	Name: "/ready",
+	Raw: "/ready",
+	Index: 1,
+	Arguments: ["/ready"],
+	Message: "/ready",
+	TeamOnly: false,
+};
+const CommandContext = new TypedCommandContext(CommandPayload, TypedSayCommandRegistration);
+if (!CommandContext.Reply("Ready command context inspected.")) {
 	throw new Error("Failed to send the command reply.");
 }
 ```
@@ -803,13 +908,15 @@ function RejectGravityChange(TypedCommandContext) {
 	return TypedCommandContext.Reply("Missing permission: sourcejs.admin");
 }
 
-const g_CommandParser = new TypedCommandParser();
-const g_GravityCommandNode = g_CommandParser.AddCommand(["sjs", "gravity"], [{ Name: "value", Type: Number }], SetGravity, "Set server gravity.", "sourcejs.admin", RejectGravityChange);
-console.log(g_GravityCommandNode.Signature);
+const CommandParser = new TypedCommandParser();
+const GravityCommandNode = CommandParser.AddCommand(["sjs", "gravity"], [{ Name: "value", Type: Number }], SetGravity, "Set server gravity.", "sourcejs.admin", RejectGravityChange);
+console.log(GravityCommandNode.Signature);
 ```
 
 ### `TypedCommandParser.CleanCommand`
 
+`CleanCommand(CommandNode, vecArgumentValues)` returns a new array of converted values, including defaults for missing optional parameters. Extra values go to a rest parameter when present. Too many values without a rest parameter or a missing required value throw `ArgumentNumberMismatch`.
+
 ```js
 const { TypedCommandParser } = require("commands/typed");
 
@@ -817,14 +924,16 @@ function NoOperation() {
 	return undefined;
 }
 
-const g_CommandParser = new TypedCommandParser();
-const g_CommandNode = g_CommandParser.AddCommand(["sjs", "gravity"], [{ Name: "value", Type: Number }], NoOperation);
-const [g_dblGravity] = g_CommandParser.CleanCommand(g_CommandNode, ["600"]);
-console.log(g_dblGravity);
+const CommandParser = new TypedCommandParser();
+const CommandNode = CommandParser.AddCommand(["sjs", "gravity"], [{ Name: "value", Type: Number }], NoOperation);
+const [dblGravity] = CommandParser.CleanCommand(CommandNode, ["600"]);
+console.log(dblGravity);
 ```
 
 ### `TypedCommandParser.GetCommand`
 
+`GetCommand(CommandPath)` resolves the path case-insensitively and returns its `TypedCommandNode`. Missing paths and paths ending at a branch both throw an error.
+
 ```js
 const { TypedCommandParser } = require("commands/typed");
 
@@ -832,14 +941,16 @@ function NoOperation() {
 	return undefined;
 }
 
-const g_CommandParser = new TypedCommandParser();
-g_CommandParser.AddCommand(["sjs", "map"], [], NoOperation, "Show the current map.");
+const CommandParser = new TypedCommandParser();
+CommandParser.AddCommand(["sjs", "map"], [], NoOperation, "Show the current map.");
 
-console.log(g_CommandParser.GetCommand(["sjs", "map"]).Description);
+console.log(CommandParser.GetCommand(["sjs", "map"]).Description);
 ```
 
 ### `TypedCommandParser.GetNode`
 
+`GetNode(CommandPath)` returns the branch or command at the supplied path, using case-insensitive lookup. A missing path throws an error.
+
 ```js
 const { TypedCommandParser } = require("commands/typed");
 
@@ -847,15 +958,15 @@ function NoOperation() {
 	return undefined;
 }
 
-const g_CommandParser = new TypedCommandParser();
-g_CommandParser.AddCommand(["sjs", "map"], [], NoOperation, "Show the current map.");
+const CommandParser = new TypedCommandParser();
+CommandParser.AddCommand(["sjs", "map"], [], NoOperation, "Show the current map.");
 
-console.log(g_CommandParser.GetNode(["sjs"]).HelpText);
+console.log(CommandParser.GetNode(["sjs"]).HelpText);
 ```
 
 ### `TypedCommandParser.ParseCommand`
 
-`ParseCommand()` selects the command node and returns the remaining raw arguments; `CleanCommand()` performs parameter conversion and validation.
+`ParseCommand(CommandContext)` copies the context arguments and consumes the command path case-insensitively. It returns `[CommandNode, vecArgumentValues]`, where `vecArgumentValues` holds the remaining raw values. An unknown subcommand throws `SubCommandNotFound`. A path that ends at a branch throws `SubCommandExpectedError`.
 
 ```js
 const { TypedCommandParser } = require("commands/typed");
@@ -864,12 +975,12 @@ function NoOperation() {
 	return undefined;
 }
 
-const g_CommandParser = new TypedCommandParser();
-g_CommandParser.AddCommand(["sjs", "gravity"], [{ Name: "value", Type: Number }], NoOperation);
+const CommandParser = new TypedCommandParser();
+CommandParser.AddCommand(["sjs", "gravity"], [{ Name: "value", Type: Number }], NoOperation);
 
-const [g_TypedCommandNode, g_vecArgumentValues] = g_CommandParser.ParseCommand({ Arguments: ["sjs", "gravity", "600"] });
-console.log(g_TypedCommandNode.Signature);
-console.log(g_vecArgumentValues);
+const [TypedCommandNode, vecArgumentValues] = CommandParser.ParseCommand({ Arguments: ["sjs", "gravity", "600"] });
+console.log(TypedCommandNode.Signature);
+console.log(vecArgumentValues);
 ```
 
 ### `TypedCommandParser.RemoveCommand`
@@ -881,16 +992,18 @@ function NoOperation() {
 	return undefined;
 }
 
-const g_CommandParser = new TypedCommandParser();
-g_CommandParser.AddCommand(["sjs", "map"], [], NoOperation);
+const CommandParser = new TypedCommandParser();
+CommandParser.AddCommand(["sjs", "map"], [], NoOperation);
 
-const g_bRootRemoved = g_CommandParser.RemoveCommand(["sjs", "map"]);
-console.log(g_bRootRemoved);
-console.log(g_CommandParser.HasCommand("sjs"));
+const bRootRemoved = CommandParser.RemoveCommand(["sjs", "map"]);
+console.log(bRootRemoved);
+console.log(CommandParser.HasCommand("sjs"));
 ```
 
 ### `TypedCommandParser.RemoveCommandPath`
 
+`RemoveCommandPath(vecNormalizedCommandPath)` expects the lowercase keys already stored in the tree. Use `RemoveCommand(CommandPath)` for a command name or path that still needs validation and normalization.
+
 ```js
 const { TypedCommandParser } = require("commands/typed");
 
@@ -898,16 +1011,18 @@ function NoOperation() {
 	return undefined;
 }
 
-const g_CommandParser = new TypedCommandParser();
-g_CommandParser.AddCommand(["sjs", "gravity"], [], NoOperation);
+const CommandParser = new TypedCommandParser();
+CommandParser.AddCommand(["sjs", "gravity"], [], NoOperation);
 
-const g_bRootRemoved = g_CommandParser.RemoveCommandPath(["sjs", "gravity"]);
-console.log(g_bRootRemoved);
-console.log(g_CommandParser.HasCommand("sjs"));
+const bRootRemoved = CommandParser.RemoveCommandPath(["sjs", "gravity"]);
+console.log(bRootRemoved);
+console.log(CommandParser.HasCommand("sjs"));
 ```
 
 ### `TypedCommandParser.SetNodeDescription`
 
+`SetNodeDescription(CommandPath, strNodeDescription)` updates the description on the resolved node and returns `undefined`. A missing path throws before any change.
+
 ```js
 const { TypedCommandParser } = require("commands/typed");
 
@@ -915,12 +1030,12 @@ function NoOperation() {
 	return undefined;
 }
 
-const g_CommandParser = new TypedCommandParser();
-g_CommandParser.AddCommand(["sjs", "map"], [], NoOperation);
+const CommandParser = new TypedCommandParser();
+CommandParser.AddCommand(["sjs", "map"], [], NoOperation);
 
-g_CommandParser.SetNodeDescription(["sjs", "map"], "Show the current map.");
+CommandParser.SetNodeDescription(["sjs", "map"], "Show the current map.");
 
-console.log(g_CommandParser.GetCommand(["sjs", "map"]).Description);
+console.log(CommandParser.GetCommand(["sjs", "map"]).Description);
 ```
 
 ### `TypedClientCommandRegistration.Register`
@@ -936,13 +1051,13 @@ function SetVolume(TypedCommandContext, dblValue) {
 }
 
 function UnloadPlugin() {
-	if (!g_VolumeCommandRegistration.Unload()) {
+	if (!VolumeCommandRegistration.Unload()) {
 		throw new Error("Failed to unload the volume command.");
 	}
 }
 
-const g_VolumeCommandRegistration = new TypedClientCommandRegistration(["sjs_volume"]);
-g_VolumeCommandRegistration.Register(SetVolume, [{ Name: "value", Type: Number }]);
+const VolumeCommandRegistration = new TypedClientCommandRegistration(["sjs_volume"]);
+VolumeCommandRegistration.Register(SetVolume, [{ Name: "value", Type: Number }]);
 
 exports.Unload = UnloadPlugin;
 ```
@@ -959,13 +1074,27 @@ function MarkReady(TypedCommandContext) {
 }
 
 function UnloadPlugin() {
-	if (!g_ReadyCommandRegistration.Unload()) {
+	if (!ReadyCommandRegistration.Unload()) {
 		throw new Error("Failed to unload the ready command.");
 	}
 }
 
-const g_ReadyCommandRegistration = new TypedClientCommandRegistration(["sjs_ready"]);
-g_ReadyCommandRegistration.Register(MarkReady);
+const ReadyCommandRegistration = new TypedClientCommandRegistration(["sjs_ready"]);
+ReadyCommandRegistration.Register(MarkReady);
 
 exports.Unload = UnloadPlugin;
 ```
+
+## Safe use and common mistakes
+
+- Call the owning registration's `Unload()` during plugin cleanup. Removing parser nodes directly leaves the native handler's lifecycle untouched.
+- Set a permission for privileged client and chat commands. `Permission: true` derives the permission from the dot-joined command path. Server registrations run the callback without a player permission check.
+- Use `DefaultValue` to supply omitted optional arguments and `Rest: true` on the last descriptor for extra arguments. A rest descriptor passes each converted extra value as a separate callback argument.
+
+## Related files
+
+- [`commands.md`](commands.md) documents native command payloads and dispatch return values.
+- [`commands-manager.md`](commands-manager.md) documents the underlying registration ownership and cleanup.
+- [`filters-players.md`](filters-players.md) documents player filters used by `FilterPlayers`.
+- [`packages/sourcejs/commands/typed.js`](../../packages/sourcejs/commands/typed.js) implements command parsing and registration.
+- [`tools/smoke_typed_command_unload.js`](../../tools/smoke_typed_command_unload.js) exercises typed registration, validation, and cleanup.

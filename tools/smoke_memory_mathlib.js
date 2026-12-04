@@ -6266,6 +6266,7 @@ try {
 			Object.freeze({ Name: "PlayerInfoManager002", Address: unPlayerInformationManagerAddress }),
 		]);
 		const setActiveHooks = new Set();
+		let nNextHookID = 1;
 
 		function GetCallArgumentValue(Argument) {
 			if (Argument && (typeof Argument === "object") && Object.hasOwn(Argument, "Value")) {
@@ -6322,7 +6323,9 @@ try {
 
 				const setPreCallbacks = new Set();
 				const setPostCallbacks = new Set();
+				const Information = { ID: nNextHookID++, Address: Options.Address, TrampolineAddress: Options.Address + 0x1000n };
 				const Record = {
+					Information,
 					Options,
 
 					InvokePost(vecArguments, ReturnValue) {
@@ -6338,6 +6341,7 @@ try {
 					},
 				};
 				const CreateHandle = (bCreated) => ({
+					...Information,
 					Created: bCreated,
 					Options,
 					InvokePost: Record.InvokePost,
@@ -6385,6 +6389,20 @@ try {
 				setActiveHooks.add(Record);
 
 				return CreateHandle(true);
+			},
+
+			GetHookList() {
+				return Array.from(setActiveHooks, (Record) => ({ ...Record.Information }));
+			},
+
+			RemoveHook(nHookID) {
+				for (const Record of setActiveHooks) {
+					if (Record.Information.ID === nHookID) {
+						return Record.CreateHandle(false).Remove();
+					}
+				}
+
+				return false;
 			},
 		};
 
@@ -9301,7 +9319,7 @@ try {
 
 	const g_strMemoryHelpersDocumentation = g_FileSystem.readFileSync(g_strMemoryHelpersDocumentationPath, "utf8");
 	const g_strMemoryManagerDocumentation = g_FileSystem.readFileSync(g_strMemoryManagerDocumentationPath, "utf8");
-	g_Assert(g_strMemoryManagerDocumentation.includes("`LoadGameDataFile()` instead resolves ordinary relative paths under `ROOT`/`DATA_ROOT`"), "memory/manager lifecycle documents GameData root resolution");
+	g_Assert(g_strMemoryManagerDocumentation.includes("`LoadGameDataFile()` resolves ordinary relative paths under `ROOT`/`DATA_ROOT`"), "memory/manager lifecycle documents GameData root resolution");
 	g_Assert.equal(g_strMemoryManagerDocumentation.includes("relative paths use the process working directory"), false, "memory/manager lifecycle must not teach process-working-directory resolution");
 
 	g_Assert.deepEqual(Object.keys(g_CanonicalMemoryHelpers).sort(), g_vecMemoryHelpersExports, "memory/helpers export inventory");
@@ -9469,7 +9487,7 @@ try {
 	const g_vecMemoryManagerDocumentationBlocks = [...g_strMemoryManagerDocumentation.matchAll(/```js\r?\n([\s\S]*?)```/g)].map((vecMatch) => vecMatch[1]);
 	const g_vecMemoryManagerExportSection = g_strMemoryManagerDocumentation.match(/## Exports\r?\n([\s\S]*?)\r?\n## /);
 	g_Assert.notEqual(g_vecMemoryManagerExportSection, null, "memory/manager documentation export section");
-	g_Assert.equal(g_vecMemoryManagerDocumentationBlocks.length, 63, "memory/manager documentation JavaScript block count");
+	g_Assert.equal(g_vecMemoryManagerDocumentationBlocks.length, 68, "memory/manager documentation JavaScript block count");
 	g_Assert.equal(g_strMemoryManagerDocumentation.includes("console."), false, "memory/manager examples must verify results instead of printing them");
 	g_Assert.equal(g_strMemoryManagerDocumentation.includes("l4d2/server"), false, "memory/manager documentation has no L4D2-only project gamedata");
 	g_Assert.equal(g_strMemoryManagerDocumentation.includes("Assume `addons/sourcejs/gamedata"), false, "memory/manager documentation has no missing prerequisite files");
@@ -9524,6 +9542,9 @@ try {
 
 			case "memory/helpers":
 				return g_CanonicalMemoryHelpers;
+
+			case "memory/hooks":
+				return g_RootMemoryFixture.RootHooks;
 
 			case "memory/manager":
 				return g_RootMemoryManager;
@@ -10496,23 +10517,23 @@ try {
 			{ Name: "Compare", Marker: "Compare() did not distinguish equal and changed byte ranges.", Operation: "Compare", Sizes: [unIntegerStorageByteCount, unIntegerStorageByteCount] },
 			{ Name: "Copy", Marker: "Copy() did not reproduce the source bytes.", Operation: "Copy", Sizes: [unIntegerStorageByteCount, unIntegerStorageByteCount] },
 			{ Name: "Difference", Marker: "Difference() returned the wrong byte offset.", Operation: "Difference", Sizes: [unRangeStorageByteCount] },
-			{ Name: "IsNull", Marker: "IsNull() classified a BigInt address incorrectly.", Operation: "IsNull", Sizes: [unMinimumStorageByteCount] },
+			{ Name: "IsNull", Marker: "IsNull() classified a bigint address incorrectly.", Operation: "IsNull", Sizes: [unMinimumStorageByteCount] },
 			{ Name: "Move", Marker: "Move() produced incorrect value ", Operation: "Move", Sizes: [0xC] },
-			{ Name: "Address", Marker: "Address() changed a valid BigInt address.", Operation: "Address", Sizes: [unMinimumStorageByteCount] },
+			{ Name: "Address", Marker: "Address() changed a valid bigint address.", Operation: "Address", Sizes: [unMinimumStorageByteCount] },
 			{ Name: "Read", Marker: "Generic memory read/write did not round-trip an integer.", Operation: "Read", Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Int)] },
 			{ Name: "ReadBool", Marker: "ReadBool() did not return the written boolean.", Operation: "ReadBool", Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Bool)] },
 			{ Name: "ReadDouble", Marker: "ReadDouble() did not return the written value.", Operation: "ReadDouble", Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Double)] },
 			{ Name: "ReadFloat", Marker: "ReadFloat() did not return the written float32 value.", Operation: "ReadFloat", Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Float)] },
 			{ Name: "ReadInt", Marker: "ReadInt() did not return the offset value.", Operation: "ReadInt", Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Int) * 2] },
-			{ Name: "ReadAddress", Marker: "ReadAddress() did not return the written BigInt address.", Operation: "ReadAddress", Sizes: [unMinimumStorageByteCount, g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Address)] },
+			{ Name: "ReadAddress", Marker: "ReadAddress() did not return the written bigint address.", Operation: "ReadAddress", Sizes: [unMinimumStorageByteCount, g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Address)] },
 			{ Name: "ReadUInt", Marker: "ReadUInt() did not return the written value.", Operation: "ReadUInt", Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.UInt)] },
 			{ Name: "SearchBytes", Marker: "SearchBytes() returned an unexpected match address.", Operation: "SearchBytes", Sizes: [unPairStorageByteCount] },
 			{ Name: "SetProtection", Marker: "SetProtection() returned failure.", Operation: "SetProtection", Sizes: [0x40] },
-			{ Name: "Subtract", Marker: "Subtract() returned the wrong BigInt address.", Operation: "Subtract", Sizes: [unRangeStorageByteCount] },
+			{ Name: "Subtract", Marker: "Subtract() returned the wrong bigint address.", Operation: "Subtract", Sizes: [unRangeStorageByteCount] },
 			{ Name: "VirtualFunction", Marker: "VirtualFunction() returned the wrong slot address.", Operation: "VirtualFunction", Sizes: [g_CanonicalMemoryHelpers.ADDRESS_SIZE * 3 + 0x2] },
 			{ Name: "VirtualTable", Marker: "VirtualTable() did not return the stored table address.", Operation: "VirtualTable", Sizes: [g_CanonicalMemoryHelpers.ADDRESS_SIZE * 2] },
 			{ Name: "Write", Marker: "Write() did not store the integer at the requested offset.", Operation: "Write", Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Int) * 2] },
-			{ Name: "WriteAddress", Marker: "WriteAddress() did not store the BigInt target address.", Operation: "WriteAddress", Sizes: [g_CanonicalMemoryHelpers.ADDRESS_SIZE, unMinimumStorageByteCount] },
+			{ Name: "WriteAddress", Marker: "WriteAddress() did not store the bigint target address.", Operation: "WriteAddress", Sizes: [g_CanonicalMemoryHelpers.ADDRESS_SIZE, unMinimumStorageByteCount] },
 			{ Name: "WriteBool", Marker: "WriteBool() did not store true.", Operation: "WriteBool", Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Bool)] },
 			{ Name: "WriteDouble", Marker: "WriteDouble() did not store the supplied value.", Operation: "WriteDouble", Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Double)] },
 			{ Name: "WriteFloat", Marker: "WriteFloat() did not store the float32 value.", Operation: "WriteFloat", Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Float)] },
@@ -10526,16 +10547,16 @@ try {
 			{ Name: "ArrayView.Set", Marker: "ArrayView.Set() did not write through to native memory.", Operation: "ArrayView", Method: "Set", Collection: true, Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Int) * 3] },
 			{ Name: "ArrayView.ToArray", Marker: "ArrayView.ToArray() did not return an independent point-in-time copy.", Operation: "ArrayView", Method: "ToArray", Collection: true, Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Int) * 3] },
 			{ Name: "ArrayView.Values", Marker: "ArrayView.Values() did not read each element live.", Operation: "ArrayView", Method: "Values", Collection: true, Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Int) * 3] },
-			{ Name: "BaseAddress.Add", Marker: "BaseAddress.Add() returned an incorrect BigInt address.", Operation: "BaseAddress", Method: "Add", Collection: true, Sizes: [unRangeStorageByteCount] },
-			{ Name: "BaseAddress.Address", Marker: "BaseAddress.Address did not contain the wrapped BigInt address.", Operation: "BaseAddress", Property: "Address", Collection: true, Sizes: [unMinimumStorageByteCount] },
+			{ Name: "BaseAddress.Add", Marker: "BaseAddress.Add() returned an incorrect bigint address.", Operation: "BaseAddress", Method: "Add", Collection: true, Sizes: [unRangeStorageByteCount] },
+			{ Name: "BaseAddress.Address", Marker: "BaseAddress.Address did not contain the wrapped bigint address.", Operation: "BaseAddress", Property: "Address", Collection: true, Sizes: [unMinimumStorageByteCount] },
 			{ Name: "BaseAddress.HasAddress", Marker: "BaseAddress.HasAddress() did not reflect the wrapped address state.", Operation: "BaseAddress", Method: "HasAddress", Collection: true, Sizes: [unMinimumStorageByteCount] },
 			{ Name: "BaseAddress.Read", Marker: "BaseAddress.Read() did not return the value at the requested offset.", Operation: "BaseAddress", Method: "Read", Collection: true, Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Int) * 2] },
-			{ Name: "BaseAddress.ReadAddress", Marker: "BaseAddress.ReadAddress() did not return the stored BigInt address.", Operation: "BaseAddress", Method: "ReadAddress", Collection: true, Sizes: [g_CanonicalMemoryHelpers.ADDRESS_SIZE + 0x1] },
-			{ Name: "BaseAddress.Subtract", Marker: "BaseAddress.Subtract() returned an incorrect BigInt address.", Operation: "BaseAddress", Method: "Subtract", Collection: true, Sizes: [unRangeStorageByteCount] },
+			{ Name: "BaseAddress.ReadAddress", Marker: "BaseAddress.ReadAddress() did not return the stored bigint address.", Operation: "BaseAddress", Method: "ReadAddress", Collection: true, Sizes: [g_CanonicalMemoryHelpers.ADDRESS_SIZE + 0x1] },
+			{ Name: "BaseAddress.Subtract", Marker: "BaseAddress.Subtract() returned an incorrect bigint address.", Operation: "BaseAddress", Method: "Subtract", Collection: true, Sizes: [unRangeStorageByteCount] },
 			{ Name: "BaseAddress.toString", Marker: "BaseAddress.toString() returned an unexpected diagnostic string.", Operation: "BaseAddress", Method: "toString", Collection: true, Sizes: [unMinimumStorageByteCount] },
-			{ Name: "BaseAddress.valueOf", Marker: "BaseAddress.valueOf() did not expose the wrapped BigInt address.", Operation: "BaseAddress", Method: "valueOf", Collection: true, Sizes: [unMinimumStorageByteCount] },
+			{ Name: "BaseAddress.valueOf", Marker: "BaseAddress.valueOf() did not expose the wrapped bigint address.", Operation: "BaseAddress", Method: "valueOf", Collection: true, Sizes: [unMinimumStorageByteCount] },
 			{ Name: "BaseAddress.Write", Marker: "BaseAddress.Write() did not store the supplied value.", Operation: "BaseAddress", Method: "Write", Collection: true, Sizes: [g_CanonicalMemoryHelpers.Type.GetDataTypeSize(g_CanonicalMemoryHelpers.Type.Int)] },
-			{ Name: "BaseAddress.WriteAddress", Marker: "BaseAddress.WriteAddress() did not store the BigInt target address.", Operation: "BaseAddress", Method: "WriteAddress", Collection: true, Sizes: [g_CanonicalMemoryHelpers.ADDRESS_SIZE + 0x1] },
+			{ Name: "BaseAddress.WriteAddress", Marker: "BaseAddress.WriteAddress() did not store the bigint target address.", Operation: "BaseAddress", Method: "WriteAddress", Collection: true, Sizes: [g_CanonicalMemoryHelpers.ADDRESS_SIZE + 0x1] },
 		];
 		const vecFailures = [
 			{ Mode: "NONE" },
@@ -10935,6 +10956,21 @@ try {
 		g_Assert.equal(g_mapAllocations.size, unAllocationCountBeforeFailures, "cleanup failure probe releases both owners");
 
 		for (const unBlockIndex of [0, 1]) {
+			const VerifyCleanupFailure = Failure => {
+				if (unBlockIndex === 0) {
+					g_Assert.equal(Failure.message, "The QAngle allocation was not released.");
+					return true;
+				}
+
+				g_Assert.equal(Failure.name, "AggregateError");
+				g_Assert.deepEqual(Array.from(Failure.errors, CleanupError => CleanupError.message), [
+					"The target QAngle allocation was not released.",
+					"The source QAngle allocation was not released.",
+				]);
+
+				return true;
+			};
+
 			g_Assert.throws(() => ExecuteExample(unBlockIndex, {
 				...g_RootMemory,
 
@@ -10943,7 +10979,7 @@ try {
 
 					return false;
 				},
-			}), /allocation was not released/, "QAngle negative cleanup status checked");
+			}), VerifyCleanupFailure, "QAngle negative cleanup statuses preserved");
 			g_Assert.equal(g_mapAllocations.size, unAllocationCountBeforeFailures, "negative cleanup status probe releases memory");
 		}
 	}

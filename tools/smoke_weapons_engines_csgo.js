@@ -9,10 +9,12 @@ const g_Module = require("node:module");
 const g_Path = require("node:path");
 const g_VM = require("node:vm");
 
+const { ReadEngineDocumentation } = require("./fixtures/engine_documentation");
+
 const g_strRepositoryRootPath = g_Path.resolve(__dirname, "..");
-const g_strDocumentationPath = g_Path.join(g_strRepositoryRootPath, "docs", "api", "weapons-engines-csgo.md");
+const g_strDocumentationPath = g_Path.join(g_strRepositoryRootPath, "docs", "api", "weapons-engines.md");
 const g_strPackageRootPath = g_Path.join(g_strRepositoryRootPath, "packages", "sourcejs");
-const g_strCSGOPath = g_Path.join(g_strPackageRootPath, "weapons", "engines", "csgo.js");
+const g_strCSGOPath = g_Path.join(g_strPackageRootPath, "weapons", "engines.js");
 const g_strModuleBindingsPath = g_Path.join(g_strRepositoryRootPath, "src", "sourcejs", "modules", "ModuleBindings.cpp");
 const g_strRuntimePath = g_Path.join(g_strPackageRootPath, "internal", "runtime.js");
 
@@ -31,7 +33,6 @@ const g_vecForbiddenCSGOExports = [
 	"default",
 ];
 const g_vecRequiredCSGOBindingTokens = [
-	"\"weapons/engines/csgo\"",
 	"\"ITEM_DEFINITION_PROPERTY\"",
 	"\"CLIP_PROPERTY\"",
 	"\"PRIMARY_AMMO_PROPERTY\"",
@@ -120,7 +121,7 @@ const g_NativeCSGOWeapons = {
 
 function RunDocumentationBlock(strDocumentationCode, unDocumentationBlockIndex, CSGOWeaponsAPI) {
 	function RequireDocumentationModule(strIdentifier) {
-		if (strIdentifier === "weapons/engines/csgo") {
+		if (strIdentifier === "weapons/engines") {
 			return CSGOWeaponsAPI;
 		}
 
@@ -236,13 +237,13 @@ function LoadTestAPI(Runtime) {
 		}
 	}
 
-	g_Assert.ok(SourceJSDescriptor || Object.isExtensible(globalThis), "Weapons/engines/csgo runtime fixture must support installation.");
-	g_Assert.ok(Object.isExtensible(require.cache), "Weapons/engines/csgo package cache must support exact restoration.");
-	g_Assert.ok(!SourceJSDescriptor || SourceJSDescriptor.configurable, "Weapons/engines/csgo runtime fixture must support exact restoration.");
-	g_Assert.ok(LoaderDescriptor && LoaderDescriptor.configurable && (typeof OriginalModuleLoad === "function"), "Weapons/engines/csgo loader must support exact restoration.");
+	g_Assert.ok(SourceJSDescriptor || Object.isExtensible(globalThis), "CS:GO weapons/engines runtime fixture must support installation.");
+	g_Assert.ok(Object.isExtensible(require.cache), "CS:GO weapons/engines package cache must support exact restoration.");
+	g_Assert.ok(!SourceJSDescriptor || SourceJSDescriptor.configurable, "CS:GO weapons/engines runtime fixture must support exact restoration.");
+	g_Assert.ok(LoaderDescriptor && LoaderDescriptor.configurable && (typeof OriginalModuleLoad === "function"), "CS:GO weapons/engines loader must support exact restoration.");
 
 	for (const Descriptor of mapCachedModules.values()) {
-		g_Assert.equal(Descriptor.configurable, true, "Borrowed weapons/engines/csgo cache entries must support exact restoration.");
+		g_Assert.equal(Descriptor.configurable, true, "Borrowed weapons/engines cache entries must support exact restoration.");
 	}
 
 	const RestoreProperty = (Target, strKey, Descriptor) => {
@@ -251,7 +252,7 @@ function LoadTestAPI(Runtime) {
 			return;
 		}
 
-		g_Assert.ok(Reflect.deleteProperty(Target, strKey), "Owned weapons/engines/csgo fixture property must be removable: " + strKey);
+		g_Assert.ok(Reflect.deleteProperty(Target, strKey), "Owned weapons/engines fixture property must be removable: " + strKey);
 	};
 
 	let bSourceJSOwned = false;
@@ -323,7 +324,7 @@ function LoadTestAPI(Runtime) {
 				vecFailures.unshift(Failure);
 			}
 
-			throw new AggregateError(vecFailures, "Weapons/engines/csgo fixture restoration failed.");
+			throw new AggregateError(vecFailures, "CS:GO weapons/engines fixture restoration failed.");
 		}
 	}
 
@@ -334,8 +335,8 @@ function LoadTestAPI(Runtime) {
 	return Result;
 }
 
-const g_CSGOWeaponsAPI = LoadTestAPI({ "weapons/engines/csgo": g_NativeCSGOWeapons });
-g_Assert.equal(g_CSGOWeaponsAPI, g_NativeCSGOWeapons, "weapons/engines/csgo exposes the exact native object");
+const g_CSGOWeaponsAPI = LoadTestAPI({ "weapons/engines": g_NativeCSGOWeapons });
+g_Assert.equal(g_CSGOWeaponsAPI, g_NativeCSGOWeapons, "weapons/engines exposes the exact native object");
 g_Assert.deepEqual(Object.keys(g_CSGOWeaponsAPI).sort(), [
 	"CLIP_PROPERTY",
 	"GetWeaponAmmo",
@@ -378,7 +379,7 @@ for (const strForbiddenExport of g_vecForbiddenCSGOExports) {
 	g_Assert.equal(Object.hasOwn(g_CSGOWeaponsAPI, strForbiddenExport), false, `forbidden export is absent: ${strForbiddenExport}`);
 }
 
-const g_strDocumentationSource = g_FileSystem.readFileSync(g_strDocumentationPath, "utf8");
+const g_strDocumentationSource = ReadEngineDocumentation(g_strDocumentationPath, "CS:GO");
 const g_DocumentationCodeBlockPattern = /```js\r?\n([\s\S]*?)```/g;
 const g_vecDocumentationCodeBlocks = [];
 let g_vecDocumentationCodeBlockMatch = g_DocumentationCodeBlockPattern.exec(g_strDocumentationSource);
@@ -459,7 +460,7 @@ for (const strRelativeLink of ["weapons-engines.md", "weapons-entity.md", "entit
 }
 
 const g_strModuleBindingsSource = g_FileSystem.readFileSync(g_strModuleBindingsPath, "utf8");
-const g_strCSGOModuleMarker = "v8::Local<v8::Object> const LocalWeaponsEnginesCSGOModule = MakeModule(pIsolate);";
+const g_strCSGOModuleMarker = 'SetString(pIsolate, LocalContext, LocalWeaponsEnginesModule, "ITEM_DEFINITION_PROPERTY"';
 const g_strCSGOBranchMarker = "#if defined(ENGINE_CSGO)";
 const g_nCSGOModuleIndex = g_strModuleBindingsSource.indexOf(g_strCSGOModuleMarker);
 g_Assert.notEqual(g_nCSGOModuleIndex, -1, "native CS:GO module binding is present");
@@ -481,7 +482,11 @@ for (const strRequiredToken of g_vecRequiredCSGOBindingTokens) {
 
 g_Assert.throws(function RequireMissingCSGOModule() {
 	LoadTestAPI({});
-}, /SourceJS module is not installed: weapons\/engines\/csgo/, "non-CS:GO runtime omits the module");
+}, /SourceJS module is not installed: weapons\/engines/, "a missing native module has no JavaScript fallback");
+
+const g_OtherSDK = { BRANCH: "l4d2", GetAllWeapons: () => [] };
+g_Assert.equal(LoadTestAPI({ "weapons/engines": g_OtherSDK }), g_OtherSDK, "other SDKs still expose the same common module");
+g_Assert.equal(Object.hasOwn(g_OtherSDK, "GetWeaponItemDefinitionIndex"), false, "the facade does not invent CS:GO exports");
 
 const g_unMissingRuntimeTimeoutMilliseconds = 5000;
 const g_MissingRuntimeResult = g_ChildProcess.spawnSync(process.execPath, ["-e", `require(${JSON.stringify(g_strCSGOPath)});`], { encoding: "utf8", timeout: g_unMissingRuntimeTimeoutMilliseconds, env: { ...process.env, NODE_PATH: g_strPackageRootPath } });

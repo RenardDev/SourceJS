@@ -144,6 +144,7 @@ jobs:
           "${VCPKG_ROOT}/vcpkg" install \
             "soci[mysql,sqlite3]" \
             redis-plus-plus \
+            "curl[websockets]" \
             cpr \
             --triplet "${VCPKG_TARGET_TRIPLET}" \
             --overlay-ports "${GITHUB_WORKSPACE}/cmake/vcpkg-ports"
@@ -181,6 +182,7 @@ jobs:
           & "$env:VCPKG_ROOT\vcpkg.exe" install `
             "soci[mysql,sqlite3]" `
             redis-plus-plus `
+            "curl[websockets]" `
             cpr `
             --triplet "$env:VCPKG_TARGET_TRIPLET" `
             --overlay-ports "$env:GITHUB_WORKSPACE\cmake\vcpkg-ports"
@@ -373,6 +375,8 @@ jobs:
           test ! -e "${strPackageDirectory}/addons/sourcejs/gamedata/sdktools.games"
           test ! -e "${strPackageDirectory}/addons/sourcejs/gamedata/sm-tf2.games.txt"
           test ! -e "${strPackageDirectory}/addons/sourcejs/include"
+          test -x "${strPackageDirectory}/addons/sourcejs/bin/tracy/tracy-capture"
+          test -x "${strPackageDirectory}/addons/sourcejs/bin/tracy/tracy-profiler-x86_64.AppImage"
           test -f "${strPackageDirectory}/addons/sourcejs/docs/sourcejs/architecture.md"
           test -f "${strPackageDirectory}/addons/sourcejs/docs/sourcejs/external-libraries.md"
           test -d "${strPackageDirectory}/addons/sourcejs/extensions"
@@ -381,10 +385,10 @@ jobs:
           test -f "${strPackageDirectory}/addons/sourcejs/package-manifest.json"
           test -d "${strPackageDirectory}/addons/sourcejs/packages/sourcejs"
           test -f "${strPackageDirectory}/addons/sourcejs/packages/sourcejs/index.js"
-          test -f "${strPackageDirectory}/addons/sourcejs/packages/sourcejs/entities/engines/csgo/csgo.js"
+          test -f "${strPackageDirectory}/addons/sourcejs/packages/sourcejs/entities/engines.js"
           test -f "${strPackageDirectory}/addons/sourcejs/packages/sourcejs/messages/colors/saytext2.js"
-          test -f "${strPackageDirectory}/addons/sourcejs/packages/sourcejs/players/engines/orangebox/cstrike.js"
-          test -f "${strPackageDirectory}/addons/sourcejs/packages/sourcejs/weapons/engines/csgo.js"
+          test -f "${strPackageDirectory}/addons/sourcejs/packages/sourcejs/players/engines.js"
+          test -f "${strPackageDirectory}/addons/sourcejs/packages/sourcejs/weapons/engines.js"
           test -d "${strPackageDirectory}/addons/sourcejs/data"
           test -f "${strPackageDirectory}/addons/sourcejs/data/languages.ini"
           test -f "${strPackageDirectory}/addons/sourcejs/data/sourcejs/memory/l4d2/GlobalAddresses.ini"
@@ -397,10 +401,14 @@ jobs:
           test -f "${strPackageDirectory}/addons/sourcejs/plugins/disabled/api-external-libraries/plugin.json"
           test -f "${strPackageDirectory}/addons/sourcejs/plugins/disabled/plugin-bus/index.js"
           test -f "${strPackageDirectory}/addons/sourcejs/plugins/disabled/plugin-bus/plugin.json"
-          test -d "${strPackageDirectory}/cfg/sourcejs"
-          test -d "${strPackageDirectory}/logs/sourcejs"
-          test -d "${strPackageDirectory}/resource/sourcejs"
-          test -d "${strPackageDirectory}/sound/sourcejs"
+          test -d "${strPackageDirectory}/addons/sourcejs/configs"
+          test -d "${strPackageDirectory}/addons/sourcejs/logs"
+          test -d "${strPackageDirectory}/addons/sourcejs/translations"
+          strUnexpectedPackageEntry="$(find "${strPackageDirectory}" -mindepth 1 -maxdepth 1 ! -name addons -print -quit)"
+          if [[ -n "${strUnexpectedPackageEntry}" ]]; then
+            echo "The package root must contain only addons/." >&2
+            exit 1
+          fi
 
           python3 tools/verify_package_copy.py \
             --package-root "${strPackageDirectory}/addons/sourcejs/packages/sourcejs"
@@ -414,6 +422,8 @@ jobs:
           $arrRequiredPaths = @(
             @{ Path = "addons/sourcejs.vdf"; PathType = "Leaf" },
             @{ Path = "addons/sourcejs/bin/sourcejs.dll"; PathType = "Leaf" },
+            @{ Path = "addons/sourcejs/bin/tracy/tracy-capture.exe"; PathType = "Leaf" },
+            @{ Path = "addons/sourcejs/bin/tracy/tracy-profiler.exe"; PathType = "Leaf" },
             @{ Path = "addons/sourcejs"; PathType = "Container" },
             @{ Path = "addons/sourcejs/bin"; PathType = "Container" },
             @{ Path = "addons/sourcejs/gamedata"; PathType = "Container" },
@@ -425,10 +435,10 @@ jobs:
             @{ Path = "addons/sourcejs/package-manifest.json"; PathType = "Leaf" },
             @{ Path = "addons/sourcejs/packages/sourcejs"; PathType = "Container" },
             @{ Path = "addons/sourcejs/packages/sourcejs/index.js"; PathType = "Leaf" },
-            @{ Path = "addons/sourcejs/packages/sourcejs/entities/engines/csgo/csgo.js"; PathType = "Leaf" },
+            @{ Path = "addons/sourcejs/packages/sourcejs/entities/engines.js"; PathType = "Leaf" },
             @{ Path = "addons/sourcejs/packages/sourcejs/messages/colors/saytext2.js"; PathType = "Leaf" },
-            @{ Path = "addons/sourcejs/packages/sourcejs/players/engines/orangebox/cstrike.js"; PathType = "Leaf" },
-            @{ Path = "addons/sourcejs/packages/sourcejs/weapons/engines/csgo.js"; PathType = "Leaf" },
+            @{ Path = "addons/sourcejs/packages/sourcejs/players/engines.js"; PathType = "Leaf" },
+            @{ Path = "addons/sourcejs/packages/sourcejs/weapons/engines.js"; PathType = "Leaf" },
             @{ Path = "addons/sourcejs/data"; PathType = "Container" },
             @{ Path = "addons/sourcejs/data/languages.ini"; PathType = "Leaf" },
             @{ Path = "addons/sourcejs/data/sourcejs/memory/l4d2/GlobalAddresses.ini"; PathType = "Leaf" },
@@ -441,10 +451,9 @@ jobs:
             @{ Path = "addons/sourcejs/plugins/disabled/api-external-libraries/plugin.json"; PathType = "Leaf" },
             @{ Path = "addons/sourcejs/plugins/disabled/plugin-bus/index.js"; PathType = "Leaf" },
             @{ Path = "addons/sourcejs/plugins/disabled/plugin-bus/plugin.json"; PathType = "Leaf" },
-            @{ Path = "cfg/sourcejs"; PathType = "Container" },
-            @{ Path = "logs/sourcejs"; PathType = "Container" },
-            @{ Path = "resource/sourcejs"; PathType = "Container" },
-            @{ Path = "sound/sourcejs"; PathType = "Container" }
+            @{ Path = "addons/sourcejs/configs"; PathType = "Container" },
+            @{ Path = "addons/sourcejs/logs"; PathType = "Container" },
+            @{ Path = "addons/sourcejs/translations"; PathType = "Container" }
           )
           foreach ($RequiredPath in $arrRequiredPaths) {
             $strFullPath = Join-Path $strPackageDirectory $RequiredPath.Path
@@ -463,6 +472,10 @@ jobs:
             if (Test-Path -LiteralPath (Join-Path $strPackageDirectory "addons/sourcejs/gamedata/$strName")) {
               throw "Downloaded SourceMod GameData must not be packaged: $strName"
             }
+          }
+
+          if (Get-ChildItem -LiteralPath $strPackageDirectory -Force | Where-Object { $_.Name -cne "addons" } | Select-Object -First 1) {
+            throw "The package root must contain only addons/."
           }
 
           python tools/verify_package_copy.py `

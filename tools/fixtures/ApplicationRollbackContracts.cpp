@@ -15,12 +15,19 @@ namespace Fixture {
 	struct State {
 		std::size_t m_unInformationCalls;
 		std::size_t m_unErrorCalls;
+		std::size_t m_unMiniFastDLShutdowns;
 		std::size_t m_unClearInputCalls;
+		std::size_t m_unNativeListenerStops;
+		std::size_t m_unEntityLifecycleStops;
+		std::size_t m_unProfilerShutdowns;
+		std::size_t m_unPlayerCommandThreadResets;
+		std::size_t m_unFileLogShutdowns;
 		std::size_t m_unConVarClearCalls;
 		std::size_t m_unConVarClearsWithInterfaces;
 		bool m_bConVarCleanupBeforeRuntimeShutdown;
 		std::size_t m_unCommandUnregisterCalls;
 		bool m_bCommandUnregisterInvalidState;
+		bool m_bRetainExtensions;
 		bool m_bRetainMemoryHooks;
 	};
 
@@ -51,6 +58,18 @@ namespace SourceJS {
 
 		bool m_bInitialized;
 		std::size_t m_unShutdownCalls;
+	};
+
+	struct TestMCPServer {
+		void Shutdown() noexcept {
+		}
+	};
+
+	struct TestExtensionManager : TestSubsystem {
+		void Shutdown();
+		std::vector<int> const& GetExtensions() const noexcept;
+
+		std::vector<int> m_vecExtensionIDs;
 	};
 
 	struct EngineInterfaces {
@@ -86,8 +105,9 @@ namespace SourceJS {
 		EngineInterfaces m_EngineInterfaces;
 		TestSubsystem m_CommandDispatcher;
 		TestSubsystem m_PluginManager;
-		TestSubsystem m_ExtensionManager;
+		TestExtensionManager m_ExtensionManager;
 		TestMemoryHooks m_MemoryHookManager;
+		TestMCPServer m_MCPServer;
 		TestSubsystem m_HookManager;
 		TestSubsystem m_Runtime;
 		bool m_bLoaded;
@@ -122,11 +142,37 @@ namespace SourceJS {
 		++Fixture::g_State.m_unErrorCalls;
 	}
 
+	void ShutdownMiniFastDL() noexcept {
+		++Fixture::g_State.m_unMiniFastDLShutdowns;
+	}
+
 	void ClearDelayedEntityInputs() {
 		++Fixture::g_State.m_unClearInputCalls;
 	}
 
+	void StopNativeGameListeners() noexcept {
+		++Fixture::g_State.m_unNativeListenerStops;
+	}
+
+	void StopEntityLifecycleListeners() noexcept {
+		++Fixture::g_State.m_unEntityLifecycleStops;
+	}
+
+	void ShutdownProfiler() {
+		++Fixture::g_State.m_unProfilerShutdowns;
+	}
+
 	void SetSendPropertyGameThread(const bool) noexcept {
+	}
+
+	void SetPlayerCommandGameThread(const bool bActive) noexcept {
+		if (!bActive) {
+			++Fixture::g_State.m_unPlayerCommandThreadResets;
+		}
+	}
+
+	void ShutdownFileLog() noexcept {
+		++Fixture::g_State.m_unFileLogShutdowns;
 	}
 
 	void ClearCreatedConVarRegistrations() noexcept {
@@ -149,6 +195,20 @@ namespace SourceJS {
 
 	bool TestSubsystem::IsInitialized() const noexcept {
 		return m_bInitialized;
+	}
+
+	void TestExtensionManager::Shutdown() {
+		if (Fixture::g_State.m_bRetainExtensions && !m_vecExtensionIDs.empty()) {
+			++m_unShutdownCalls;
+			return;
+		}
+
+		m_vecExtensionIDs.clear();
+		TestSubsystem::Shutdown();
+	}
+
+	std::vector<int> const& TestExtensionManager::GetExtensions() const noexcept {
+		return m_vecExtensionIDs;
 	}
 
 	void TestMemoryHooks::Shutdown() {
@@ -232,7 +292,10 @@ int main() {
 		Fixture::Require(Fixture::ApplicationIsEmpty(EarlyFailure), "pre-runtime failure disconnects partial interfaces and resets flags");
 		Fixture::Require((Fixture::g_State.m_unConVarClearCalls == 1) && (Fixture::g_State.m_unConVarClearsWithInterfaces == 1) && !Fixture::g_State.m_bConVarCleanupBeforeRuntimeShutdown, "pre-runtime failure clears ConVar registrations before disconnect");
 		Fixture::Require((Fixture::g_State.m_unCommandUnregisterCalls == 1) && !Fixture::g_State.m_bCommandUnregisterInvalidState, "Pre-runtime failure also releases the tracked core command registration");
-		Fixture::Require((EarlyFailure.m_Runtime.m_unShutdownCalls == 0) && (EarlyFailure.m_PluginManager.m_unShutdownCalls == 0) && (Fixture::g_State.m_unClearInputCalls == 1), "pre-runtime failure only clears delayed inputs and partial interfaces");
+		Fixture::Require((EarlyFailure.m_Runtime.m_unShutdownCalls == 0) && (EarlyFailure.m_PluginManager.m_unShutdownCalls == 0) && (Fixture::g_State.m_unClearInputCalls == 1), "pre-runtime failure clears delayed inputs without shutting down the runtime or plugins");
+		Fixture::Require(Fixture::g_State.m_unMiniFastDLShutdowns == 1, "pre-runtime failure also shuts down the HTTP listener");
+		Fixture::Require(Fixture::g_State.m_unFileLogShutdowns == 1, "pre-runtime failure closes the startup file log");
+		Fixture::Require((Fixture::g_State.m_unNativeListenerStops == 0) && (Fixture::g_State.m_unEntityLifecycleStops == 0) && (Fixture::g_State.m_unProfilerShutdowns == 0), "partial load does not enter runtime teardown");
 
 		Fixture::g_State = {};
 		SourceJS::Application PartialLoad {};
@@ -250,26 +313,38 @@ int main() {
 		SourceJS::g_pExpectedConVarCleanupApplication = &PartialLoad;
 		PartialLoad.Unload();
 		Fixture::Require(Fixture::ApplicationIsEmpty(PartialLoad) && (Fixture::g_State.m_unClearInputCalls == 2), "runtime acquired before loaded flag is released");
+		Fixture::Require(Fixture::g_State.m_unMiniFastDLShutdowns == 1, "partial runtime unload shuts down MiniFastDL");
 		Fixture::Require((Fixture::g_State.m_unConVarClearCalls == 1) && (Fixture::g_State.m_unConVarClearsWithInterfaces == 1) && !Fixture::g_State.m_bConVarCleanupBeforeRuntimeShutdown, "ConVar registration cleanup follows runtime shutdown and precedes interface disconnect");
 		Fixture::Require((PartialLoad.m_CommandDispatcher.m_unShutdownCalls == 1) && (PartialLoad.m_PluginManager.m_unShutdownCalls == 1) && (PartialLoad.m_ExtensionManager.m_unShutdownCalls == 1) && (PartialLoad.m_MemoryHookManager.m_unShutdownCalls == 1) && (PartialLoad.m_HookManager.m_unShutdownCalls == 1) && (PartialLoad.m_Runtime.m_unShutdownCalls == 1), "partial runtime shutdown visits every subsystem once");
+		Fixture::Require((Fixture::g_State.m_unNativeListenerStops == 1) && (Fixture::g_State.m_unEntityLifecycleStops == 1) && (Fixture::g_State.m_unProfilerShutdowns == 1), "runtime teardown stops native listeners and profiling");
+		Fixture::Require((Fixture::g_State.m_unPlayerCommandThreadResets == 1) && (Fixture::g_State.m_unFileLogShutdowns == 1), "successful teardown resets command thread and closes the file log");
 		PartialLoad.Unload();
 		Fixture::Require(Fixture::ApplicationIsEmpty(PartialLoad) && (PartialLoad.m_Runtime.m_unShutdownCalls == 1) && (Fixture::g_State.m_unClearInputCalls == 3), "partial application unload is repeat-safe");
+		Fixture::Require(Fixture::g_State.m_unMiniFastDLShutdowns == 2, "repeated unload invokes repeat-safe MiniFastDL shutdown");
 		Fixture::Require((Fixture::g_State.m_unConVarClearCalls == 2) && (Fixture::g_State.m_unConVarClearsWithInterfaces == 1), "repeated ConVar cleanup tolerates already disconnected interfaces");
 
 		Fixture::g_State = {};
+		Fixture::g_State.m_bRetainExtensions = true;
 		Fixture::g_State.m_bRetainMemoryHooks = true;
 		SourceJS::Application RetainedRuntime {};
 		Fixture::SeedInterfaces(RetainedRuntime.m_EngineInterfaces, &nMarker);
 		RetainedRuntime.m_EngineInterfaces.m_bConnected = true;
 		RetainedRuntime.m_bLoaded = true;
 		RetainedRuntime.m_Runtime.m_bInitialized = true;
+		RetainedRuntime.m_ExtensionManager.m_bInitialized = true;
+		RetainedRuntime.m_ExtensionManager.m_vecExtensionIDs.push_back(1);
 		RetainedRuntime.m_MemoryHookManager.m_bInitialized = true;
 		SourceJS::g_pExpectedConVarCleanupApplication = &RetainedRuntime;
+		RetainedRuntime.Unload();
+		Fixture::Require(RetainedRuntime.m_bLoaded && RetainedRuntime.m_Runtime.IsInitialized() && RetainedRuntime.m_EngineInterfaces.m_bConnected, "an active extension retains the runtime and interfaces");
+		Fixture::Require((RetainedRuntime.m_MemoryHookManager.m_unShutdownCalls == 0) && (Fixture::g_State.m_unConVarClearCalls == 0) && (Fixture::g_State.m_unFileLogShutdowns == 0), "extension failure stops downstream teardown before memory hooks");
+		Fixture::Require(Fixture::g_State.m_unErrorCalls == 1, "extension retention reports the unload failure");
+		Fixture::g_State.m_bRetainExtensions = false;
 		RetainedRuntime.Unload();
 		Fixture::Require(RetainedRuntime.m_bLoaded && RetainedRuntime.m_Runtime.IsInitialized() && RetainedRuntime.m_EngineInterfaces.m_bConnected, "failed hook removal preserves live runtime and interfaces");
 		Fixture::Require(Fixture::g_State.m_unConVarClearCalls == 0, "retained runtime also retains native ConVar registrations");
 		Fixture::Require(Fixture::g_State.m_unCommandUnregisterCalls == 0, "Retained runtime does not disconnect native command registrations");
-		Fixture::Require((RetainedRuntime.m_HookManager.m_unShutdownCalls == 0) && (RetainedRuntime.m_Runtime.m_unShutdownCalls == 0) && (Fixture::g_State.m_unErrorCalls == 1), "retention gate prevents unsafe downstream teardown");
+		Fixture::Require((RetainedRuntime.m_HookManager.m_unShutdownCalls == 0) && (RetainedRuntime.m_Runtime.m_unShutdownCalls == 0) && (Fixture::g_State.m_unErrorCalls == 2), "memory hook retention also prevents downstream teardown");
 		Fixture::g_State.m_bRetainMemoryHooks = false;
 		RetainedRuntime.Unload();
 		Fixture::Require(Fixture::ApplicationIsEmpty(RetainedRuntime), "retained runtime can finish cleanup after hook removal succeeds");

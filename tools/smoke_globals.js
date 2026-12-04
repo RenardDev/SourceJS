@@ -363,7 +363,7 @@ function CreateGlobalWriteDocumentationRunner(strExample, bCaptureOverrideState)
 	const strInvocationMarker = "\ntry {\n\tBeginCurrentTimeOverride();";
 	const nInvocationStart = strExample.indexOf(strInvocationMarker);
 	g_Assert(nInvocationStart >= 0);
-	const strObservedExample = strExample.slice(0, nInvocationStart) + "\ntry {\n" + strExample.slice(nInvocationStart) + "\n} finally {\nCaptureOverrideState(g_bCurrentTimeOverrideActive);\n}";
+	const strObservedExample = strExample.slice(0, nInvocationStart) + "\ntry {\n" + strExample.slice(nInvocationStart) + "\n} finally {\n\tCaptureOverrideState(bCurrentTimeOverrideActive);\n}";
 
 	return new Function("require", "console", "CaptureOverrideState", strObservedExample);
 }
@@ -505,9 +505,9 @@ function VerifyExistingGlobalOverrideOwnership(strExample, bIncludeOptionalPrope
 	const Runtime = CreateNativeGlobals({ IncludeOptionalProperties: bIncludeOptionalProperties });
 	const flPreviousCurrentTime = Runtime.State.CurrentTime;
 	const strAddressLiteral = "0x" + Runtime.State.Address.toString(16).toUpperCase() + "n";
-	let strExistingSource = strExample.replace("let g_flPreviousCurrentTime = 0;", "let g_flPreviousCurrentTime = " + String(flPreviousCurrentTime) + ";");
-	strExistingSource = strExistingSource.replace("let g_unCurrentTimeOverrideAddress = 0n;", "let g_unCurrentTimeOverrideAddress = " + strAddressLiteral + ";");
-	strExistingSource = strExistingSource.replace("let g_bCurrentTimeOverrideActive = false;", "let g_bCurrentTimeOverrideActive = true;");
+	let strExistingSource = strExample.replace("let flPreviousCurrentTime = 0;", "let flPreviousCurrentTime = " + String(flPreviousCurrentTime) + ";");
+	strExistingSource = strExistingSource.replace("let unCurrentTimeOverrideAddress = 0n;", "let unCurrentTimeOverrideAddress = " + strAddressLiteral + ";");
+	strExistingSource = strExistingSource.replace("let bCurrentTimeOverrideActive = false;", "let bCurrentTimeOverrideActive = true;");
 	g_Assert(strExistingSource !== strExample);
 	Runtime.State.CurrentTime = 0;
 	const ExistingState = { ...Runtime.State };
@@ -528,9 +528,9 @@ function VerifyExistingGlobalOverrideOwnership(strExample, bIncludeOptionalPrope
 function VerifyGlobalWriteDocumentationCleanup(vecExamples) {
 	const unExpectedScenarioCount = 162;
 	const vecSpecifications = [
-		{ Name: "g_InspectLiveGlobalVariables", FailureProperty: "CurrentTime", Properties: ["CurrentTime"] },
+		{ Name: "InspectLiveGlobalVariables", FailureProperty: "CurrentTime", Properties: ["CurrentTime"] },
 		{
-			Name: "g_VerifyTemporaryGlobalTiming",
+			Name: "VerifyTemporaryGlobalTiming",
 			FailureProperty: "CurrentTime",
 			Properties: [
 				"AbsoluteFrameTime",
@@ -542,7 +542,7 @@ function VerifyGlobalWriteDocumentationCleanup(vecExamples) {
 			],
 		},
 		{
-			Name: "g_VerifyTemporaryGlobalIntegers",
+			Name: "VerifyTemporaryGlobalIntegers",
 			FailureProperty: "TickCount",
 			Properties: [
 				"FrameCount",
@@ -558,7 +558,7 @@ function VerifyGlobalWriteDocumentationCleanup(vecExamples) {
 			],
 		},
 		{
-			Name: "g_VerifyTemporaryGlobalModes",
+			Name: "VerifyTemporaryGlobalModes",
 			FailureProperty: "MapLoadType",
 			Properties: [
 				"IsCooperative",
@@ -568,13 +568,15 @@ function VerifyGlobalWriteDocumentationCleanup(vecExamples) {
 			],
 			OptionalProperties: ["MapLoadFailed"],
 		},
-		{ Name: "g_GlobalVariables", FailureProperty: "CurrentTime", Properties: ["CurrentTime"], ProtectsActiveOverride: true },
+		{ Name: "GlobalVariables", FailureProperty: "CurrentTime", Properties: ["CurrentTime"], ProtectsActiveOverride: true },
 	];
 	let unScenarioCount = 0;
 	for (const bIncludeOptionalProperties of [true, false]) {
 		for (const Specification of vecSpecifications) {
-			const strExample = vecExamples.find(strSource => strSource.includes("const " + Specification.Name + " ="));
-			g_Assert.equal(typeof strExample, "string");
+			const Declaration = new RegExp(`^const ${Specification.Name} =`, "m");
+			const vecMatches = vecExamples.filter((strSource) => Declaration.test(strSource));
+			g_Assert.equal(vecMatches.length, 1, Specification.Name);
+			const strExample = vecMatches[0];
 			const RunExample = CreateGlobalWriteDocumentationRunner(strExample, Boolean(Specification.ProtectsActiveOverride));
 			if (Specification.ProtectsActiveOverride) {
 				VerifyExistingGlobalOverrideOwnership(strExample, bIncludeOptionalProperties);
@@ -1093,7 +1095,7 @@ g_Assert.match(g_strNativeBindings, /GetGlobalVariablesInformationPropertyCallba
 g_Assert.match(g_strNativeBindings, /"GetGlobalVariables", GetGlobalVariablesCallback/);
 g_Assert.match(g_strNativeBindings, /bool GetAddressSizedUnsignedIntegerFromValue/);
 g_Assert.match(g_strNativeBindings, /LocalUnsignedIntegerValue->IsBigInt\(\)/);
-g_Assert.match(g_strNativeBindings, /unValue > static_cast<std::uint64_t>\(std::numeric_limits<std::uintptr_t>::max\(\)\)/);
+g_Assert.match(g_strNativeBindings, /kMaximumAddressValue = static_cast<std::uint64_t>\(std::numeric_limits<std::uintptr_t>::max\(\)\);[\s\S]*unBigIntValue > kMaximumAddressValue/);
 g_Assert.match(g_strNativeBindings, /GlobalsInformationMapName/);
 g_Assert.match(g_strNativeBindings, /GlobalsInformationStartSpot/);
 g_Assert.match(g_strNativeBindings, /GlobalsInformationMapGroupName/);

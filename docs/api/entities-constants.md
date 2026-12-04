@@ -1,12 +1,21 @@
 # `require("entities/constants")`
 
-> AI-processing note: this page is a hand-maintained reference for the complete selected SDK entity-constant surface. Read the capability rules before treating a name as portable across games.
+> Navigation: check SDK capabilities before using a name across games. Runtime limits covers count queries. The remaining sections list constant groups and show how to apply them.
 
-`entities/constants` uses the [package facade](../../packages/sourcejs/entities/constants.js) to return the native module installed by [`ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp). It exposes entity limits reported by the running server and `PascalCase` namespaces populated directly from the selected HL2SDK. Namespace members also use descriptive `PascalCase` names. The package does not rename, synthesize, or reconstruct another game's constants in JavaScript.
+The [package facade](../../packages/sourcejs/entities/constants.js) returns the
+module installed by [`ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp).
+The module exposes fixed sentinels, selected-SDK constants in PascalCase groups,
+and two functions that query the running server.
 
-Root sentinel/limit constants, grouped members, namespace attachments, and both count functions are own data properties; inherited setters are not invoked. Only `undefined` native entries are omitted. A native-property read that throws stops group construction immediately, preserving the original JavaScript exception without attaching a partially built group.
+The installer defines root constants, groups, group members, and count functions
+as own data properties. It skips a group entry when its native value is
+`undefined`. If reading the native property throws, the original JavaScript
+exception propagates before the group is attached.
 
-Constants and namespace objects are ordinary mutable JavaScript records populated during module installation, not live SDK bindings. The package returns the shared native module object; changing a property affects later imports of that object, not the compiled SDK value or engine state. Treat these records as read-only by convention. Only the two count functions query current engine state.
+The constants are snapshots from module installation. Treat the shared module
+and its group objects as read-only. JavaScript property assignments affect later
+imports of those objects and leave the compiled SDK values and engine state
+unchanged.
 
 ## Table of contents
 
@@ -31,10 +40,17 @@ Constants and namespace objects are ordinary mutable JavaScript records populate
 
 ## Import
 
-Import only the exact groups used by the calling script:
+Use named imports for the groups your script reads. This example reports the
+number of members available in five groups on the selected SDK.
 
 ```js
-const { CollisionGroup, DamageTypes, EntityStates, SolidFlags, SolidType } = require("entities/constants");
+const {
+	CollisionGroup,
+	DamageTypes,
+	EntityStates,
+	SolidFlags,
+	SolidType,
+} = require("entities/constants");
 const { LogInfo } = require("loggers");
 
 LogInfo("%j", {
@@ -49,33 +65,34 @@ LogInfo("%j", {
 
 ## SDK capabilities
 
-The package returns the native object created from the selected HL2SDK branch during module installation; it does not add an adapter layer.
+- Root constants are JavaScript `number` values with `UPPER_SNAKE_CASE` names.
+- Group members have PascalCase names and signed 32-bit integer values. A flag
+  with bit 31 set is negative. Use `>>> 0` to display the same bits as an unsigned
+  32-bit value.
+- The module exposes every group object. A group can be empty, and branch-specific
+  members such as `SolidFlags.TriggerTouchDebris` and `CollisionGroup.NPCScripted`
+  appear only where supported.
+- The root constant `BASEDAMAGE_NOT_SPECIFIED` appears only when the selected SDK
+  defines it.
 
-- Every standalone JavaScript constant is a `number` under its canonical `UPPER_SNAKE_CASE` name.
-- Every namespace member is populated from the matching HL2SDK constant under one descriptive `PascalCase` name. Grouped values are signed 32-bit JavaScript `Number` values; a flag with bit 31 set is negative. Use `>>> 0` when an unsigned 32-bit representation is needed, without changing the stored SDK value.
-- The tables below show the originating HL2SDK identifier for source-level verification; those identifiers are not duplicate JavaScript exports.
-- Every namespace object is present, but members unsupported by the selected SDK are omitted.
-- `BASEDAMAGE_NOT_SPECIFIED` is present only when the selected SDK defines it.
-- On SDK branches without the corresponding Source interfaces, the `DamageTypes`, `DissolveType`, `TakeDamage`, and `EntityFlags` objects remain present but omit those unsupported members.
-- Optional render effects, `SolidFlags.TriggerTouchDebris`, `CollisionGroup.NPCScripted`, and other branch additions are omitted instead of being replaced by guessed values.
-- The module has no generic name lookup, default aggregate, availability snapshot, or cross-game fallback API.
-
-For example, `DamageTypes.Blast` is the sole JavaScript name for the selected SDK's `DMG_BLAST` value:
+The tables identify the SDK names for source lookup. For example, on SDK builds
+that supply `DMG_BLAST`, access it as `DamageTypes.Blast`. This example checks
+that the SDK spelling is absent from both the top-level exports and the group.
 
 ```js
-const g_Constants = require("entities/constants");
+const Constants = require("entities/constants");
 const { LogInfo } = require("loggers");
 
-if (Object.hasOwn(g_Constants, "DMG_BLAST")) {
+const strSDKName = "DMG_BLAST";
+if (Object.hasOwn(Constants, strSDKName) || Object.hasOwn(Constants.DamageTypes, strSDKName)) {
 	throw new Error("The native SDK identifier leaked as a duplicate export.");
 }
 
 LogInfo("%j", { Operation: "VerifyEntityConstantExports", NativeDamageAliasAbsent: true });
 ```
 
-This whole-object import is intentional only for proving that the native `DMG_BLAST` identifier is not a duplicate JavaScript export. Runtime code should import `DamageTypes.Blast` through the direct group import above.
-
-Use `Object.hasOwn(Namespace, strMemberName)` before enabling optional game behavior. Do not invent a value for a missing member.
+Import `DamageTypes` by name when your script needs its members. Check optional
+members with `Object.hasOwn(Namespace, strMemberName)` before using them.
 
 ## Runtime limits
 
@@ -83,37 +100,51 @@ Use `Object.hasOwn(Namespace, strMemberName)` before enabling optional game beha
 
 | Export | Meaning |
 | --- | --- |
-| `INVALID_ENTITY_INDEX` | `-1`; no entity index. |
-| `WORLD_ENTITY_INDEX` | `0`; the world edict. |
-| `FIRST_ENTITY_INDEX` | `0`; first index in the complete edict range. |
-| `FIRST_PLAYER_INDEX` | `1`; first possible client slot. It does not guarantee a connected player. |
+| `INVALID_ENTITY_INDEX` | `-1`, the invalid entity-index sentinel. |
+| `WORLD_ENTITY_INDEX` | `0`, the world edict index. |
+| `FIRST_ENTITY_INDEX` | `0`, the first index in the complete edict range. |
+| `FIRST_PLAYER_INDEX` | `1`, the first possible client slot. Resolve the slot to check whether a player is connected. |
 | `MAX_EDICTS` | Compile-time edict ceiling from the selected SDK. |
 | `INVALID_ENTITY_INTHANDLE` | Selected SDK invalid packed entity handle value. |
 | `BASEDAMAGE_NOT_SPECIFIED` | Optional SDK sentinel for an unspecified base-damage value. |
 
-Use named imports from `entities/constants`. The example inputs are raw integer values read from the selected SDK, not entity indexes.
+Use the first helper on a packed 32-bit handle supplied as a signed or unsigned
+integer. A handle that passes the sentinel check still needs a live-entity
+lookup. Use the second helper on a numeric base-damage field. It returns `false`
+when the SDK does not expose a sentinel.
 
-| Use | Example |
-| --- | --- |
-| Reject an invalid packed entity handle before resolving it. | `const bHandleMayResolve = (nPackedHandle !== INVALID_ENTITY_INTHANDLE);` |
-| Identify the optional unspecified-damage sentinel. | `const bBaseDamageUnspecified = (typeof BASEDAMAGE_NOT_SPECIFIED === "number") && (nBaseDamage === BASEDAMAGE_NOT_SPECIFIED);` |
+```js
+const { BASEDAMAGE_NOT_SPECIFIED, INVALID_ENTITY_INTHANDLE } = require("entities/constants");
+
+function IsInvalidPackedEntityHandle(nPackedHandle) {
+	return (nPackedHandle >>> 0) === (INVALID_ENTITY_INTHANDLE >>> 0);
+}
+
+function IsBaseDamageUnspecified(flBaseDamage) {
+	return (typeof BASEDAMAGE_NOT_SPECIFIED === "number") && (flBaseDamage === BASEDAMAGE_NOT_SPECIFIED);
+}
+```
 
 ### Live functions
 
 | Function | Result |
 | --- | --- |
-| `GetEntityCount()` | Current `IVEngineServer::GetEntityCount()` result. |
-| `GetMaximumEntityCount()` | Current `CGlobalVars::maxEntities` value. |
+| `GetEntityCount()` | Current `IVEngineServer::GetEntityCount()` result as a `number`. |
+| `GetMaximumEntityCount()` | Current `CGlobalVars::maxEntities` value as a `number`. |
 
-`GetEntityCount()` is an engine count, not a stable array length. `GetMaximumEntityCount()` is the current server limit, while `MAX_EDICTS` is the compiled ceiling.
-
-Both functions return JavaScript `Number` values. `GetEntityCount()` raises an error when `IVEngineServer` is unavailable; `GetMaximumEntityCount()` raises an error when `CGlobalVars` is unavailable. Call these live server queries on the server thread, not arbitrary worker threads.
+Call these queries on the server thread. `GetEntityCount()` reports occupancy at
+the time of the call and throws if `IVEngineServer` is unavailable.
+`GetMaximumEntityCount()` reports the current server limit and throws if
+`CGlobalVars` is unavailable. `MAX_EDICTS` remains the compiled ceiling.
 
 ## `DamageTypes`
 
-`DamageTypes` is a damage-mask namespace. Combine nonzero classification flags with `|` and test them with `&`; `Generic` is the zero value and does not add a bit. Unsupported members are absent from the namespace.
+Combine nonzero `DamageTypes` flags with `|` and test them with `&`. Check for
+`Generic` by comparing the entire mask to zero.
 
-The descriptions summarize SDK classifications; actual handling depends on the game's damage code. Boundary markers such as `LastGenericFlag` can alias another damage flag and are not additional independent damage categories.
+The SDK defines the classifications below. The game decides how it handles
+each one. `LastGenericFlag` marks the SDK's generic damage range and can alias
+another flag. In L4D2 it has the same value as `Buckshot`.
 
 | Member | HL2SDK constant | Meaning |
 | --- | --- | --- |
@@ -146,7 +177,7 @@ The descriptions summarize SDK classifications; actual handling depends on the g
 | `Airboat` | `DMG_AIRBOAT` | Airboat weapon damage. |
 | `Dissolve` | `DMG_DISSOLVE` | Dissolve damage. |
 | `BlastSurface` | `DMG_BLAST_SURFACE` | Water-surface blast classification that excludes underwater targets. |
-| `Direct` | `DMG_DIRECT` | Direct damage classification; handling is game-defined. |
+| `Direct` | `DMG_DIRECT` | Direct damage classification. |
 | `Buckshot` | `DMG_BUCKSHOT` | Buckshot damage. |
 | `LastGenericFlag` | `DMG_LASTGENERICFLAG` | SDK boundary marker for generic damage flags. |
 | `Headshot` | `DMG_HEADSHOT` | Optional branch-specific headshot flag. |
@@ -179,11 +210,13 @@ These are `FL_*` bit flags used by the engine's entity-state field, commonly `m_
 | `TransRagdoll` | `FL_TRANSRAGDOLL` |
 | `UnblockableByPlayer` | `FL_UNBLOCKABLE_BY_PLAYER` |
 
-Do not confuse `EntityStates` (`FL_*`) with `EntityFlags` (`EFL_*`) or the edict `StateFlags` field.
+Use [`EntityFlags`](#entityflags) for the separate `EFL_*` family. An edict's
+[`StateFlags`](entities-entity.md) field stores `edict_t::m_fStateFlags`.
 
 ## `EntityEffects`
 
-These `EF_*` bits control visual and interpolation behavior.
+These `EF_*` bits control visual and interpolation behavior through the entity's
+`m_fEffects` field. Optional members require the corresponding SDK macro.
 
 | Member | HL2SDK constant | Capability |
 | --- | --- | --- |
@@ -203,6 +236,9 @@ These `EF_*` bits control visual and interpolation behavior.
 
 ## `DissolveType`
 
+These values select the visual style of an entity dissolve effect. On the
+`darkm` SDK branch, `DissolveType` is an empty object.
+
 | Member | HL2SDK constant |
 | --- | --- |
 | `Normal` | `ENTITY_DISSOLVE_NORMAL` |
@@ -210,20 +246,23 @@ These `EF_*` bits control visual and interpolation behavior.
 | `ElectricalLight` | `ENTITY_DISSOLVE_ELECTRICAL_LIGHT` |
 | `Core` | `ENTITY_DISSOLVE_CORE` |
 
-On SDKs without the corresponding dissolve API, the `DissolveType` object remains present but all four members are omitted.
-
 ## `TakeDamage`
+
+Select one mode when interpreting the entity's `m_takedamage` field. On the
+`darkm` SDK branch, `TakeDamage` is an empty object.
 
 | Member | HL2SDK constant | Meaning |
 | --- | --- | --- |
 | `No` | `DAMAGE_NO` | Entity does not take normal damage. |
 | `EventsOnly` | `DAMAGE_EVENTS_ONLY` | Damage events run without normal health damage. |
 | `Yes` | `DAMAGE_YES` | Entity takes damage. |
-| `Aim` | `DAMAGE_AIM` | Entity participates in aim-related damage behavior. |
+| `Aim` | `DAMAGE_AIM` | SDK damage mode for aim-related behavior. |
 
 ## `EntityFlags`
 
-These are internal `EFL_*` engine flags. They are not the same storage as `EntityStates`.
+These are the `EFL_*` bits for `CBaseEntity::m_iEFlags`. On L4D2,
+`KeepOnRecreateEntities` and `HasPlayerChild` share bit 4, and `NoDamageForces`
+uses bit 31, so it appears as a negative `number`.
 
 | Member | HL2SDK constant | Member | HL2SDK constant |
 | --- | --- | --- | --- |
@@ -244,9 +283,13 @@ These are internal `EFL_*` engine flags. They are not the same storage as `Entit
 | `NoMegaPhysicsCannonRagdoll` | `EFL_NO_MEGAPHYSCANNON_RAGDOLL` | `NoWaterVelocityChange` | `EFL_NO_WATER_VELOCITY_CHANGE` |
 | `NoPhysicsCannonInteraction` | `EFL_NO_PHYSCANNON_INTERACTION` | `NoDamageForces` | `EFL_NO_DAMAGE_FORCES` |
 
-`NoWaterVelocityChange` is additionally omitted when the older console-style SDK interface is selected. On SDK branches without these `EFL_*` constants, every `EntityFlags` member is omitted, but the namespace object remains present.
+On the `darkm` SDK branch, `EntityFlags` is empty. On builds with
+`SOURCEJS_OLD_CONSOLE_API`, `NoWaterVelocityChange` is omitted.
 
 ## `MoveType`
+
+These values identify the entity movement mode returned by
+`CBaseEntity::GetMoveType()`. Select one mode when comparing the current value.
 
 | Member | HL2SDK constant |
 | --- | --- |
@@ -265,6 +308,9 @@ These are internal `EFL_*` engine flags. They are not the same storage as `Entit
 
 ## `MoveCollide`
 
+`CBaseEntity::GetMoveCollide()` reports the collision response for movement.
+Choose a supported response from the table. `Count` marks the SDK enum boundary.
+
 | Member | HL2SDK constant |
 | --- | --- |
 | `Default` | `MOVECOLLIDE_DEFAULT` |
@@ -273,9 +319,10 @@ These are internal `EFL_*` engine flags. They are not the same storage as `Entit
 | `FlySlide` | `MOVECOLLIDE_FLY_SLIDE` |
 | `Count` | `MOVECOLLIDE_COUNT` |
 
-`Count` is the SDK enum boundary, not a movement behavior to assign.
-
 ## `SolidType`
+
+Select one collision representation for `SetEntitySolidType()` in
+[`entities/collisions`](entities-collisions.md#solid-types-and-flags).
 
 | Member | HL2SDK constant |
 | --- | --- |
@@ -289,7 +336,8 @@ These are internal `EFL_*` engine flags. They are not the same storage as `Entit
 
 ## `SolidFlags`
 
-These are `FSOLID_*` bit flags.
+Combine these `FSOLID_*` bits into a mask for the flag helpers in
+[`entities/collisions`](entities-collisions.md#solid-types-and-flags).
 
 | Member | HL2SDK constant | Capability |
 | --- | --- | --- |
@@ -304,9 +352,13 @@ These are `FSOLID_*` bit flags.
 | `RootParentAligned` | `FSOLID_ROOT_PARENT_ALIGNED` | Common |
 | `TriggerTouchDebris` | `FSOLID_TRIGGER_TOUCH_DEBRIS` | Optional |
 
-`TriggerTouchDebris` is omitted when the older console-style SDK interface is selected.
+In this module, `TriggerTouchDebris` is omitted on builds with
+`SOURCEJS_OLD_CONSOLE_API`.
 
 ## `RenderMode`
+
+These values identify the entity's rendering mode in `m_nRenderMode`. Use the
+group member when comparing a rendering mode in JavaScript.
 
 | Member | HL2SDK constant |
 | --- | --- |
@@ -322,9 +374,11 @@ These are `FSOLID_*` bit flags.
 | `WorldGlow` | `kRenderWorldGlow` |
 | `None` | `kRenderNone` |
 
-The HL2SDK source identifiers retain their original leading `k`; only the grouped members form the public JavaScript API.
-
 ## `RenderEffects`
+
+These values identify the effect selected in `m_nRenderFX`. The legacy entries
+require `SOURCEJS_HAS_LEGACY_RENDER_FX`. `FadeOut` and `FadeIn` require
+`SOURCEJS_HAS_RENDER_FADE_FX`.
 
 | Member | HL2SDK constant | Capability |
 | --- | --- | --- |
@@ -358,6 +412,9 @@ The HL2SDK source identifiers retain their original leading `k`; only the groupe
 
 ## `CollisionGroup`
 
+Select one group when calling `SetEntityCollisionGroup()` in
+[`entities/collisions`](entities-collisions.md#collision-groups).
+
 | Member | HL2SDK constant | Capability |
 | --- | --- | --- |
 | `None` | `COLLISION_GROUP_NONE` | Common |
@@ -381,19 +438,20 @@ The HL2SDK source identifiers retain their original leading `k`; only the groupe
 | `NPCActor` | `COLLISION_GROUP_NPC_ACTOR` | Common |
 | `NPCScripted` | `COLLISION_GROUP_NPC_SCRIPTED` | Optional |
 
-`NPCScripted` is omitted when the older console-style SDK interface is selected.
+In this module, `NPCScripted` is omitted on builds with `SOURCEJS_OLD_CONSOLE_API`.
 
 ## Practical workflows
 
 ### Inspect the selected-SDK surface
 
-This inventories both direct constants and grouped members without assuming another game's capabilities:
+This example lists the root constants and the group members installed for the
+current SDK.
 
 ```js
-const g_Constants = require("entities/constants");
+const Constants = require("entities/constants");
 const { LogInfo } = require("loggers");
 
-const g_vecNamespaceNames = [
+const vecNamespaceNames = [
 	"CollisionGroup",
 	"DamageTypes",
 	"DissolveType",
@@ -409,27 +467,24 @@ const g_vecNamespaceNames = [
 	"TakeDamage",
 ];
 
-const g_GetConstantNamespaceEntry = function GetConstantNamespaceEntry(strNamespaceName) {
-	return [strNamespaceName, Object.keys(g_Constants[strNamespaceName])];
-};
+const Namespaces = Object.fromEntries(vecNamespaceNames.map((strNamespaceName) => [strNamespaceName, Object.keys(Constants[strNamespaceName])]));
 
-const g_IsStandaloneNumericConstant = function IsStandaloneNumericConstant([, ExportValue]) {
-	return typeof ExportValue === "number";
-};
+const vecStandaloneConstants = [];
+for (const [strExportName, ExportValue] of Object.entries(Constants)) {
+	if (typeof ExportValue === "number") {
+		vecStandaloneConstants.push(strExportName);
+	}
+}
 
-const g_GetConstantName = function GetConstantName([strConstantName]) {
-	return strConstantName;
-};
-
-const g_Namespaces = Object.fromEntries(g_vecNamespaceNames.map(g_GetConstantNamespaceEntry));
-const g_vecStandaloneConstants = Object.entries(g_Constants).filter(g_IsStandaloneNumericConstant).map(g_GetConstantName);
-
-LogInfo("%j", { Operation: "InventoryEntityConstants", Namespaces: g_Namespaces, StandaloneConstants: g_vecStandaloneConstants });
+LogInfo("%j", { Operation: "InventoryEntityConstants", Namespaces, StandaloneConstants: vecStandaloneConstants });
 ```
 
 The whole-object import is intentional for this dynamic export inventory. Operational workflows import the exact constants and functions they use.
 
 ### Compare current occupancy with server limits
+
+Run this example on the server thread. It reads the live entity count and
+current limit, then checks the limit against the selected SDK's edict ceiling.
 
 ```js
 const {
@@ -442,64 +497,88 @@ const {
 } = require("entities/constants");
 const { LogInfo } = require("loggers");
 
-const g_unActiveCount = GetEntityCount();
-const g_unCurrentLimit = GetMaximumEntityCount();
-if (g_unCurrentLimit > MAX_EDICTS) {
+const unActiveCount = GetEntityCount();
+const unCurrentLimit = GetMaximumEntityCount();
+if (unCurrentLimit > MAX_EDICTS) {
 	throw new Error("The runtime entity limit exceeds the selected SDK ceiling.");
 }
 
-LogInfo("%j", { Operation: "QueryEntityLimits", ActiveCount: g_unActiveCount, CurrentLimit: g_unCurrentLimit, FirstEntityIndex: FIRST_ENTITY_INDEX, FirstPlayerIndex: FIRST_PLAYER_INDEX, WorldEntityIndex: WORLD_ENTITY_INDEX });
+LogInfo("%j", {
+	Operation: "QueryEntityLimits",
+	ActiveCount: unActiveCount,
+	CurrentLimit: unCurrentLimit,
+	FirstEntityIndex: FIRST_ENTITY_INDEX,
+	FirstPlayerIndex: FIRST_PLAYER_INDEX,
+	WorldEntityIndex: WORLD_ENTITY_INDEX,
+});
 ```
 
 ### Validate an index before resolving an entity
 
-An index in range can still refer to a free edict, so resolution remains nullable:
+Check the index against the current server limit before resolving it. An index
+in range can still be absent or refer to a free edict. In either case `Entity()`
+returns `null`.
 
 ```js
 const { Entity } = require("entities/entity");
-const { GetMaximumEntityCount, INVALID_ENTITY_INDEX } = require("entities/constants");
+const { FIRST_ENTITY_INDEX, GetMaximumEntityCount, INVALID_ENTITY_INDEX } = require("entities/constants");
 const { LogInfo } = require("loggers");
 
-const g_IsEntityIndexValid = function IsEntityIndexValid(nEntityIndex) {
-	return Number.isInteger(nEntityIndex) && (nEntityIndex !== INVALID_ENTITY_INDEX) && (nEntityIndex >= 0) && (nEntityIndex < GetMaximumEntityCount());
-};
-
-const g_nRequestedIndex = 2;
-if (!g_IsEntityIndexValid(g_nRequestedIndex)) {
-	throw new RangeError(`Entity index ${g_nRequestedIndex} is outside the current server range.`);
+function IsEntityIndexInRange(nEntityIndex) {
+	return Number.isInteger(nEntityIndex) && (nEntityIndex !== INVALID_ENTITY_INDEX)
+		&& (nEntityIndex >= FIRST_ENTITY_INDEX) && (nEntityIndex < GetMaximumEntityCount());
 }
 
-const g_EntityValue = Entity(g_nRequestedIndex);
-if (!g_EntityValue) {
-	throw new Error(`Edict ${g_nRequestedIndex} is currently free.`);
+const nRequestedIndex = 2;
+if (!IsEntityIndexInRange(nRequestedIndex)) {
+	throw new RangeError(`Entity index ${nRequestedIndex} is outside the current server range.`);
 }
 
-LogInfo("%j", { Operation: "ResolveEntityWithinLimit", EntityIndex: g_EntityValue.Index, ClassName: g_EntityValue.ClassName });
+const EntityValue = Entity(nRequestedIndex);
+if (!EntityValue) {
+	throw new Error(`Edict ${nRequestedIndex} is currently unavailable.`);
+}
+
+LogInfo("%j", { Operation: "ResolveEntityWithinLimit", EntityIndex: EntityValue.Index, ClassName: EntityValue.ClassName });
 ```
 
 ### Build and inspect a damage mask
 
-JavaScript bitwise operators use 32-bit operands. The helper accepts a signed SDK flag (`nDamageType`) and an unsigned normalized mask (`unDamageMask`). Reject zero-valued markers and normalize both comparison operands to unsigned values so a flag in the high bit remains comparable to the numeric SDK constant:
+The helper takes an unsigned 32-bit mask and a signed SDK flag. It converts
+the required bits and the intersection to unsigned numbers before comparison,
+so the sign bit compares correctly. A zero flag returns `false`.
 
 ```js
 const { DamageTypes } = require("entities/constants");
 const { LogInfo } = require("loggers");
 
-const g_HasDamageType = function HasDamageType(unDamageMask, nDamageType) {
-	return (nDamageType !== 0) && (((unDamageMask & nDamageType) >>> 0) === (nDamageType >>> 0));
-};
+function HasDamageType(unDamageMask, nDamageType) {
+	if (nDamageType === 0) {
+		return false;
+	}
+
+	const unRequiredBits = nDamageType >>> 0;
+	const unMatchingBits = (unDamageMask & nDamageType) >>> 0;
+
+	return unMatchingBits === unRequiredBits;
+}
 
 if (!Object.hasOwn(DamageTypes, "Blast") || !Object.hasOwn(DamageTypes, "Burn")) {
 	throw new Error("The selected SDK does not expose Blast and Burn damage flags.");
 }
 
-const g_unIncendiaryExplosion = (DamageTypes.Blast | DamageTypes.Burn) >>> 0;
-LogInfo("%j", { Operation: "InspectDamageMask", Blast: g_HasDamageType(g_unIncendiaryExplosion, DamageTypes.Blast), Burn: g_HasDamageType(g_unIncendiaryExplosion, DamageTypes.Burn) });
+const unBlastAndBurnMask = (DamageTypes.Blast | DamageTypes.Burn) >>> 0;
+LogInfo("%j", {
+	Operation: "InspectDamageMask",
+	Blast: HasDamageType(unBlastAndBurnMask, DamageTypes.Blast),
+	Burn: HasDamageType(unBlastAndBurnMask, DamageTypes.Burn),
+});
 ```
 
 ### Temporarily change `m_fFlags`
 
-`EntityStates` belongs to the entity `m_fFlags` value. Preserve every unrelated bit and restore the original value:
+This example sets one `EntityStates` bit in `m_fFlags`, preserves the other
+bits, and restores the original mask after a successful write.
 
 ```js
 const { Entity } = require("entities/entity");
@@ -507,8 +586,8 @@ const { EntityStates } = require("entities/constants");
 const { GetEntityPropertyInteger, SetEntityPropertyInteger } = require("entities/props");
 const { LogInfo } = require("loggers");
 
-const g_Player = Entity(1);
-if (!g_Player) {
+const Player = Entity(1);
+if (!Player) {
 	throw new Error("Expected player entity 1 to exist.");
 }
 
@@ -516,19 +595,20 @@ if (!Object.hasOwn(EntityStates, "NoTarget")) {
 	throw new Error("The selected SDK does not expose FL_NOTARGET.");
 }
 
-const g_nPreviousEntityFlags = GetEntityPropertyInteger(g_Player, "m_fFlags");
-if (!Number.isInteger(g_nPreviousEntityFlags)) {
+const strStatePropertyName = "m_fFlags";
+const nPreviousStateMask = GetEntityPropertyInteger(Player, strStatePropertyName);
+if (!Number.isInteger(nPreviousStateMask)) {
 	throw new Error("Unable to read m_fFlags as an integer.");
 }
 
-try {
-	if (!SetEntityPropertyInteger(g_Player, "m_fFlags", g_nPreviousEntityFlags | EntityStates.NoTarget)) {
-		throw new Error("Unable to enable the temporary NoTarget state.");
-	}
+if (!SetEntityPropertyInteger(Player, strStatePropertyName, nPreviousStateMask | EntityStates.NoTarget)) {
+	throw new Error("Unable to enable the temporary NoTarget state.");
+}
 
-	LogInfo("%j", { Operation: "EnableTemporaryEntityState", EntityIndex: g_Player.Index, State: "NoTarget" });
+try {
+	LogInfo("%j", { Operation: "EnableTemporaryEntityState", EntityIndex: Player.Index, State: "NoTarget" });
 } finally {
-	if (!SetEntityPropertyInteger(g_Player, "m_fFlags", g_nPreviousEntityFlags)) {
+	if (!SetEntityPropertyInteger(Player, strStatePropertyName, nPreviousStateMask)) {
 		throw new Error("Unable to restore m_fFlags.");
 	}
 }
@@ -536,7 +616,9 @@ try {
 
 ### Apply a temporary collision configuration
 
-The constants identify engine values; `entities/collisions` performs the live reads and writes:
+Use the SDK constants with the live setters from `entities/collisions`. This
+example applies a debris group, bounding-box type, and trigger flag to a live
+entity, then restores its saved configuration.
 
 ```js
 const { Entity } = require("entities/entity");
@@ -551,89 +633,105 @@ const {
 } = require("entities/collisions");
 const { LogInfo } = require("loggers");
 
-const g_EntityValue = Entity(2);
-if (!g_EntityValue) {
+const EntityValue = Entity(2);
+if (!EntityValue) {
 	throw new Error("Expected entity 2 to exist.");
 }
 
-const g_nPreviousCollisionGroup = GetEntityCollisionGroup(g_EntityValue);
-const g_unPreviousSolidFlags = GetEntitySolidFlags(g_EntityValue);
-const g_unPreviousSolidType = GetEntitySolidType(g_EntityValue);
-if (!Number.isInteger(g_nPreviousCollisionGroup) || !Number.isInteger(g_unPreviousSolidFlags) || !Number.isInteger(g_unPreviousSolidType)) {
+const nPreviousCollisionGroup = GetEntityCollisionGroup(EntityValue);
+const unPreviousSolidFlags = GetEntitySolidFlags(EntityValue);
+const unPreviousSolidType = GetEntitySolidType(EntityValue);
+if (!Number.isInteger(nPreviousCollisionGroup) || !Number.isInteger(unPreviousSolidFlags) || !Number.isInteger(unPreviousSolidType)) {
 	throw new Error("Unable to read the current collision configuration as integers.");
 }
 
 try {
-	if (!SetEntityCollisionGroup(g_EntityValue, CollisionGroup.Debris) || !SetEntitySolidType(g_EntityValue, SolidType.BoundingBox) || !SetEntitySolidFlags(g_EntityValue, g_unPreviousSolidFlags | SolidFlags.Trigger)) {
+	if (!SetEntityCollisionGroup(EntityValue, CollisionGroup.Debris)
+		|| !SetEntitySolidType(EntityValue, SolidType.BoundingBox)
+		|| !SetEntitySolidFlags(EntityValue, unPreviousSolidFlags | SolidFlags.Trigger)) {
 		throw new Error("Unable to apply the temporary collision configuration.");
 	}
 
-	LogInfo("%j", { Operation: "ApplyTemporaryCollisionConfiguration", EntityIndex: g_EntityValue.Index, CollisionGroup: CollisionGroup.Debris, SolidType: SolidType.BoundingBox });
+	LogInfo("%j", {
+		Operation: "ApplyTemporaryCollisionConfiguration",
+		EntityIndex: EntityValue.Index,
+		CollisionGroup: CollisionGroup.Debris,
+		SolidType: SolidType.BoundingBox,
+	});
 } finally {
-	const bSolidFlagsRestored = SetEntitySolidFlags(g_EntityValue, g_unPreviousSolidFlags);
-	const bSolidTypeRestored = SetEntitySolidType(g_EntityValue, g_unPreviousSolidType);
-	const bCollisionGroupRestored = SetEntityCollisionGroup(g_EntityValue, g_nPreviousCollisionGroup);
-	if (!bSolidFlagsRestored || !bSolidTypeRestored || !bCollisionGroupRestored) {
-		throw new Error("Unable to restore the collision configuration.");
+	try {
+		if (!SetEntitySolidFlags(EntityValue, unPreviousSolidFlags)) {
+			throw new Error("Unable to restore the solid flags.");
+		}
+	} finally {
+		try {
+			if (!SetEntitySolidType(EntityValue, unPreviousSolidType)) {
+				throw new Error("Unable to restore the solid type.");
+			}
+		} finally {
+			if (!SetEntityCollisionGroup(EntityValue, nPreviousCollisionGroup)) {
+				throw new Error("Unable to restore the collision group.");
+			}
+		}
 	}
 }
 ```
 
 ### Decode movement and rendering values in diagnostics
 
-This is useful when a datamap, sendprop, hook argument, or engine callback provides a numeric enum value:
+Use the group to turn a numeric SDK enum from a property or callback into a
+diagnostic name. The helper returns the first matching member or throws if the
+group has no match.
 
 ```js
 const { MoveType, RenderEffects, RenderMode } = require("entities/constants");
 const { LogInfo } = require("loggers");
 
-const g_RequireEnumMemberName = function RequireEnumMemberName(Namespace, nValue) {
-	const IsRequestedEnumMember = function IsRequestedEnumMember([, nMemberValue]) {
-		return nMemberValue === nValue;
-	};
-
-	const vecEntry = Object.entries(Namespace).find(IsRequestedEnumMember);
-	if (!vecEntry) {
+function RequireEnumMemberName(Namespace, nValue) {
+	const vecMatchingEntry = Object.entries(Namespace).find(([, nMemberValue]) => nMemberValue === nValue);
+	if (!vecMatchingEntry) {
 		throw new RangeError(`Unknown enum value: ${nValue}`);
 	}
 
-	return vecEntry[0];
-};
+	return vecMatchingEntry[0];
+}
 
 LogInfo("%j", {
 	Operation: "DecodeEntityEnums",
-	MoveType: g_RequireEnumMemberName(MoveType, MoveType.VPhysics),
-	RenderEffect: g_RequireEnumMemberName(RenderEffects, RenderEffects.GlowShell),
-	RenderMode: g_RequireEnumMemberName(RenderMode, RenderMode.Normal),
+	MoveType: RequireEnumMemberName(MoveType, MoveType.VPhysics),
+	RenderEffect: RequireEnumMemberName(RenderEffects, RenderEffects.GlowShell),
+	RenderMode: RequireEnumMemberName(RenderMode, RenderMode.Normal),
 });
 ```
 
 ### Report optional selected-SDK members
 
+Check for an own property before using a branch-specific constant. A reported
+`false` means that member is unavailable in the selected build.
+
 ```js
 const { CollisionGroup, DamageTypes, EntityEffects, SolidFlags } = require("entities/constants");
 const { LogInfo } = require("loggers");
 
-const g_Capabilities = {
+const Capabilities = {
 	HeadshotDamage: Object.hasOwn(DamageTypes, "Headshot"),
 	NoFlashlightEffect: Object.hasOwn(EntityEffects, "NoFlashlight"),
 	NPCScriptedCollision: Object.hasOwn(CollisionGroup, "NPCScripted"),
 	TriggerTouchDebris: Object.hasOwn(SolidFlags, "TriggerTouchDebris"),
 };
 
-LogInfo("%j", { Operation: "ReportEntityConstantCapabilities", Capabilities: g_Capabilities });
+LogInfo("%j", { Operation: "ReportEntityConstantCapabilities", Capabilities });
 ```
 
 ## Common mistakes
 
-- Do not cache `GetEntityCount()` or `GetMaximumEntityCount()` across map transitions; both describe current engine state.
-- Do not use `MAX_EDICTS` as the occupied entity count.
-- Do not assume `FIRST_PLAYER_INDEX` is connected or even occupied.
-- Do not compare a bitmask with `===` when testing one flag; reject zero and normalize both operands for a signed SDK flag, for example `(nFlag !== 0) && (((unValue & nFlag) >>> 0) === (nFlag >>> 0))`.
-- Do not treat a zero-valued enum member such as `DamageTypes.Generic` as a set bit; an AND test cannot distinguish it.
-- Do not write `EntityStates` into edict `StateFlags`; they describe different engine fields.
-- Do not assign `MoveCollide.Count` as a movement mode; it is an enum boundary.
-- Do not invent absent constants from another SDK branch.
-- Restore temporary flags, collision state, and property writes in `finally` blocks.
+- Query `GetEntityCount()` and `GetMaximumEntityCount()` again after a map transition. `MAX_EDICTS` describes the compiled ceiling.
+- Resolve `FIRST_PLAYER_INDEX` before treating it as an occupied client slot.
+- Test individual bits as shown in the [damage-mask example](#build-and-inspect-a-damage-mask). Compare the entire mask to zero to detect `DamageTypes.Generic`.
+- Apply `EntityStates` to `m_fFlags`. Edict `StateFlags` belongs to a separate native field.
+- Treat `MoveCollide.Count` as an enum boundary. Check for optional constants before using them.
+- Restore temporary writes in `finally` while the same entity is still valid.
 
-Related modules: [`entities`](entities.md), [`entities/collisions`](entities-collisions.md), [`entities/props`](entities-props.md), and [`globals`](globals.md).
+See [`entities`](entities.md) for lookup APIs, [`entities/collisions`](entities-collisions.md)
+and [`entities/props`](entities-props.md) for live properties, and
+[`globals`](globals.md) for other engine state.

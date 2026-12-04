@@ -73,7 +73,7 @@ function RequireCoreDependency(strModuleName) {
 			return g_Logger;
 
 		case "paths":
-			return { CONFIG_ROOT: "cfg/sourcejs" };
+			return { CONFIG_ROOT: "addons/sourcejs/configs" };
 
 		default:
 			throw new Error(`Unexpected core dependency ${strModuleName}`);
@@ -172,6 +172,9 @@ const g_strAuthTestNetworkID = "STEAM_1:0:12345";
 const g_strAuthTestPermission = "sourcejs.kick";
 const g_vecAuthorizationCalls = [];
 const g_Auth = {
+	Players() {
+		return { [g_strAuthTestNetworkID]: { Permissions: [g_strAuthTestPermission] } };
+	},
 	AddPlayerPermission(strSubject, strPermission) {
 		g_vecAuthorizationCalls.push(["add", strSubject, strPermission]);
 
@@ -204,6 +207,17 @@ const { DispatchAuthenticationCommand } = LoadPackage("core/command/auth.js", (s
 
 DispatchAuthenticationCommand(["auth"]);
 g_Assert.match(g_vecMessages.at(-1).Message, /sjs auth permission player add/);
+
+const g_vecAuthConsoleOutput = [];
+const PrintAuthorizationConsole = (strText) => g_vecAuthConsoleOutput.push(strText);
+const g_unAuthenticationLogCount = g_vecMessages.length;
+DispatchAuthenticationCommand(["auth"], PrintAuthorizationConsole);
+g_Assert.equal(g_vecAuthConsoleOutput.length, 1);
+g_Assert.equal(g_vecAuthConsoleOutput[0].split("\n").filter((strLine) => strLine.includes("sjs auth permission player list")).length, 1);
+DispatchAuthenticationCommand(["auth", "permission", "player", "list"], PrintAuthorizationConsole);
+g_Assert.equal(g_vecAuthConsoleOutput.length, 2);
+g_Assert.deepEqual(JSON.parse(g_vecAuthConsoleOutput[1]), g_Auth.Players());
+g_Assert.equal(g_vecMessages.length, g_unAuthenticationLogCount, "Native console help and listing do not also write to the general logger.");
 
 for (const strAction of ["add", "test", "remove"]) {
 	DispatchAuthenticationCommand(["auth", "permission", "player", strAction, g_strAuthTestNetworkID, g_strAuthTestPermission]);

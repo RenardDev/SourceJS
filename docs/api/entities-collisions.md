@@ -1,10 +1,10 @@
 # `require("entities/collisions")`
 
-> Warning: this page documents live entity collision state. Use the table of contents to navigate directly to constant groups, scalar state, bounds, or `CollisionRules`.
+> Navigation: start with the module contract for SDK requirements and accepted entity references. The sections below cover constants, live state, bounds, and the `CollisionRules` wrapper.
 
 The [`entities/collisions` package](../../packages/sourcejs/entities/collisions.js) extends the native module in [`ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp) and reads and writes the selected SDK's collision sendprops. It exposes collision groups, solid types, solid flags, live bounding vectors, and one entity-bound convenience class.
 
-The native module is omitted when the selected SDK does not expose sendprops; requiring the package then throws because its native module is not installed. Package initialization also requires the three constant getters, installed only with `SOURCEJS_HAS_CONST_H`: without them, loading fails rather than providing a partial module. SourceJS does not install a JavaScript fallback. A map must be running before an ordinary entity index can be resolved.
+The package requires an SDK with sendprop support and the three native constant getters enabled by `SOURCEJS_HAS_CONST_H`. `require("entities/collisions")` throws if either dependency is missing. Resolve live entity indices while a map is running.
 
 ## Table of contents
 
@@ -24,10 +24,10 @@ The native module is omitted when the selected SDK does not expose sendprops; re
 When package initialization succeeds, the complete module has exactly 24 exports:
 
 ```js
-const g_Collisions = require("entities/collisions");
+const Collisions = require("entities/collisions");
 const { LogInfo } = require("loggers");
 
-const g_vecExpectedExports = [
+const vecExpectedExports = [
 	"GetCollisionGroupConstants",
 	"GetSolidFlagConstants",
 	"GetSolidTypeConstants",
@@ -53,144 +53,212 @@ const g_vecExpectedExports = [
 	"SolidFlags",
 	"SolidType",
 ];
-const g_vecActualExports = Object.keys(g_Collisions).sort();
-if (g_vecActualExports.length !== g_vecExpectedExports.length) {
-	throw new Error(`Unexpected entities/collisions export count: ${g_vecActualExports.length}.`);
+
+const vecActualExports = Object.keys(Collisions).sort();
+if (vecActualExports.length !== vecExpectedExports.length) {
+	throw new Error(`Unexpected entities/collisions export count: ${vecActualExports.length}.`);
 }
 
-g_vecExpectedExports.sort();
-for (let unExportIndex = 0; unExportIndex < g_vecExpectedExports.length; ++unExportIndex) {
-	if (g_vecActualExports[unExportIndex] !== g_vecExpectedExports[unExportIndex]) {
-		throw new Error(`Unexpected entities/collisions export at index ${unExportIndex}: ${g_vecActualExports[unExportIndex]}.`);
+vecExpectedExports.sort();
+for (let unExportIndex = 0; unExportIndex < vecExpectedExports.length; ++unExportIndex) {
+	if (vecActualExports[unExportIndex] !== vecExpectedExports[unExportIndex]) {
+		throw new Error(`Unexpected entities/collisions export at index ${unExportIndex}: ${vecActualExports[unExportIndex]}.`);
 	}
 }
 
-LogInfo("%j", { Operation: "InspectCollisionExports", ExportCount: g_vecActualExports.length, Exports: g_vecActualExports });
+LogInfo("%j", { Operation: "InspectCollisionExports", ExportCount: vecActualExports.length, Exports: vecActualExports });
 ```
 
-The whole-object import is intentional only for this exact export-surface audit. Operational examples below import the functions and constants they use directly.
+The export audit imports the whole module to check its keys. The examples below
+import the functions and constants they use directly.
 
-Each entity API accepts an `EntityReference` in one of these forms: a signed-32-bit integer JavaScript `Number` entity index, an object whose `Index` is a signed-32-bit integer `Number`, or a non-negative `BigInt` containing an edict/`CBaseEntity` address that fits `uintptr_t`. `Number` values are never interpreted as raw addresses. Prefer current native Entity objects obtained through `entities/entity`, `entities`, or an entity iterator. A numeric index and its range do not establish that a valid live entity exists. Never supply fabricated or stale addresses. A removed entity or reused index must be resolved again before another operation; an existing wrapper does not preserve the old entity's identity.
+Each entity API accepts the following `EntityReference` forms:
 
-The scalar setters require integer `Number` or `BigInt` values within the selected native field's range: collision groups use signed 32-bit `int`, solid types use unsigned 8-bit storage (`0`–`255`), and solid flags use unsigned 16-bit storage (`0`–`65535`). Reads and writes use that field's width, not a shared 32-bit width. An invalid value or failed entity selection leaves the native field unchanged. Entity getter errors retain their original JavaScript identity even when a native C++ exception also unwinds resolution.
+- An entity index as a signed 32-bit integer `number`.
+- An object whose `Index` is a signed 32-bit integer `number`.
+- A current edict or `CBaseEntity` address as a nonnegative `bigint` that fits
+  `uintptr_t`.
 
-`SetEntityCollisionEnabled()` requires an actual boolean. Vector setters accept an array or an object with `X`, `Y`, and `Z` components; `Pitch`, `Yaw`, and `Roll` are fallback names, and omitted components become zero when at least one component is present. Returned live-vector views expose the PascalCase components directly. Present components undergo JavaScript numeric conversion and must produce finite values within the native `float` range; numeric strings and booleans can therefore be converted. Failed conversion or range validation raises an error. Prefer actual finite numeric components rather than relying on coercion.
+Use a current native Entity object from `entities/entity`, `entities`, or an
+entity iterator when available. Resolve the intended entity again after removal
+or index reuse. An old wrapper may refer to a recycled slot. Use addresses only
+from a current native lookup.
+
+The scalar setters require an integer `number` or `bigint` in the range of the
+native field. Collision groups use signed 32-bit storage, solid types use
+unsigned 8-bit storage (`0`–`255`), and solid flags use unsigned 16-bit storage
+(`0`–`65535`). An invalid value or failed entity resolution leaves the native
+field unchanged. Exceptions from an entity reference's `Index` getter propagate
+with their JavaScript identity intact.
+
+`SetEntityCollisionEnabled()` requires a `boolean`. Vector setters accept an
+array in `[X, Y, Z]` order or an object with `X`, `Y`, and `Z`. For each absent
+or nullish object component they try the corresponding `Pitch`, `Yaw`, or `Roll`
+field. Omitted components default to zero when at least one is present. Returned
+live views expose `X`, `Y`, and `Z`.
+
+Use finite `number` components within the native `float` range. The setter
+applies JavaScript numeric conversion to present components, so numeric strings
+and booleans can also convert. Failed conversion or range validation throws.
 
 ## Constant groups
 
 ### `CollisionGroup`
 
-`CollisionGroup` maps selected SDK collision categories to their numeric `COLLISION_GROUP_*` values.
+`CollisionGroup` maps member names to numeric `COLLISION_GROUP_*` values from
+the selected SDK. The package supplies non-enumerable uppercase aliases where
+the spelling differs. `NPCScripted` is available only on SDK builds with
+`SOURCEJS_HAS_COLLISION_GROUP_NPC_SCRIPTED`.
 
-| Canonical member | Engine constant |
-| --- | --- |
-| `NONE` | `COLLISION_GROUP_NONE` |
-| `DEBRIS` | `COLLISION_GROUP_DEBRIS` |
-| `DEBRIS_TRIGGER` | `COLLISION_GROUP_DEBRIS_TRIGGER` |
-| `INTERACTIVE_DEBRIS` | `COLLISION_GROUP_INTERACTIVE_DEBRIS` |
-| `INTERACTIVE` | `COLLISION_GROUP_INTERACTIVE` |
-| `PLAYER` | `COLLISION_GROUP_PLAYER` |
-| `BREAKABLE_GLASS` | `COLLISION_GROUP_BREAKABLE_GLASS` |
-| `VEHICLE` | `COLLISION_GROUP_VEHICLE` |
-| `PLAYER_MOVEMENT` | `COLLISION_GROUP_PLAYER_MOVEMENT` |
-| `NPC` | `COLLISION_GROUP_NPC` |
-| `IN_VEHICLE` | `COLLISION_GROUP_IN_VEHICLE` |
-| `WEAPON` | `COLLISION_GROUP_WEAPON` |
-| `VEHICLE_CLIP` | `COLLISION_GROUP_VEHICLE_CLIP` |
-| `PROJECTILE` | `COLLISION_GROUP_PROJECTILE` |
-| `DOOR_BLOCKER` | `COLLISION_GROUP_DOOR_BLOCKER` |
-| `PASSABLE_DOOR` | `COLLISION_GROUP_PASSABLE_DOOR` |
-| `DISSOLVING` | `COLLISION_GROUP_DISSOLVING` |
-| `PUSH_AWAY` | `COLLISION_GROUP_PUSHAWAY` |
-| `NPC_ACTOR` | `COLLISION_GROUP_NPC_ACTOR` |
-| `NPC_SCRIPTED` | `COLLISION_GROUP_NPC_SCRIPTED`, when present |
+| Member | Uppercase spelling | Engine constant |
+| --- | --- | --- |
+| `None` | `NONE` | `COLLISION_GROUP_NONE` |
+| `Debris` | `DEBRIS` | `COLLISION_GROUP_DEBRIS` |
+| `DebrisTrigger` | `DEBRIS_TRIGGER` | `COLLISION_GROUP_DEBRIS_TRIGGER` |
+| `InteractiveDebris` | `INTERACTIVE_DEBRIS` | `COLLISION_GROUP_INTERACTIVE_DEBRIS` |
+| `Interactive` | `INTERACTIVE` | `COLLISION_GROUP_INTERACTIVE` |
+| `Player` | `PLAYER` | `COLLISION_GROUP_PLAYER` |
+| `BreakableGlass` | `BREAKABLE_GLASS` | `COLLISION_GROUP_BREAKABLE_GLASS` |
+| `Vehicle` | `VEHICLE` | `COLLISION_GROUP_VEHICLE` |
+| `PlayerMovement` | `PLAYER_MOVEMENT` | `COLLISION_GROUP_PLAYER_MOVEMENT` |
+| `NPC` | `NPC` | `COLLISION_GROUP_NPC` |
+| `InVehicle` | `IN_VEHICLE` | `COLLISION_GROUP_IN_VEHICLE` |
+| `Weapon` | `WEAPON` | `COLLISION_GROUP_WEAPON` |
+| `VehicleClip` | `VEHICLE_CLIP` | `COLLISION_GROUP_VEHICLE_CLIP` |
+| `Projectile` | `PROJECTILE` | `COLLISION_GROUP_PROJECTILE` |
+| `DoorBlocker` | `DOOR_BLOCKER` | `COLLISION_GROUP_DOOR_BLOCKER` |
+| `PassableDoor` | `PASSABLE_DOOR` | `COLLISION_GROUP_PASSABLE_DOOR` |
+| `Dissolving` | `DISSOLVING` | `COLLISION_GROUP_DISSOLVING` |
+| `PushAway` | `PUSH_AWAY` | `COLLISION_GROUP_PUSHAWAY` |
+| `NPCActor` | `NPC_ACTOR` | `COLLISION_GROUP_NPC_ACTOR` |
+| `NPCScripted` | `NPC_SCRIPTED` | `COLLISION_GROUP_NPC_SCRIPTED` |
 
 ### `SolidType`
 
-| Canonical member | Engine constant |
-| --- | --- |
-| `NONE` | `SOLID_NONE` |
-| `BSP` | `SOLID_BSP` |
-| `BOUNDING_BOX` | `SOLID_BBOX` |
-| `OBB` | `SOLID_OBB` |
-| `OBB_YAW` | `SOLID_OBB_YAW` |
-| `CUSTOM` | `SOLID_CUSTOM` |
-| `VPHYSICS` | `SOLID_VPHYSICS` |
+`SolidType` maps the SDK's `SOLID_*` constants used to select an entity's
+collision representation.
+
+| Member | Uppercase spelling | Engine constant |
+| --- | --- | --- |
+| `None` | `NONE` | `SOLID_NONE` |
+| `BSP` | `BSP` | `SOLID_BSP` |
+| `BoundingBox` | `BOUNDING_BOX` | `SOLID_BBOX` |
+| `OBB` | `OBB` | `SOLID_OBB` |
+| `OBBYaw` | `OBB_YAW` | `SOLID_OBB_YAW` |
+| `Custom` | `CUSTOM` | `SOLID_CUSTOM` |
+| `VPhysics` | `VPHYSICS` | `SOLID_VPHYSICS` |
 
 ### `SolidFlags`
 
-| Canonical member | Engine constant |
-| --- | --- |
-| `CUSTOM_RAY_TEST` | `FSOLID_CUSTOMRAYTEST` |
-| `CUSTOM_BOX_TEST` | `FSOLID_CUSTOMBOXTEST` |
-| `NOT_SOLID` | `FSOLID_NOT_SOLID` |
-| `TRIGGER` | `FSOLID_TRIGGER` |
-| `NOT_STANDABLE` | `FSOLID_NOT_STANDABLE` |
-| `VOLUME_CONTENTS` | `FSOLID_VOLUME_CONTENTS` |
-| `FORCE_WORLD_ALIGNED` | `FSOLID_FORCE_WORLD_ALIGNED` |
-| `USE_TRIGGER_BOUNDS` | `FSOLID_USE_TRIGGER_BOUNDS` |
-| `ROOT_PARENT_ALIGNED` | `FSOLID_ROOT_PARENT_ALIGNED` |
-| `TRIGGER_TOUCH_DEBRIS` | `FSOLID_TRIGGER_TOUCH_DEBRIS`, when present |
+`SolidFlags` maps individual SDK flag bits. `TriggerTouchDebris` is available
+only on SDK builds with `SOURCEJS_HAS_FSOLID_TRIGGER_TOUCH_DEBRIS`.
 
-The objects are built from the selected SDK. Do not assume optional members exist on every branch. Each native key remains available, and the package adds the canonical `UPPER_SNAKE_CASE` members listed above. It also retains historical letter-split aliases when acronym runs generate a second spelling: `N_P_C`, `N_P_C_ACTOR`, optional `N_P_C_SCRIPTED`, `B_S_P`, `O_B_B`, and `O_B_B_YAW`. Use the canonical names in new code.
+| Member | Uppercase spelling | Engine constant |
+| --- | --- | --- |
+| `CustomRayTest` | `CUSTOM_RAY_TEST` | `FSOLID_CUSTOMRAYTEST` |
+| `CustomBoxTest` | `CUSTOM_BOX_TEST` | `FSOLID_CUSTOMBOXTEST` |
+| `NotSolid` | `NOT_SOLID` | `FSOLID_NOT_SOLID` |
+| `Trigger` | `TRIGGER` | `FSOLID_TRIGGER` |
+| `NotStandable` | `NOT_STANDABLE` | `FSOLID_NOT_STANDABLE` |
+| `VolumeContents` | `VOLUME_CONTENTS` | `FSOLID_VOLUME_CONTENTS` |
+| `ForceWorldAligned` | `FORCE_WORLD_ALIGNED` | `FSOLID_FORCE_WORLD_ALIGNED` |
+| `UseTriggerBounds` | `USE_TRIGGER_BOUNDS` | `FSOLID_USE_TRIGGER_BOUNDS` |
+| `RootParentAligned` | `ROOT_PARENT_ALIGNED` | `FSOLID_ROOT_PARENT_ALIGNED` |
+| `TriggerTouchDebris` | `TRIGGER_TOUCH_DEBRIS` | `FSOLID_TRIGGER_TOUCH_DEBRIS` |
 
-Generated aliases are own writable/configurable, non-enumerable properties added only when the name is absent. `Object.keys()` therefore lists enumerable native entries, not every alias. The package constant getters return these same shared objects, not fresh snapshots. Treat them as read-only by convention; they are not frozen, and changing them can also change helpers that read `SolidFlags.NOT_SOLID`.
+The package also retains historical aliases `N_P_C`, `N_P_C_ACTOR`, optional
+`N_P_C_SCRIPTED`, `B_S_P`, `O_B_B`, and `O_B_B_YAW`. It adds generated aliases
+only when the property does not already exist. These aliases are writable,
+configurable, non-enumerable own properties. `Object.keys()` lists the primary
+members when the objects are unmodified.
+
+The constant getters return the same shared objects exposed as `CollisionGroup`,
+`SolidType`, and `SolidFlags`. Treat them as read-only. Changing a member or an
+alias changes what other callers see and can affect helpers that read it, such
+as those that use `SolidFlags.NOT_SOLID`.
 
 ```js
-const { CollisionGroup, GetCollisionGroupConstants, GetSolidFlagConstants, GetSolidTypeConstants, SolidFlags, SolidType } = require("entities/collisions");
+const { GetCollisionGroupConstants, GetSolidFlagConstants, GetSolidTypeConstants } = require("entities/collisions");
 const { LogInfo } = require("loggers");
 
-const g_CollisionGroupConstants = GetCollisionGroupConstants();
-const g_SolidFlagConstants = GetSolidFlagConstants();
-const g_SolidTypeConstants = GetSolidTypeConstants();
+const CollisionGroupConstants = GetCollisionGroupConstants();
+const SolidFlagConstants = GetSolidFlagConstants();
+const SolidTypeConstants = GetSolidTypeConstants();
 
-const g_vecRequiredMembers = [g_CollisionGroupConstants.PLAYER, g_SolidFlagConstants.NOT_SOLID, g_SolidFlagConstants.TRIGGER, g_SolidTypeConstants.BOUNDING_BOX, g_SolidTypeConstants.VPHYSICS];
-if (!g_vecRequiredMembers.every(Number.isInteger)) {
+const vecRequiredMembers = [
+	CollisionGroupConstants.Player,
+	SolidFlagConstants.NotSolid,
+	SolidFlagConstants.Trigger,
+	SolidTypeConstants.BoundingBox,
+	SolidTypeConstants.VPhysics,
+];
+if (!vecRequiredMembers.every(Number.isInteger)) {
 	throw new Error("The selected SDK has an incomplete collision constant surface.");
 }
 
-LogInfo("%j", { Operation: "InspectCollisionConstants", CollisionGroups: Object.keys(CollisionGroup), SolidTypes: Object.keys(SolidType), SolidFlags: Object.keys(SolidFlags) });
+LogInfo("%j", {
+	Operation: "InspectCollisionConstants",
+	CollisionGroups: Object.keys(CollisionGroupConstants),
+	SolidTypes: Object.keys(SolidTypeConstants),
+	SolidFlags: Object.keys(SolidFlagConstants),
+});
 ```
 
 ## Inspecting collision state
 
 The five scalar/vector getters read the entity's current backing properties:
 
-- `GetEntityCollisionGroup(EntityReference)` returns a collision-group integer;
-- `GetEntitySolidType(EntityReference)` returns a solid-type integer;
-- `GetEntitySolidFlags(EntityReference)` returns a bit mask;
-- `GetEntityCollisionMinimums(EntityReference)` returns the live minimum-bounds vector;
+- `GetEntityCollisionGroup(EntityReference)` returns a collision-group integer.
+- `GetEntitySolidType(EntityReference)` returns a solid-type integer.
+- `GetEntitySolidFlags(EntityReference)` returns a bit mask.
+- `GetEntityCollisionMinimums(EntityReference)` returns the live minimum-bounds vector.
 - `GetEntityCollisionMaximums(EntityReference)` returns the live maximum-bounds vector.
 
-Each native getter or setter resolves the entity, its send table, and the first available SDK property name on every call. An unresolved entity, missing send table, or absence of every supported property name raises an error instead of returning a synthesized default. Integer and vector accessors preserve getter-thrown JavaScript errors during entity resolution instead of replacing them with lookup errors; native C++ failures become JavaScript errors. Constant dictionaries define own entries without invoking inherited setters.
+Each native getter or setter resolves the entity, its send table, and the first
+available SDK property name on every call. An unresolved entity, missing send
+table, or missing property raises a JavaScript error. Native C++ failures also
+surface as JavaScript errors.
 
-A checked native property-name or live-view construction failure can leave a native getter without a result (`undefined`) even when no exception is pending. Validate saved scalar and vector values before any temporary mutation. No result check makes a stale native reference safe.
+A native getter can return `undefined` if property-name or live-view construction
+fails without a pending exception. Validate any values that you intend to restore
+after a temporary mutation.
 
-`GetEntityCollisionBounds(EntityReference)` returns `{ Minimums, Maximums }` with the same two live-vector shapes. Each vector exposes `Address` as a `BigInt` and `X`, `Y`, and `Z` as numeric properties. Treat `Address` as an opaque borrowed process-local address snapshot. Component assignment writes directly to entity memory.
+`GetEntityCollisionBounds(EntityReference)` returns `{ Minimums, Maximums }` with
+two live vectors. Each has a borrowed process-local `Address` as a `bigint` and
+numeric `X`, `Y`, and `Z` properties. A component assignment writes to the captured
+native range. The view checks storage at that address and does not resolve the
+entity again. Fetch new views while working with a live entity on the server thread
+and discard them before removal or map teardown.
 
 ```js
-const { GetEntityCollisionBounds, GetEntityCollisionGroup, GetEntitySolidFlags, GetEntitySolidType } = require("entities/collisions");
+const {
+	GetEntityCollisionBounds,
+	GetEntityCollisionGroup,
+	GetEntitySolidFlags,
+	GetEntitySolidType,
+} = require("entities/collisions");
 const { Entity } = require("entities/entity");
 const { LogInfo } = require("loggers");
 
-const g_EntityReference = Entity(1);
-if (!g_EntityReference) {
+const EntityReference = Entity(1);
+if (!EntityReference) {
 	throw new Error("Expected entity 1 to exist.");
 }
 
-const g_Bounds = GetEntityCollisionBounds(g_EntityReference);
-if (!g_Bounds || !g_Bounds.Minimums || !g_Bounds.Maximums || (typeof g_Bounds.Minimums.Address !== "bigint") || (typeof g_Bounds.Maximums.Address !== "bigint")) {
-	throw new Error("Collision bounds must expose native addresses as BigInt.");
+const Bounds = GetEntityCollisionBounds(EntityReference);
+if (!Bounds || !Bounds.Minimums || !Bounds.Maximums
+	|| (typeof Bounds.Minimums.Address !== "bigint") || (typeof Bounds.Maximums.Address !== "bigint")) {
+	throw new Error("Collision bounds must expose native addresses as bigint.");
 }
 
 LogInfo("%j", {
 	Operation: "InspectEntityCollision",
-	Maximums: [g_Bounds.Maximums.X, g_Bounds.Maximums.Y, g_Bounds.Maximums.Z],
-	Minimums: [g_Bounds.Minimums.X, g_Bounds.Minimums.Y, g_Bounds.Minimums.Z],
-	CollisionGroup: GetEntityCollisionGroup(g_EntityReference),
-	SolidType: GetEntitySolidType(g_EntityReference),
-	EntityIndex: g_EntityReference.Index,
-	SolidFlags: GetEntitySolidFlags(g_EntityReference),
+	Maximums: [Bounds.Maximums.X, Bounds.Maximums.Y, Bounds.Maximums.Z],
+	Minimums: [Bounds.Minimums.X, Bounds.Minimums.Y, Bounds.Minimums.Z],
+	CollisionGroup: GetEntityCollisionGroup(EntityReference),
+	SolidType: GetEntitySolidType(EntityReference),
+	EntityIndex: EntityReference.Index,
+	SolidFlags: GetEntitySolidFlags(EntityReference),
 });
 ```
 
@@ -198,33 +266,38 @@ LogInfo("%j", {
 
 ### `GetEntityCollisionGroup(EntityReference)` and `SetEntityCollisionGroup(EntityReference, nCollisionGroup)`
 
-Collision groups influence the game's collision-pair rules. They do not merely label an entity. Changing a player, projectile, door, or vehicle to an unrelated group can alter traces, touches, movement, and damage behavior.
+Collision groups influence how the game handles traces, touches, movement, and
+damage between entities. The getter returns the current group as an integer.
+The setter accepts a signed 32-bit integer and returns `true` after the write.
+Use a group from the selected SDK's `CollisionGroup` object to select a known
+game rule.
 
-Use a selected SDK constant and restore temporary changes:
+This example saves the group, writes `CollisionGroup.PlayerMovement`, then
+restores the saved value after a successful write.
 
 ```js
 const { CollisionGroup, GetEntityCollisionGroup, SetEntityCollisionGroup } = require("entities/collisions");
 const { Entity } = require("entities/entity");
 const { LogInfo } = require("loggers");
 
-const g_EntityReference = Entity(1);
-if (!g_EntityReference) {
+const EntityReference = Entity(1);
+if (!EntityReference) {
 	throw new Error("Expected entity 1 to exist.");
 }
 
-const g_nPreviousCollisionGroup = GetEntityCollisionGroup(g_EntityReference);
-if (!Number.isInteger(g_nPreviousCollisionGroup)) {
+const nPreviousCollisionGroup = GetEntityCollisionGroup(EntityReference);
+if (!Number.isInteger(nPreviousCollisionGroup)) {
 	throw new Error("Unable to read the current collision group.");
 }
 
-try {
-	if (!SetEntityCollisionGroup(g_EntityReference, CollisionGroup.PLAYER_MOVEMENT)) {
-		throw new Error("The collision group write failed.");
-	}
+if (!SetEntityCollisionGroup(EntityReference, CollisionGroup.PlayerMovement)) {
+	throw new Error("The collision group write failed.");
+}
 
-	LogInfo("%j", { Operation: "InspectTemporaryCollisionGroup", CollisionGroup: GetEntityCollisionGroup(g_EntityReference) });
+try {
+	LogInfo("%j", { Operation: "InspectTemporaryCollisionGroup", CollisionGroup: GetEntityCollisionGroup(EntityReference) });
 } finally {
-	if (!SetEntityCollisionGroup(g_EntityReference, g_nPreviousCollisionGroup)) {
+	if (!SetEntityCollisionGroup(EntityReference, nPreviousCollisionGroup)) {
 		throw new Error("The collision group restore failed.");
 	}
 }
@@ -234,197 +307,282 @@ try {
 
 ### `GetEntitySolidType(EntityReference)` and `SetEntitySolidType(EntityReference, unSolidType)`
 
-The solid type selects the collision representation. Pass a numeric `SolidType` member, never a type-name string.
+The solid type selects the entity's collision representation. The getter returns
+the numeric type. The setter accepts an integer `number` or `bigint` in the
+range `0`–`255` and returns `true` after the write. Use a numeric `SolidType`
+member to select a representation defined by the SDK.
 
 ### `GetEntitySolidFlags(EntityReference)` and `SetEntitySolidFlags(EntityReference, unSolidFlags)`
 
-The solid flags form a bit mask. `SetEntitySolidFlags()` replaces the complete mask. The helpers modify or test selected bits:
+The getter returns an unsigned 16-bit mask. `SetEntitySolidFlags()` replaces the
+entire mask with an integer `number` or `bigint` in the range `0`–`65535` and
+returns `true` after the write.
 
-- `AddEntitySolidFlags(EntityReference, nSolidFlags)` uses bitwise OR;
-- `RemoveEntitySolidFlags(EntityReference, nSolidFlags)` clears the supplied bits;
-- `HasEntitySolidFlags(EntityReference, nSolidFlags)` is true only when every supplied bit is set.
+The helpers take an integer `number` and use JavaScript's 32-bit bitwise
+operations. Pass a mask assembled from `SolidFlags` members.
+
+- `AddEntitySolidFlags(EntityReference, nSolidFlags)` sets the supplied bits
+  using bitwise OR and returns the native setter's result.
+- `RemoveEntitySolidFlags(EntityReference, nSolidFlags)` clears the supplied bits
+  and returns the native setter's result.
+- `HasEntitySolidFlags(EntityReference, nSolidFlags)` returns `true` when every
+  supplied bit is set. A zero mask returns `true` after a successful read.
 
 ```js
-const { AddEntitySolidFlags, GetEntitySolidFlags, GetEntitySolidType, HasEntitySolidFlags, RemoveEntitySolidFlags, SetEntitySolidFlags, SetEntitySolidType, SolidFlags, SolidType } = require("entities/collisions");
+const {
+	AddEntitySolidFlags,
+	GetEntitySolidFlags,
+	GetEntitySolidType,
+	HasEntitySolidFlags,
+	RemoveEntitySolidFlags,
+	SetEntitySolidFlags,
+	SetEntitySolidType,
+	SolidFlags,
+	SolidType,
+} = require("entities/collisions");
 const { Entity } = require("entities/entity");
 const { LogInfo } = require("loggers");
 
-const g_EntityReference = Entity(1);
-if (!g_EntityReference) {
+const EntityReference = Entity(1);
+if (!EntityReference) {
 	throw new Error("Expected entity 1 to exist.");
 }
 
-const g_unPreviousSolidFlags = GetEntitySolidFlags(g_EntityReference);
-const g_unPreviousSolidType = GetEntitySolidType(g_EntityReference);
-if (!Number.isInteger(g_unPreviousSolidFlags) || !Number.isInteger(g_unPreviousSolidType)) {
+const unPreviousSolidFlags = GetEntitySolidFlags(EntityReference);
+const unPreviousSolidType = GetEntitySolidType(EntityReference);
+if (!Number.isInteger(unPreviousSolidFlags) || !Number.isInteger(unPreviousSolidType)) {
 	throw new Error("Unable to read the current solid collision state.");
 }
 
-try {
-	if (!SetEntitySolidType(g_EntityReference, SolidType.BOUNDING_BOX)) {
-		throw new Error("The solid type write failed.");
-	}
+if (!SetEntitySolidType(EntityReference, SolidType.BoundingBox)) {
+	throw new Error("The solid type write failed.");
+}
 
-	if (!SetEntitySolidFlags(g_EntityReference, g_unPreviousSolidFlags & ~SolidFlags.NOT_SOLID)) {
+try {
+	if (!SetEntitySolidFlags(EntityReference, unPreviousSolidFlags & ~SolidFlags.NotSolid)) {
 		throw new Error("The solid flags write failed.");
 	}
 
-	if (!AddEntitySolidFlags(g_EntityReference, SolidFlags.TRIGGER | SolidFlags.USE_TRIGGER_BOUNDS)) {
+	const unTriggerFlags = SolidFlags.Trigger | SolidFlags.UseTriggerBounds;
+	if (!AddEntitySolidFlags(EntityReference, unTriggerFlags)) {
 		throw new Error("The trigger flags write failed.");
 	}
 
-	if (!HasEntitySolidFlags(g_EntityReference, SolidFlags.TRIGGER | SolidFlags.USE_TRIGGER_BOUNDS)) {
+	if (!HasEntitySolidFlags(EntityReference, unTriggerFlags)) {
 		throw new Error("The trigger flags were not applied.");
 	}
 
-	if (!RemoveEntitySolidFlags(g_EntityReference, SolidFlags.USE_TRIGGER_BOUNDS)) {
+	if (!RemoveEntitySolidFlags(EntityReference, SolidFlags.UseTriggerBounds)) {
 		throw new Error("The trigger-bounds flag removal failed.");
 	}
 
-	LogInfo("%j", { Operation: "InspectTemporarySolidFlags", SolidFlags: GetEntitySolidFlags(g_EntityReference) });
+	LogInfo("%j", { Operation: "InspectTemporarySolidFlags", SolidFlags: GetEntitySolidFlags(EntityReference) });
 } finally {
-	const bFlagsRestored = SetEntitySolidFlags(g_EntityReference, g_unPreviousSolidFlags);
-	const bTypeRestored = SetEntitySolidType(g_EntityReference, g_unPreviousSolidType);
-	if (!bFlagsRestored || !bTypeRestored) {
-		throw new Error("The solid collision state restore failed.");
+	try {
+		if (!SetEntitySolidFlags(EntityReference, unPreviousSolidFlags)) {
+			throw new Error("The solid flags restore failed.");
+		}
+	} finally {
+		if (!SetEntitySolidType(EntityReference, unPreviousSolidType)) {
+			throw new Error("The solid type restore failed.");
+		}
 	}
 }
 ```
 
-These three bit helpers require integer `Number` values and reject `BigInt`. JavaScript bitwise operations use signed 32-bit integers. The Source solid-flag masks fit that representation, but do not mix these helpers with unrelated wider numeric masks.
-
-After validating the supplied mask, each helper reads the current flags once and requires an integer `Number` in `0`–`65535` before bitwise work. A missing or invalid native result raises a `TypeError` before any write. Native getter/setter errors propagate unchanged, and mutating helpers forward the native setter result without coercion. This does not pin the entity or make a multi-call update transactional.
+Each bit helper validates the mask, then reads the current flags once. A missing
+result or a result outside the integer `number` range `0`–`65535` raises a
+`TypeError` before any write. Native getter and setter errors propagate unchanged.
+Each call resolves the supplied reference independently. Keep the entity live
+for the entire sequence.
 
 ## Collision enabled state
 
 ### `IsEntityCollisionEnabled(EntityReference)` and `SetEntityCollisionEnabled(EntityReference, bCollisionEnabled)`
 
-SourceJS defines collision as enabled when `SolidFlags.NOT_SOLID` is absent. `SetEntityCollisionEnabled()` changes only that flag and preserves every other solid flag. Both operations use the checked flag-read contract above.
+`IsEntityCollisionEnabled()` returns `true` when the `SolidFlags.NOT_SOLID` bit
+is clear. The result describes that flag. Actual contact still depends on the
+entity's solid type and the game's collision rules.
+
+`SetEntityCollisionEnabled(EntityReference, bCollisionEnabled)` clears the bit
+for `true` or sets it for `false`, preserving the other solid flags. It returns
+the native flag setter's result. Both operations use the checked flag read
+described above.
 
 ```js
-const { GetEntitySolidFlags, IsEntityCollisionEnabled, SetEntityCollisionEnabled, SetEntitySolidFlags } = require("entities/collisions");
+const {
+	GetEntitySolidFlags,
+	IsEntityCollisionEnabled,
+	SetEntityCollisionEnabled,
+	SetEntitySolidFlags,
+} = require("entities/collisions");
 const { Entity } = require("entities/entity");
 const { LogInfo } = require("loggers");
 
-const g_EntityReference = Entity(1);
-if (!g_EntityReference) {
+const EntityReference = Entity(1);
+if (!EntityReference) {
 	throw new Error("Expected entity 1 to exist.");
 }
 
-const g_unPreviousSolidFlags = GetEntitySolidFlags(g_EntityReference);
-if (!Number.isInteger(g_unPreviousSolidFlags)) {
+const unPreviousSolidFlags = GetEntitySolidFlags(EntityReference);
+if (!Number.isInteger(unPreviousSolidFlags)) {
 	throw new Error("Unable to read the current solid flags.");
 }
 
+if (!SetEntityCollisionEnabled(EntityReference, false)) {
+	throw new Error("Unable to disable collision.");
+}
+
 try {
-	if (!SetEntityCollisionEnabled(g_EntityReference, false)) {
-		throw new Error("Unable to disable collision.");
+	if (IsEntityCollisionEnabled(EntityReference)) {
+		throw new Error("Expected the collision flag to report disabled.");
 	}
 
-	if (IsEntityCollisionEnabled(g_EntityReference)) {
-		throw new Error("The entity should be non-solid.");
-	}
-
-	if (!SetEntityCollisionEnabled(g_EntityReference, true)) {
+	if (!SetEntityCollisionEnabled(EntityReference, true)) {
 		throw new Error("Unable to enable collision.");
 	}
 
-	if (!IsEntityCollisionEnabled(g_EntityReference)) {
-		throw new Error("The entity should be solid.");
+	if (!IsEntityCollisionEnabled(EntityReference)) {
+		throw new Error("Expected the collision flag to report enabled.");
 	}
 
-	LogInfo("%j", { Operation: "VerifyCollisionEnabledToggle", EntityIndex: g_EntityReference.Index });
+	LogInfo("%j", { Operation: "VerifyCollisionEnabledToggle", EntityIndex: EntityReference.Index });
 } finally {
-	if (!SetEntitySolidFlags(g_EntityReference, g_unPreviousSolidFlags)) {
+	if (!SetEntitySolidFlags(EntityReference, unPreviousSolidFlags)) {
 		throw new Error("Unable to restore the collision flags.");
 	}
 }
 ```
 
-This helper does not change `SolidType`. An entity can therefore have a non-`NONE` solid type while `NOT_SOLID` disables ordinary collision.
+The example restores the entire saved flag mask after its checks. The entity
+keeps its selected `SolidType` while the `SolidFlags.NOT_SOLID` bit is set.
 
 ## Live bounds
 
 ### `GetEntityCollisionMinimums(EntityReference)`, `GetEntityCollisionMaximums(EntityReference)`, `SetEntityCollisionMinimums(EntityReference, MinimumBounds)`, and `SetEntityCollisionMaximums(EntityReference, MaximumBounds)`
 
-`ModuleBindings.cpp` exposes the backing native operations as `GetMinimumBounds`, `GetMaximumBounds`, `SetMinimumBounds`, and `SetMaximumBounds`. Package adapters must bind those exact names; the historical `GetMinimums`, `GetMaximums`, `SetMinimums`, and `SetMaximums` names are not native exports.
+`ModuleBindings.cpp` supplies the exact native adapter names `GetMinimumBounds`,
+`GetMaximumBounds`, `SetMinimumBounds`, and `SetMaximumBounds`.
 
-The getter results are live views with `X`, `Y`, and `Z` component properties. Assigning a component immediately edits the backing vector. Copy component values before a temporary mutation; retaining the view itself does not preserve the old values.
+`GetEntityCollisionBounds()` reads the maximum and then the minimum vector. Both
+individual getters use that combined read, so both native properties must be
+available. Assigning to the returned view writes to native storage. Save the
+numeric components before changing the bounds if you plan to restore them.
 
-At package level, `GetEntityCollisionBounds()` reads the maximum vector and then the minimum vector. The individual `GetEntityCollisionMinimums()` and `GetEntityCollisionMaximums()` adapters both use that combined read, so both native properties must be available even when requesting only one result.
+The setters accept arrays and vector-like objects using the component rules
+above. A valid live view or a `mathlib.Vector` instance can be a setter input.
+Any component getter, `Index` getter, or number conversion that runs during the
+operation must leave borrowed input storage valid. Use plain numeric snapshots
+when a caller-provided getter could change entity state.
 
-Native setter inputs use array indexes `0`–`2` or object properties `X`, `Y`, and `Z`, with `Pitch`, `Yaw`, and `Roll` as fallbacks. At least one non-nullish component must be present. Component getters are read normally, so returned live views and `mathlib.Vector` instances are accepted while their backing storage remains valid. Copy components when you need a stable snapshot for later restoration; copying is not a prerequisite for setter input and does not make a stale view safe to read.
-
-Component getters, `Index` getters, and numeric-conversion hooks must not invalidate borrowed vector storage during an operation. Native whole-vector setters snapshot the destination entity's handle and serial before converting components, then revalidate that identity and its base address before writing. A removed or replaced entity raises an error without writing, including replacement at the same address; input getters are not repeated for revalidation. These checks do not pin the entity or source-vector storage, make a stale view safe, or make a multi-call bounds update atomic. Prefer stable references and plain numeric input snapshots when callbacks could mutate entity state.
+Before converting the components, the native whole-vector setter captures the
+destination entity handle, including its serial, and its base address. It uses
+those values to revalidate the destination before writing. If the entity was
+removed or replaced during conversion, the write throws even when the new
+entity uses the same address. Each native write validates its own destination.
 
 ### `SetEntityCollisionBounds(EntityReference, MinimumBounds, MaximumBounds)`
 
-Attempts `SetMinimumBounds` and then `SetMaximumBounds`, including the maximum write when the minimum write reports failure. Returns `true` only when both writes report success. The operation is not transactional: a `false` result can still leave either bound changed. A thrown minimum-setter error aborts before the maximum call; an exception does not roll back completed writes.
+The package calls `SetMinimumBounds` and then `SetMaximumBounds`. An exception
+from the minimum write stops the sequence. A falsy result still allows the
+maximum write to run. When both calls return, the result is the minimum result
+if falsy and the maximum result otherwise. Both writes are required for
+`true`. Earlier writes remain applied if a later call fails.
 
-The individual `SetEntityCollisionMinimums()` and `SetEntityCollisionMaximums()` adapters first copy the opposite bound's components, then call this two-write operation with that preserved snapshot. They can therefore rewrite both bounds and return `false` after a partial update; they are not single-native-field writes. Failure while reading the preserved bound happens before those writes.
+The individual `SetEntityCollisionMinimums()` and `SetEntityCollisionMaximums()`
+adapters first copy the opposite bound's components and then use the same
+two-write operation. A failure while reading the preserved bound happens before
+either write. A subsequent write failure can leave a partial update.
 
-These bound setters write backing sendprop vector storage directly. They do not call an engine-level bounds-rebuild or network-state notification routine; success alone does not establish that derived collision caches or replicated state were refreshed.
+Each bound setter writes directly to backing sendprop storage. A successful
+write gives no guarantee that the engine refreshed derived collision caches or
+replicated the change.
 
 ```js
-const { GetEntityCollisionMaximums, GetEntityCollisionMinimums, SetEntityCollisionBounds, SetEntityCollisionMaximums, SetEntityCollisionMinimums } = require("entities/collisions");
+const {
+	GetEntityCollisionMaximums,
+	GetEntityCollisionMinimums,
+	SetEntityCollisionBounds,
+	SetEntityCollisionMaximums,
+	SetEntityCollisionMinimums,
+} = require("entities/collisions");
 const { Entity } = require("entities/entity");
 const { LogInfo } = require("loggers");
 const { Vector } = require("mathlib");
 
-const g_flXExpansionDistance = 4;
+const flXExpansionDistance = 4;
 
-const g_EntityReference = Entity(1);
-if (!g_EntityReference) {
+const EntityReference = Entity(1);
+if (!EntityReference) {
 	throw new Error("Expected entity 1 to exist.");
 }
 
-const g_LiveMinimums = GetEntityCollisionMinimums(g_EntityReference);
-const g_LiveMaximums = GetEntityCollisionMaximums(g_EntityReference);
-if (!g_LiveMinimums || !g_LiveMaximums) {
+const LiveMinimums = GetEntityCollisionMinimums(EntityReference);
+const LiveMaximums = GetEntityCollisionMaximums(EntityReference);
+if (!LiveMinimums || !LiveMaximums) {
 	throw new Error("Unable to read the live collision bounds.");
 }
 
-const g_vecPreviousMinimums = [g_LiveMinimums.X, g_LiveMinimums.Y, g_LiveMinimums.Z];
-const g_vecPreviousMaximums = [g_LiveMaximums.X, g_LiveMaximums.Y, g_LiveMaximums.Z];
-if (!g_vecPreviousMinimums.every(Number.isFinite) || !g_vecPreviousMaximums.every(Number.isFinite)) {
+const vecPreviousMinimums = [LiveMinimums.X, LiveMinimums.Y, LiveMinimums.Z];
+const vecPreviousMaximums = [LiveMaximums.X, LiveMaximums.Y, LiveMaximums.Z];
+if (!vecPreviousMinimums.every(Number.isFinite) || !vecPreviousMaximums.every(Number.isFinite)) {
 	throw new Error("Unable to snapshot finite collision bounds.");
 }
 
 try {
-	g_LiveMinimums.X -= g_flXExpansionDistance;
-	g_LiveMaximums.X += g_flXExpansionDistance;
+	LiveMinimums.X -= flXExpansionDistance;
+	LiveMaximums.X += flXExpansionDistance;
 
-	if (!SetEntityCollisionMinimums(g_EntityReference, [-20, -20, 0])) {
+	if (!SetEntityCollisionMinimums(EntityReference, [-20, -20, 0])) {
 		throw new Error("The collision minimums write failed.");
 	}
 
-	if (!SetEntityCollisionMaximums(g_EntityReference, [20, 20, 72])) {
+	if (!SetEntityCollisionMaximums(EntityReference, [20, 20, 72])) {
 		throw new Error("The collision maximums write failed.");
 	}
 
-	if (!SetEntityCollisionBounds(g_EntityReference, g_LiveMinimums, g_LiveMaximums)) {
+	if (!SetEntityCollisionBounds(EntityReference, LiveMinimums, LiveMaximums)) {
 		throw new Error("The live collision-bound inputs were rejected.");
 	}
 
 	const MinimumBounds = new Vector(-24, -24, 0);
 	const MaximumBounds = new Vector(24, 24, 84);
-	if (!SetEntityCollisionBounds(g_EntityReference, MinimumBounds, MaximumBounds)) {
+	if (!SetEntityCollisionBounds(EntityReference, MinimumBounds, MaximumBounds)) {
 		throw new Error("The collision bounds write failed.");
 	}
 
-	LogInfo("%j", { Operation: "InspectTemporaryCollisionBounds", Height: GetEntityCollisionMaximums(g_EntityReference).Z - GetEntityCollisionMinimums(g_EntityReference).Z });
+	const flHeight = GetEntityCollisionMaximums(EntityReference).Z - GetEntityCollisionMinimums(EntityReference).Z;
+	LogInfo("%j", { Operation: "InspectTemporaryCollisionBounds", Height: flHeight });
 } finally {
-	if (!SetEntityCollisionBounds(g_EntityReference, g_vecPreviousMinimums, g_vecPreviousMaximums)) {
+	if (!SetEntityCollisionBounds(EntityReference, vecPreviousMinimums, vecPreviousMaximums)) {
 		throw new Error("The collision bounds restore failed.");
 	}
 }
 ```
 
-Collision bounds are entity collision properties. They are separate from shared model hitbox definitions documented by [`studio`](studio.md). Changing one does not automatically rewrite the other.
+Collision bounds belong to the entity. Use [`studio`](studio.md) to inspect
+the shared model hitbox definitions, which are independent of these bounds.
 
 ## `CollisionRules`
 
-`new CollisionRules(EntityReference)` binds the same operations to one entity. The constructor stores the supplied `EntityReference` unchanged in the public field `Entity`; validation and resolution occur when an operation uses it.
+`new CollisionRules(EntityReference)` stores the supplied value unchanged in the
+public field `Entity`. Each operation validates and resolves the current field
+value when called. Assign a new reference to `Entity` to retarget subsequent
+calls.
+
+### Methods
+
+| Method | Result |
+| --- | --- |
+| `AddSolidFlags(nSolidFlags)` | Native setter result after setting the supplied bits |
+| `RemoveSolidFlags(nSolidFlags)` | Native setter result after clearing the supplied bits |
+| `HasSolidFlags(nSolidFlags)` | Boolean indicating whether every supplied bit is set |
+| `GetEntityCollisionBounds()` | Live `{ Minimums, Maximums }` views |
+| [`SetEntityCollisionBounds(MinimumBounds, MaximumBounds)`](#setentitycollisionboundsentityreference-minimumbounds-maximumbounds) | Native results combined with `&&`, after the minimum and maximum writes |
+
+The bounds method accepts the same inputs and can leave the same partial update
+as the standalone setter. Save numeric components separately before changing
+values that you intend to restore.
 
 ### Live properties
 
@@ -436,90 +594,95 @@ Collision bounds are entity collision properties. They are separate from shared 
 | [`SolidFlags`](#solidflags) | `GetEntitySolidFlags(Entity)` | `SetEntitySolidFlags(Entity, unSolidFlags)` |
 | `CollisionEnabled` | `IsEntityCollisionEnabled(Entity)` | `SetEntityCollisionEnabled(Entity, bCollisionEnabled)` |
 
-JavaScript property assignment does not expose the native setter's boolean result. Read the property back when a write must be verified, as the example does below.
-
-### Methods
-
-| Method | Behavior |
-| --- | --- |
-| `AddSolidFlags(nSolidFlags)` | Adds solid-flag bits |
-| `RemoveSolidFlags(nSolidFlags)` | Removes solid-flag bits |
-| `HasSolidFlags(nSolidFlags)` | Tests whether every bit is set |
-| `GetEntityCollisionBounds()` | Returns live `{ Minimums, Maximums }` views |
-| [`SetEntityCollisionBounds(MinimumBounds, MaximumBounds)`](#setentitycollisionboundsentityreference-minimumbounds-maximumbounds) | Attempts both collision-bound writes and returns their combined status |
-
-The bounds method uses the setter input and nontransactional rules from the preceding section. Arrays, accepted `X/Y/Z` objects, valid returned live views, and valid `mathlib.Vector` instances may be passed directly; snapshot components separately when rollback requires the old values.
+JavaScript property assignment evaluates to the assigned value. Read the
+property back if you need to verify the write. Use the standalone setter when
+you need the native return value.
 
 ```js
 const { CollisionGroup, CollisionRules, SolidFlags, SolidType } = require("entities/collisions");
 const { Entity } = require("entities/entity");
 const { LogInfo } = require("loggers");
 
-const g_EntityReference = Entity(1);
-if (!g_EntityReference) {
+const EntityReference = Entity(1);
+if (!EntityReference) {
 	throw new Error("Expected entity 1 to exist.");
 }
 
-const g_Rules = new CollisionRules(g_EntityReference);
-const g_LiveBounds = g_Rules.GetEntityCollisionBounds();
-if (!g_LiveBounds || !g_LiveBounds.Minimums || !g_LiveBounds.Maximums) {
+const Rules = new CollisionRules(EntityReference);
+const LiveBounds = Rules.GetEntityCollisionBounds();
+if (!LiveBounds || !LiveBounds.Minimums || !LiveBounds.Maximums) {
 	throw new Error("Unable to read the current CollisionRules bounds.");
 }
 
-const g_vecPreviousMinimums = [g_LiveBounds.Minimums.X, g_LiveBounds.Minimums.Y, g_LiveBounds.Minimums.Z];
-const g_vecPreviousMaximums = [g_LiveBounds.Maximums.X, g_LiveBounds.Maximums.Y, g_LiveBounds.Maximums.Z];
-if (!g_vecPreviousMinimums.every(Number.isFinite) || !g_vecPreviousMaximums.every(Number.isFinite)) {
+const vecPreviousMinimums = [LiveBounds.Minimums.X, LiveBounds.Minimums.Y, LiveBounds.Minimums.Z];
+const vecPreviousMaximums = [LiveBounds.Maximums.X, LiveBounds.Maximums.Y, LiveBounds.Maximums.Z];
+if (!vecPreviousMinimums.every(Number.isFinite) || !vecPreviousMaximums.every(Number.isFinite)) {
 	throw new Error("Unable to snapshot finite CollisionRules bounds.");
 }
 
-const g_PreviousState = { CollisionEnabled: g_Rules.CollisionEnabled, CollisionGroup: g_Rules.CollisionGroup, SolidType: g_Rules.SolidType, SolidFlags: g_Rules.SolidFlags };
-if (!Number.isInteger(g_PreviousState.CollisionGroup) || !Number.isInteger(g_PreviousState.SolidType) || !Number.isInteger(g_PreviousState.SolidFlags)) {
+const PreviousState = {
+	CollisionEnabled: Rules.CollisionEnabled,
+	CollisionGroup: Rules.CollisionGroup,
+	SolidType: Rules.SolidType,
+	SolidFlags: Rules.SolidFlags,
+};
+if (!Number.isInteger(PreviousState.CollisionGroup) || !Number.isInteger(PreviousState.SolidType) || !Number.isInteger(PreviousState.SolidFlags)) {
 	throw new Error("Unable to read the current CollisionRules state.");
 }
 
 try {
-	g_Rules.CollisionGroup = CollisionGroup.INTERACTIVE;
-	g_Rules.SolidType = SolidType.BOUNDING_BOX;
-	g_Rules.SolidFlags = g_PreviousState.SolidFlags;
-	g_Rules.CollisionEnabled = true;
+	Rules.CollisionGroup = CollisionGroup.Interactive;
+	Rules.SolidType = SolidType.BoundingBox;
+	Rules.SolidFlags = PreviousState.SolidFlags;
+	Rules.CollisionEnabled = true;
 
-	if ((g_Rules.CollisionGroup !== CollisionGroup.INTERACTIVE) || (g_Rules.SolidType !== SolidType.BOUNDING_BOX) || !g_Rules.CollisionEnabled) {
+	if ((Rules.CollisionGroup !== CollisionGroup.Interactive) || (Rules.SolidType !== SolidType.BoundingBox) || !Rules.CollisionEnabled) {
 		throw new Error("CollisionRules property writes were not visible in native state.");
 	}
 
-	if (!g_Rules.AddSolidFlags(SolidFlags.TRIGGER)) {
+	if (!Rules.AddSolidFlags(SolidFlags.Trigger)) {
 		throw new Error("CollisionRules could not add the trigger flag.");
 	}
 
-	if (!g_Rules.HasSolidFlags(SolidFlags.TRIGGER)) {
+	if (!Rules.HasSolidFlags(SolidFlags.Trigger)) {
 		throw new Error("CollisionRules did not retain the trigger flag.");
 	}
 
-	if (!g_Rules.RemoveSolidFlags(SolidFlags.TRIGGER)) {
+	if (!Rules.RemoveSolidFlags(SolidFlags.Trigger)) {
 		throw new Error("CollisionRules could not remove the trigger flag.");
 	}
 
-	if (!g_Rules.SetEntityCollisionBounds([-12, -12, 0], [12, 12, 32])) {
+	if (!Rules.SetEntityCollisionBounds([-12, -12, 0], [12, 12, 32])) {
 		throw new Error("CollisionRules could not write the bounds.");
 	}
 
-	LogInfo("%j", { Operation: "VerifyTemporaryCollisionRules", EntityIndex: g_EntityReference.Index });
+	LogInfo("%j", { Operation: "VerifyTemporaryCollisionRules", EntityIndex: EntityReference.Index });
 } finally {
-	const bBoundsRestored = g_Rules.SetEntityCollisionBounds(g_vecPreviousMinimums, g_vecPreviousMaximums);
+	let bBoundsRestored = false;
+	try {
+		bBoundsRestored = Rules.SetEntityCollisionBounds(vecPreviousMinimums, vecPreviousMaximums);
+	} finally {
+		Rules.SolidFlags = PreviousState.SolidFlags;
+		Rules.SolidType = PreviousState.SolidType;
+		Rules.CollisionGroup = PreviousState.CollisionGroup;
+		Rules.CollisionEnabled = PreviousState.CollisionEnabled;
+	}
 
-	g_Rules.SolidFlags = g_PreviousState.SolidFlags;
-	g_Rules.SolidType = g_PreviousState.SolidType;
-	g_Rules.CollisionGroup = g_PreviousState.CollisionGroup;
-	g_Rules.CollisionEnabled = g_PreviousState.CollisionEnabled;
-
-	const RestoredBounds = g_Rules.GetEntityCollisionBounds();
+	const RestoredBounds = Rules.GetEntityCollisionBounds();
 	if (!RestoredBounds || !RestoredBounds.Minimums || !RestoredBounds.Maximums) {
 		throw new Error("Unable to read the restored CollisionRules bounds.");
 	}
 
-	const bScalarStateRestored = (g_Rules.SolidFlags === g_PreviousState.SolidFlags) && (g_Rules.SolidType === g_PreviousState.SolidType) && (g_Rules.CollisionGroup === g_PreviousState.CollisionGroup) && (g_Rules.CollisionEnabled === g_PreviousState.CollisionEnabled);
-	const bMinimumsRestored = (RestoredBounds.Minimums.X === g_vecPreviousMinimums[0]) && (RestoredBounds.Minimums.Y === g_vecPreviousMinimums[1]) && (RestoredBounds.Minimums.Z === g_vecPreviousMinimums[2]);
-	const bMaximumsRestored = (RestoredBounds.Maximums.X === g_vecPreviousMaximums[0]) && (RestoredBounds.Maximums.Y === g_vecPreviousMaximums[1]) && (RestoredBounds.Maximums.Z === g_vecPreviousMaximums[2]);
+	const bScalarStateRestored = (Rules.SolidFlags === PreviousState.SolidFlags)
+		&& (Rules.SolidType === PreviousState.SolidType)
+		&& (Rules.CollisionGroup === PreviousState.CollisionGroup)
+		&& (Rules.CollisionEnabled === PreviousState.CollisionEnabled);
+	const bMinimumsRestored = (RestoredBounds.Minimums.X === vecPreviousMinimums[0])
+		&& (RestoredBounds.Minimums.Y === vecPreviousMinimums[1])
+		&& (RestoredBounds.Minimums.Z === vecPreviousMinimums[2]);
+	const bMaximumsRestored = (RestoredBounds.Maximums.X === vecPreviousMaximums[0])
+		&& (RestoredBounds.Maximums.Y === vecPreviousMaximums[1])
+		&& (RestoredBounds.Maximums.Z === vecPreviousMaximums[2]);
 
 	if (!bBoundsRestored || !bScalarStateRestored || !bMinimumsRestored || !bMaximumsRestored) {
 		throw new Error("CollisionRules did not restore the native collision state.");
@@ -527,49 +690,50 @@ try {
 }
 ```
 
-`CollisionRules` does not own the entity represented by `Entity`. It does not observe deletion or protect against index or address reuse. Replace the instance or its `Entity` field after resolving a new `EntityReference`.
+`CollisionRules.Entity` is a borrowed reference. Resolve a fresh entity after
+removal or index reuse, then assign it to `Entity` or construct another instance.
 
 ## Lifecycle and common mistakes
 
-- Run live collision queries and writes on the server thread, not arbitrary worker threads.
-- Resolve an `EntityReference` only after a map has created the target. Main-menu code can import the module but cannot resolve an ordinary world entity.
+- Run live collision queries and writes on the server thread.
+- Resolve an `EntityReference` after the map has created the target. Load-time code can import the supported module before a target exists.
 - Treat `CollisionGroup`, `SolidType`, and `SolidFlags` as selected-SDK objects. Optional members may be absent.
-- Pass numeric enum values to setters. Strings such as `"int"`, `"player"`, or `"bbox"` are invalid.
-- Preserve complete flag masks before temporary changes. Clearing only one helper-added bit is not equivalent when another plugin changed the entity meanwhile.
-- Copy live vector components before mutation. Keeping the original vector object keeps a view of current memory, not a snapshot.
-- Pass collision-bound setter values as arrays or objects with valid components. Returned `X/Y/Z` live views and `mathlib.Vector` instances are accepted directly while their backing storage is valid; do not confuse a live input with a stable rollback snapshot.
-- `SetEntityCollisionBounds()` attempts the minimum and maximum writes in order even when the first reports failure. Snapshot both bounds before the call because a `false` result can accompany a partial update.
-- Collision bounds and studio hitboxes solve different problems. See [`studio`](studio.md) for shared model hitboxes.
-- Treat live-view `Address` values and address-form `EntityReference` inputs as borrowed addresses, not ownership or stable identity.
+- Pass numeric enum values to setters.
+- Save the complete flag mask before a temporary edit. Restore it within the same controlled sequence to avoid overwriting a later update from another plugin.
+- Copy numeric vector components before mutation. A retained live view continues to read the current backing storage.
+- Pass bounds as arrays or vector-like objects. A returned live view is valid input while its backing storage remains valid.
+- `SetEntityCollisionBounds()` runs the maximum write after a falsy minimum result. Snapshot both bounds before a temporary change because a failed write can leave a partial update.
+- Use [`studio`](studio.md) for shared model hitboxes.
+- Treat live-view `Address` values and address-form `EntityReference` inputs as borrowed addresses that can expire or be reused.
 - Collision writes affect active engine state. Restore temporary changes only while the same entity is still valid, including on plugin unload and before releasing owned entities.
 - See [`entities/props`](entities-props.md) when you need the underlying sendprop metadata or another collision-related property.
 
 ## Export reference
 
-These are the 24 public package exports. The package consumes the exact native names documented above and hides those lower-level bindings after creating this surface.
+The package exposes these 24 exports after wrapping the native bindings.
 
 | Export | Signature | Result |
 | --- | --- | --- |
 | `AddEntitySolidFlags` | `AddEntitySolidFlags(EntityReference, nSolidFlags)` | Native solid-flag setter result |
 | [`CollisionGroup`](#collisiongroup) | Constant object | Selected-SDK collision-group integers |
-| [`CollisionRules`](#collisionrules) | `new CollisionRules(EntityReference)` | Entity-bound live collision view |
+| [`CollisionRules`](#collisionrules) | `new CollisionRules(EntityReference)` | Wrapper with a mutable borrowed entity reference |
 | `GetCollisionGroupConstants` | `GetCollisionGroupConstants()` | Shared selected-SDK collision-group object |
-| `GetEntityCollisionBounds` | `GetEntityCollisionBounds(EntityReference)` | `{ Minimums, Maximums }` live views |
+| [`GetEntityCollisionBounds`](#inspecting-collision-state) | `GetEntityCollisionBounds(EntityReference)` | `{ Minimums, Maximums }` live views |
 | [`GetEntityCollisionGroup`](#getentitycollisiongroupentityreference-and-setentitycollisiongroupentityreference-ncollisiongroup) | `GetEntityCollisionGroup(EntityReference)` | Integer collision group |
-| `GetEntityCollisionMaximums` | `GetEntityCollisionMaximums(EntityReference)` | Live maximum-bounds view |
+| [`GetEntityCollisionMaximums`](#live-bounds) | `GetEntityCollisionMaximums(EntityReference)` | Live maximum-bounds view |
 | [`GetEntityCollisionMinimums`](#getentitycollisionminimumsentityreference-getentitycollisionmaximumsentityreference-setentitycollisionminimumsentityreference-minimumbounds-and-setentitycollisionmaximumsentityreference-maximumbounds) | `GetEntityCollisionMinimums(EntityReference)` | Live minimum-bounds view |
 | [`GetEntitySolidFlags`](#getentitysolidflagsentityreference-and-setentitysolidflagsentityreference-unsolidflags) | `GetEntitySolidFlags(EntityReference)` | Integer solid-flag mask |
 | [`GetEntitySolidType`](#getentitysolidtypeentityreference-and-setentitysolidtypeentityreference-unsolidtype) | `GetEntitySolidType(EntityReference)` | Integer solid type |
 | `GetSolidFlagConstants` | `GetSolidFlagConstants()` | Shared selected-SDK solid-flag object |
 | `GetSolidTypeConstants` | `GetSolidTypeConstants()` | Shared selected-SDK solid-type object |
-| `HasEntitySolidFlags` | `HasEntitySolidFlags(EntityReference, nSolidFlags)` | Whether every requested bit is set |
-| [`IsEntityCollisionEnabled`](#isentitycollisionenabledentityreference-and-setentitycollisionenabledentityreference-bcollisionenabled) | `IsEntityCollisionEnabled(EntityReference)` | Whether `NOT_SOLID` is absent |
+| `HasEntitySolidFlags` | `HasEntitySolidFlags(EntityReference, nSolidFlags)` | Boolean indicating whether every requested bit is set |
+| [`IsEntityCollisionEnabled`](#isentitycollisionenabledentityreference-and-setentitycollisionenabledentityreference-bcollisionenabled) | `IsEntityCollisionEnabled(EntityReference)` | Boolean indicating whether `NOT_SOLID` is clear |
 | `RemoveEntitySolidFlags` | `RemoveEntitySolidFlags(EntityReference, nSolidFlags)` | Native solid-flag setter result |
-| [`SetEntityCollisionBounds`](#setentitycollisionboundsentityreference-minimumbounds-maximumbounds) | `SetEntityCollisionBounds(EntityReference, MinimumBounds, MaximumBounds)` | Combined status after both writes are attempted |
+| [`SetEntityCollisionBounds`](#setentitycollisionboundsentityreference-minimumbounds-maximumbounds) | `SetEntityCollisionBounds(EntityReference, MinimumBounds, MaximumBounds)` | Native minimum result if falsy, otherwise native maximum result |
 | `SetEntityCollisionEnabled` | `SetEntityCollisionEnabled(EntityReference, bCollisionEnabled)` | Native solid-flag setter result |
 | `SetEntityCollisionGroup` | `SetEntityCollisionGroup(EntityReference, nCollisionGroup)` | Native collision-group setter result |
-| `SetEntityCollisionMaximums` | `SetEntityCollisionMaximums(EntityReference, MaximumBounds)` | Combined preserved-minimum and maximum write status |
-| `SetEntityCollisionMinimums` | `SetEntityCollisionMinimums(EntityReference, MinimumBounds)` | Combined minimum and preserved-maximum write status |
+| [`SetEntityCollisionMaximums`](#live-bounds) | `SetEntityCollisionMaximums(EntityReference, MaximumBounds)` | Combined result for preserved minimum and new maximum |
+| [`SetEntityCollisionMinimums`](#live-bounds) | `SetEntityCollisionMinimums(EntityReference, MinimumBounds)` | Combined result for new minimum and preserved maximum |
 | `SetEntitySolidFlags` | `SetEntitySolidFlags(EntityReference, unSolidFlags)` | Native solid-flag setter result |
 | `SetEntitySolidType` | `SetEntitySolidType(EntityReference, unSolidType)` | Native solid-type setter result |
 | [`SolidFlags`](#solidflags) | Constant object | Selected-SDK `FSOLID_*` mask values |

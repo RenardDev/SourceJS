@@ -7,7 +7,7 @@ const { CHEAT, PROTECTED } = require("cvars/flags");
 const { ChangeLevel, ExecuteServerCommand, GetMapName, IsMapValid } = require("engines/server");
 const { DoesFileExist, ReadTextFile } = require("filesystem");
 const { GetAllPlayers } = require("filters/players");
-const { TickDelay } = require("listeners/tick");
+const { Delay } = require("listeners/tick");
 const { PagedESCMenu, PagedESCOption } = require("menus/esc");
 const { GetPlayerMenuQueue } = require("menus/queue");
 const { PagedRadioMenu, PagedRadioOption } = require("menus/radio");
@@ -26,8 +26,7 @@ const { CommandFailure, CommandUsage, FormatBanDuration, GetFailureMessage, Labe
 
 const g_unMapChangeDelaySeconds = 3;
 const g_strDefaultDateTimeFormat = "%m/%d/%Y - %H:%M:%S";
-let g_DateTimeFormat = null;
-let g_TimeAdjustment = null;
+
 const g_setLivePlayerActions = new Set(["slay", "slap", "beacon", "timebomb", "burn", "firebomb", "freeze", "freezebomb", "gravity", "blind", "noclip", "drug"]);
 const g_setPlayerActions = new Set(["ban", "kick", "gag", "rename", "who", ...g_setLivePlayerActions]);
 const g_setLiveTargetVotes = new Set(["voteburn", "voteslay"]);
@@ -35,7 +34,15 @@ const g_setTargetVotes = new Set(["votekick", "voteban", ...g_setLiveTargetVotes
 const g_setVotingMenuActions = new Set(["cancelvote", "votemap", "votegravity", "votealltalk", "voteff", ...g_setTargetVotes]);
 const g_vecGravityVoteOptions = Object.freeze(["200", "400", "800", "1600", "3200"]);
 const g_vecSlapDamage = ["0", "1", "5", "10", "20", "50", "99"];
-const g_vecBanDurations = [["Permanent", "0"], ["10 minutes", "10"], ["30 minutes", "30"], ["1 hour", "60"], ["4 hours", "240"], ["1 day", "1440"], ["1 week", "10080"]];
+const g_vecBanDurations = [
+	["Permanent", "0"],
+	["10 minutes", "10"],
+	["30 minutes", "30"],
+	["1 hour", "60"],
+	["4 hours", "240"],
+	["1 day", "1440"],
+	["1 week", "10080"],
+];
 const g_vecBanReasons = ["Abusive behavior", "Racism", "Cheating", "Microphone spam", "Team killing", "Breaking server rules", "Other"];
 const g_vecBanReasonKeys = ["Abuse", "Racism", "Cheating", "MicrophoneSpam", "TeamKilling", "RuleViolation", "Other"];
 const g_strBanReasonConfigurationPath = `${CONFIG_ROOT}/server-administration/BanReasons.json`;
@@ -44,6 +51,7 @@ const g_ConfigurationFilePattern = /^[a-z0-9_-]+\.cfg$/i;
 const g_ConVarNamePattern = /^[a-z0-9_]+$/i;
 const g_setConsoleOnlyConVars = new Set(["sjs_show_activity"]);
 const g_setServerConfigurationConVars = new Set(["servercfgfile", "lservercfgfile"]);
+
 const g_mapAdminCategories = new Map([
 	["ban", "Player bans"],
 	["kick", "Remove a player"],
@@ -54,6 +62,7 @@ const g_mapAdminCategories = new Map([
 	["config", "Server configuration"],
 	["admin", "Player information"],
 ]);
+
 const g_mapAdminActionLabels = new Map([
 	["ban", "Ban a player"],
 	["kick", "Kick a player"],
@@ -86,6 +95,7 @@ const g_mapAdminActionLabels = new Map([
 	["execcfg", "Run a server configuration"],
 	["reloadadmins", "Reload administrator permissions"],
 ]);
+
 const g_mapCommunicationLabels = new Map([
 	["gag", "Block text chat"],
 	["ungag", "Restore text chat"],
@@ -94,6 +104,7 @@ const g_mapCommunicationLabels = new Map([
 	["silence", "Block text and voice"],
 	["unsilence", "Restore text and voice"],
 ]);
+
 const g_mapCommunicationKeys = new Map([
 	["gag", "BlockText"],
 	["ungag", "RestoreText"],
@@ -102,6 +113,7 @@ const g_mapCommunicationKeys = new Map([
 	["silence", "BlockBoth"],
 	["unsilence", "RestoreBoth"],
 ]);
+
 const g_mapAdminPhraseKeys = new Map([
 	["ban", "Ban"],
 	["kick", "Kick"],
@@ -134,6 +146,7 @@ const g_mapAdminPhraseKeys = new Map([
 	["execcfg", "RunConfig"],
 	["reloadadmins", "ReloadAdmins"],
 ]);
+
 const g_mapAdminCategoryKeys = new Map([
 	["ban", "Ban"],
 	["kick", "Kick"],
@@ -146,9 +159,22 @@ const g_mapAdminCategoryKeys = new Map([
 ]);
 
 const g_mapPlayerActionPresets = new Map([
-	["gravity", [["Very high (4×)", "4"], ["High (2×)", "2"], ["Normal (1×)", "1"], ["Low (0.5×)", "0.5"], ["Very low (0.1×)", "0.1"]]],
-	["blind", [["Fully blind", "255"], ["Partially blind", "240"], ["Clear blindness", "0"]]],
+	["gravity", [
+		["Very high (4×)", "4"],
+		["High (2×)", "2"],
+		["Normal (1×)", "1"],
+		["Low (0.5×)", "0.5"],
+		["Very low (0.1×)", "0.1"],
+	]],
+	["blind", [
+		["Fully blind", "255"],
+		["Partially blind", "240"],
+		["Clear blindness", "0"],
+	]],
 ]);
+
+let g_DateTimeFormat = null;
+let g_TimeAdjustment = null;
 let g_PendingMapChange = null;
 let g_ReadRotationMaps = null;
 let g_RecoverNextMap = null;
@@ -165,6 +191,7 @@ function GetAdminCategoryText(unClientIndex, strCategory) {
 function CloseAdminMenu(unClientIndex) {
 	const Menu = g_mapAdminMenus.get(unClientIndex);
 	g_mapAdminMenus.delete(unClientIndex);
+
 	Menu?.CloseMenu(unClientIndex);
 }
 
@@ -193,7 +220,7 @@ function CancelMapChange() {
 	g_PendingMapChange = null;
 
 	if (PendingMapChange) {
-		PendingMapChange.DisposeTickDelay();
+		PendingMapChange.DisposeDelay();
 	}
 }
 
@@ -240,7 +267,8 @@ function FindAuthorizedConVar(unClientIndex, strName) {
 function ApplyConVarChange(unClientIndex, strName, ConVar, Change, strActivity, strFailure) {
 	const strNormalizedName = strName.toLowerCase();
 	const nFlags = ConVar.Flags;
-	const bCanAnnounce = Number.isInteger(nFlags) && Number.isInteger(PROTECTED) && !IsProtectedConVar(strNormalizedName, nFlags) && !g_setConsoleOnlyConVars.has(strNormalizedName);
+	const bCanAnnounce = Number.isInteger(nFlags) && Number.isInteger(PROTECTED)
+		&& !IsProtectedConVar(strNormalizedName, nFlags) && !g_setConsoleOnlyConVars.has(strNormalizedName);
 	const strBefore = bCanAnnounce ? ConVar.Value : null;
 	const Author = bCanAnnounce ? GetMessageAuthor(unClientIndex) : null;
 
@@ -254,18 +282,18 @@ function ApplyConVarChange(unClientIndex, strName, ConVar, Change, strActivity, 
 }
 
 function HandleConVarCommand(unClientIndex, vecArguments) {
-	const [strName, ...vecValue] = vecArguments;
+	const [strName, ...vecValueParts] = vecArguments;
 	const strNormalizedName = strName?.toLowerCase();
 	if (strNormalizedName === "protect") {
 		if (unClientIndex !== 0) {
 			throw CommandFailure("ConsoleOnly", "ConVar protection can only be configured from the server console.");
 		}
 
-		if (vecValue.length !== 1) {
+		if (vecValueParts.length !== 1) {
 			throw CommandUsage("sjs_cvar protect <cvar>.");
 		}
 
-		const [strConVarName] = vecValue;
+		const [strConVarName] = vecValueParts;
 		RequireConVar(strConVarName);
 		g_setConsoleOnlyConVars.add(strConVarName.toLowerCase());
 
@@ -274,8 +302,8 @@ function HandleConVarCommand(unClientIndex, vecArguments) {
 
 	const ConVar = FindAuthorizedConVar(unClientIndex, strName);
 
-	if (vecValue.length > 0) {
-		const strValue = vecValue.join(" ");
+	if (vecValueParts.length > 0) {
+		const strValue = vecValueParts.join(" ");
 		if (g_setServerConfigurationConVars.has(strNormalizedName)) {
 			if (!HasPermission(unClientIndex, "config")) {
 				throw CommandFailure("RequiresPermission", "Changing this ConVar requires {Permission}.", { Permission: "sourcejs.config" });
@@ -329,14 +357,15 @@ function ChangeMap(unClientIndex, vecArguments, strReason = "Admin command", unD
 
 	CancelMapChange();
 
-	const Delay = new TickDelay(unDelaySeconds, () => {
-		if (g_PendingMapChange !== Delay) {
+	const DelayTimer = new Delay(unDelaySeconds, () => {
+		if (g_PendingMapChange !== DelayTimer) {
 			return;
 		}
 
 		g_PendingMapChange = null;
 
-		if ((unClientIndex !== 0) && ((GetUserIDFromIndex(unClientIndex) !== unInitiatorUserID) || !HasPermission(unClientIndex, "map"))) {
+		if ((unClientIndex !== 0)
+			&& ((GetUserIDFromIndex(unClientIndex) !== unInitiatorUserID) || !HasPermission(unClientIndex, "map"))) {
 			Broadcast(Phrase("MapChangePermissionLost", "Map change cancelled: its initiator no longer has permission."));
 			return;
 		}
@@ -353,7 +382,7 @@ function ChangeMap(unClientIndex, vecArguments, strReason = "Admin command", unD
 		Broadcast(Phrase("MapChangeFailed", "The server did not accept the map change to {Map}.", { Map: strMapName }));
 	}, [], true);
 
-	g_PendingMapChange = Delay;
+	g_PendingMapChange = DelayTimer;
 
 	return Phrase("ChangingMap", "Changing map to {Map} in {Seconds} seconds.", { Map: strMapName, Seconds: unDelaySeconds });
 }
@@ -408,7 +437,9 @@ function ReadConfigurationMenu() {
 	const setFiles = new Set();
 
 	for (const Entry of vecEntries) {
-		if (!Entry || (typeof Entry.File !== "string") || !g_ConfigurationFilePattern.test(Entry.File) || (typeof Entry.Label !== "string") || !Entry.Label.trim() || (Entry.Label.length > unMaximumLabelLength) || /[\x00-\x1F\x7F]/.test(Entry.Label) || setFiles.has(Entry.File.toLowerCase())) {
+		if (!Entry || (typeof Entry.File !== "string") || !g_ConfigurationFilePattern.test(Entry.File)
+			|| (typeof Entry.Label !== "string") || !Entry.Label.trim() || (Entry.Label.length > unMaximumLabelLength)
+			|| /[\x00-\x1F\x7F]/.test(Entry.Label) || setFiles.has(Entry.File.toLowerCase())) {
 			throw CommandFailure("InvalidInput", "Configurations.json entries need a unique .cfg basename and a single-line label.");
 		}
 
@@ -473,9 +504,12 @@ function ShowHelp(unClientIndex, vecArguments, bChat = false) {
 		throw CommandFailure("HelpPageRange", "Help page must be in 1..{Maximum}.", { Maximum: unPageCount });
 	}
 
-	const unStart = (unPage - 1) * unPageSize;
-	const vecPage = vecEntries.slice(unStart, unStart + unPageSize);
-	const vecLines = [Phrase("HelpPage", "Commands (page {Page}/{Total}):", { Page: unPage, Total: unPageCount }), ...vecPage.map((Entry, unIndex) => FormatCommandRow(Entry, unStart + unIndex + 1))];
+	const unStartIndex = (unPage - 1) * unPageSize;
+	const vecPage = vecEntries.slice(unStartIndex, unStartIndex + unPageSize);
+	const vecLines = [
+		Phrase("HelpPage", "Commands (page {Page}/{Total}):", { Page: unPage, Total: unPageCount }),
+		...vecPage.map((Entry, unIndex) => FormatCommandRow(Entry, unStartIndex + unIndex + 1)),
+	];
 
 	if (vecPage.length === 0) {
 		vecLines.push(Phrase("NoMatchingCommands", "No matching commands found."));
@@ -505,7 +539,8 @@ function CanUseAdminMenu(unClientIndex, unUserID, strPermission) {
 }
 
 function CanUsePlayerMenuAction(unClientIndex, unUserID, Entry) {
-	return (GetUserIDFromIndex(unClientIndex) === unUserID) && HasPermission(unClientIndex, "admin") && (GetCommandAccessError(unClientIndex, Entry) === null) && ((Entry.Name !== "blind") || IsBlindAvailable());
+	return (GetUserIDFromIndex(unClientIndex) === unUserID) && HasPermission(unClientIndex, "admin")
+		&& (GetCommandAccessError(unClientIndex, Entry) === null) && ((Entry.Name !== "blind") || IsBlindAvailable());
 }
 
 function RequiresLiveMenuTarget(Entry) {
@@ -547,7 +582,9 @@ function ReadBanReasons() {
 	}
 
 	const vecReasons = JSON.parse(strConfiguration);
-	if (!Array.isArray(vecReasons) || (vecReasons.length > unMaximumReasonCount) || vecReasons.some((strReason) => (typeof strReason !== "string") || !strReason.trim() || (strReason.length > unMaximumReasonLength) || /[\x00-\x1F\x7F]/.test(strReason))) {
+	if (!Array.isArray(vecReasons) || (vecReasons.length > unMaximumReasonCount)
+		|| vecReasons.some((strReason) => (typeof strReason !== "string") || !strReason.trim()
+			|| (strReason.length > unMaximumReasonLength) || /[\x00-\x1F\x7F]/.test(strReason))) {
 		throw CommandFailure("InvalidInput", `BanReasons.json must contain an array of up to ${unMaximumReasonCount} single-line reasons, each 1–${unMaximumReasonLength} characters.`);
 	}
 
@@ -583,6 +620,7 @@ function FitAdminRadioMenu(Menu, unClientIndex) {
 		Menu.ItemsPerPage = unItemsPerPage;
 		const unPageCount = Menu.GetMenuPageCount();
 		let bFits = true;
+
 		for (let unPageIndex = 0; unPageIndex < unPageCount; unPageIndex += 1) {
 			const { MenuMessage: strMenuMessage } = Menu.BuildMenuRenderData(unClientIndex, unPageIndex);
 			if (GetAdminRadioByteCount(strMenuMessage) > unMaximumPageByteCount) {
@@ -653,16 +691,31 @@ function SendAdminNavigationMenu(unClientIndex, strTitle, vecOptions, SelectCall
 	CloseAdminMenu(unClientIndex);
 	g_mapAdminMenus.set(unClientIndex, Menu);
 
+	const vecFailures = [];
 	let bSent = false;
 	try {
 		bSent = GetPlayerMenuQueue(unClientIndex).SendMenu(Menu);
+	} catch (Failure) {
+		vecFailures.push(Failure);
+	}
 
-		return bSent;
-	} finally {
-		if (!bSent && (g_mapAdminMenus.get(unClientIndex) === Menu)) {
+	if (!bSent && (g_mapAdminMenus.get(unClientIndex) === Menu)) {
+		try {
 			CloseAdminMenu(unClientIndex);
+		} catch (Failure) {
+			vecFailures.push(Failure);
 		}
 	}
+
+	if (vecFailures.length === 1) {
+		throw vecFailures[0];
+	}
+
+	if (vecFailures.length > 1) {
+		throw new AggregateError(vecFailures, "Administration menu delivery and cleanup failed.");
+	}
+
+	return bSent;
 }
 
 function FormatPlayerAccess(Target, unRecipientIndex = null) {
@@ -717,8 +770,15 @@ function ShowBanReasonMenu(unClientIndex, unInitiatorUserID, Entry, unUserID, st
 		}
 	}
 
-	const vecReasons = vecBanReasons.map((strReason) => ({ Text: Translate(unClientIndex, GetBuiltInBanReasonKey(vecBanReasons, strReason), strReason), Value: strReason }));
-	const vecOptions = [{ Text: Translate(unClientIndex, "CustomReason", "Custom reason (type in chat)"), Value: "" }, ...vecReasons, { Text: "Back to durations", Value: null }];
+	const vecReasons = vecBanReasons.map((strReason) => ({
+		Text: Translate(unClientIndex, GetBuiltInBanReasonKey(vecBanReasons, strReason), strReason),
+		Value: strReason,
+	}));
+	const vecOptions = [
+		{ Text: Translate(unClientIndex, "CustomReason", "Custom reason (type in chat)"), Value: "" },
+		...vecReasons,
+		{ Text: "Back to durations", Value: null },
+	];
 
 	if (!SendAdminNavigationMenu(unClientIndex, Translate(unClientIndex, "BanReason", "Ban reason: {Player}", { Player: Target.Name }), vecOptions, SelectReason)) {
 		Reply(unClientIndex, FormatCommand(Entry));
@@ -767,7 +827,12 @@ function ShowSlapDamageMenu(unClientIndex, unInitiatorUserID, Entry, ShowCategor
 		}
 	};
 
-	const vecOptions = g_vecSlapDamage.map((strDamage) => ({ Text: (strDamage === "0") ? Translate(unClientIndex, "PushOnly", "No damage (push only)") : Translate(unClientIndex, "Damage", "{Count} damage", { Count: strDamage }), Value: strDamage }));
+	const vecOptions = g_vecSlapDamage.map((strDamage) => ({
+		Text: (strDamage === "0")
+			? Translate(unClientIndex, "PushOnly", "No damage (push only)")
+			: Translate(unClientIndex, "Damage", "{Count} damage", { Count: strDamage }),
+		Value: strDamage,
+	}));
 	vecOptions.push({ Text: "Back to actions", Value: null });
 
 	if (!SendAdminNavigationMenu(unClientIndex, Translate(unClientIndex, "SlapDamage", "Slap damage"), vecOptions, SelectCallback)) {
@@ -779,6 +844,7 @@ function ShowCommunicationActionMenu(unClientIndex, unInitiatorUserID, Entry, un
 	const Target = RequireMenuTarget(unClientIndex, Entry, unTargetUserID);
 	const { Gagged: bGagged, Muted: bMuted } = GetCommunicationState(Target);
 	const vecActions = [bMuted ? "unmute" : "mute", bGagged ? "ungag" : "gag", (bMuted && bGagged) ? "unsilence" : "silence"];
+
 	const SelectCallback = (unReceiverIndex, strAction) => {
 		if ((unReceiverIndex !== unClientIndex) || !CanUseAdminMenu(unClientIndex, unInitiatorUserID, "chat")) {
 			return;
@@ -807,10 +873,14 @@ function ShowCommunicationActionMenu(unClientIndex, unInitiatorUserID, Entry, un
 		ShowPlayers();
 	};
 
-	const vecOptions = vecActions.map((strAction) => ({ Text: Translate(unClientIndex, g_mapCommunicationKeys.get(strAction), g_mapCommunicationLabels.get(strAction)), Value: strAction }));
+	const vecOptions = vecActions.map((strAction) => ({
+		Text: Translate(unClientIndex, g_mapCommunicationKeys.get(strAction), g_mapCommunicationLabels.get(strAction)),
+		Value: strAction,
+	}));
 	vecOptions.push({ Text: "Back to players", Value: null });
 
-	if (!SendAdminNavigationMenu(unClientIndex, LabelValue("Moderation", Target.Name, `Communication: ${Target.Name}`)(unClientIndex), vecOptions, SelectCallback)) {
+	const strTitle = LabelValue("Moderation", Target.Name, `Communication: ${Target.Name}`)(unClientIndex);
+	if (!SendAdminNavigationMenu(unClientIndex, strTitle, vecOptions, SelectCallback)) {
 		Reply(unClientIndex, FormatCommand(Entry));
 	}
 }
@@ -830,7 +900,10 @@ function ShowPlayerActionMenu(unClientIndex, unInitiatorUserID, Entry, ShowCateg
 
 	const bLiveTargetsOnly = RequiresLiveMenuTarget(Entry);
 	const bHumansOnly = RequiresHumanMenuTarget(Entry);
-	const vecPlayers = GetAllPlayers().filter((Target) => Target.Connected && (!bHumansOnly || !Target.FakeClient) && (!bLiveTargetsOnly || !Target.Dead) && ((Target.Index === unClientIndex) || Target.FakeClient || !HasPermission(Target.Index, "immunity") || HasPermission(unClientIndex, "targetimmune")));
+	const vecPlayers = GetAllPlayers().filter((Target) => Target.Connected
+		&& (!bHumansOnly || !Target.FakeClient) && (!bLiveTargetsOnly || !Target.Dead)
+		&& ((Target.Index === unClientIndex) || Target.FakeClient
+			|| !HasPermission(Target.Index, "immunity") || HasPermission(unClientIndex, "targetimmune")));
 	if (vecPlayers.length === 0) {
 		Reply(unClientIndex, Phrase("NoEligiblePlayers", "There are no eligible players."));
 
@@ -881,7 +954,8 @@ function ShowPlayerActionMenu(unClientIndex, unInitiatorUserID, Entry, ShowCateg
 		if (!vecPresets) {
 			ExecutePlayerMenuAction(unClientIndex, Entry, unUserID, (strSlapDamage === null) ? [] : [strSlapDamage]);
 
-			if (g_setLivePlayerActions.has(Entry.Name) || (Entry.Name === "rename") || ((Entry.Name === "kick") && (unUserID !== unInitiatorUserID))) {
+			if (g_setLivePlayerActions.has(Entry.Name) || (Entry.Name === "rename")
+				|| ((Entry.Name === "kick") && (unUserID !== unInitiatorUserID))) {
 				ShowPlayers();
 			}
 
@@ -900,7 +974,9 @@ function ShowPlayerActionMenu(unClientIndex, unInitiatorUserID, Entry, ShowCateg
 
 		try {
 			const vecOptions = vecPresets.map(([strText, strValue], unIndex) => {
-				const strKey = (Entry.Name === "gravity") ? ["VeryHigh", "High", "Normal", "Low", "VeryLow"][unIndex] : ["FullyBlind", "PartlyBlind", "ClearBlind"][unIndex];
+				const strKey = (Entry.Name === "gravity")
+					? ["VeryHigh", "High", "Normal", "Low", "VeryLow"][unIndex]
+					: ["FullyBlind", "PartlyBlind", "ClearBlind"][unIndex];
 				const strLabel = Translate(unClientIndex, strKey, "");
 
 				return { Text: strLabel ? ((Entry.Name === "gravity") ? `${strLabel} (${strValue}×)` : strLabel) : strText, Value: strValue };
@@ -963,7 +1039,9 @@ function RunKickCommand(unClientIndex, vecArguments, bChat) {
 }
 
 function ShowConfigurationMenu(unClientIndex, unInitiatorUserID, Entry, GoBack) {
-	const vecOptions = ReadConfigurationMenu().filter(({ File: strFile }) => DoesFileExist(`cfg/${strFile}`)).map(({ File: strFile, Label: strLabel }) => ({ Text: strLabel, Value: strFile }));
+	const vecOptions = ReadConfigurationMenu()
+		.filter(({ File: strFile }) => DoesFileExist(`cfg/${strFile}`))
+		.map(({ File: strFile, Label: strLabel }) => ({ Text: strLabel, Value: strFile }));
 	if (vecOptions.length === 0) {
 		Reply(unClientIndex, Phrase("ConfigMenuEmpty", "No config files are available in the menu. Configure Configurations.json or use sjs_execcfg."));
 		GoBack();
@@ -1003,8 +1081,8 @@ function ShowAdminMenu(unClientIndex) {
 		return ShowHelp(unClientIndex, []);
 	}
 
-	const vecOptions = Array.from(g_mapAdminCategories.keys()).filter((strPermission) => HasPermission(unClientIndex, strPermission));
-	if (vecOptions.length === 0) {
+	const vecCategoryPermissions = Array.from(g_mapAdminCategories.keys()).filter((strPermission) => HasPermission(unClientIndex, strPermission));
+	if (vecCategoryPermissions.length === 0) {
 		return ShowHelp(unClientIndex, []);
 	}
 
@@ -1132,8 +1210,9 @@ function ShowAdminMenu(unClientIndex) {
 	}
 
 	try {
-		const vecCategories = vecOptions.map((strPermission) => ({ Text: GetAdminCategoryText(unClientIndex, strPermission), Value: strPermission }));
-		if (SendAdminNavigationMenu(unClientIndex, Translate(unClientIndex, "Administration", "SourceJS administration"), vecCategories, ShowCategory, "Choose a category to manage the server.")) {
+		const vecCategories = vecCategoryPermissions.map((strPermission) => ({ Text: GetAdminCategoryText(unClientIndex, strPermission), Value: strPermission }));
+		const strTitle = Translate(unClientIndex, "Administration", "SourceJS administration");
+		if (SendAdminNavigationMenu(unClientIndex, strTitle, vecCategories, ShowCategory, "Choose a category to manage the server.")) {
 			return Phrase("SelectOption", "Choose a category to view its actions.");
 		}
 	} catch {
@@ -1173,6 +1252,7 @@ function ShowMessageOfTheDay(unClientIndex) {
 function ShowServerClock() {
 	const unMillisecondsPerSecond = 1_000;
 	const unHoursPerHalfDay = 12;
+
 	const strFormat = g_DateTimeFormat.Value || g_strDefaultDateTimeFormat;
 	if (/[\x00-\x1F\x7F]/.test(strFormat)) {
 		throw CommandFailure("InvalidInput", "sjs_datetime_format must be a single line without control characters.");
@@ -1233,7 +1313,8 @@ function ReloadAdministrators(unClientIndex, vecArguments, bChat = false) {
 
 	Reply(unClientIndex, Phrase("AuthReloaded", "Authorization configuration read."), bChat);
 	RunSQLAuthorizationRequest(null, (Failure) => {
-		if ((unClientIndex !== 0) && !GetAllPlayers().some((Player) => Player.Connected && (Player.Index === unClientIndex) && (Player.UserID === unUserID))) {
+		if ((unClientIndex !== 0)
+			&& !GetAllPlayers().some((Player) => Player.Connected && (Player.Index === unClientIndex) && (Player.UserID === unUserID))) {
 			return;
 		}
 
@@ -1259,6 +1340,7 @@ function RegisterServerCommands(ReadRotationMaps, RecoverNextMap) {
 	DefineCommand("execcfg", "config", "<filename.cfg>", ExecuteConfiguration);
 	DefineCommand("rcon", "rcon", "<command> [arguments]", ExecuteConsoleCommand);
 	DefineCommand("reloadadmins", "config", "", ReloadAdministrators);
+
 	DefineCommand("ff", null, "", ShowFriendlyFireStatus);
 	DefineCommand("motd", null, "", ShowMessageOfTheDay, false, null, "The message-of-the-day panel is available in game only.");
 	DefineCommand("currentmap", null, "", () => {
@@ -1269,4 +1351,12 @@ function RegisterServerCommands(ReadRotationMaps, RecoverNextMap) {
 	DefineCommand("thetime", null, "", ShowServerClock);
 }
 
-module.exports = { CloseAdminMenu, CloseAdminMenus, HasPendingMapChange, CancelMapChange, RequireMapName, ChangeMap, RegisterServerCommands };
+module.exports = {
+	CloseAdminMenu,
+	CloseAdminMenus,
+	HasPendingMapChange,
+	CancelMapChange,
+	RequireMapName,
+	ChangeMap,
+	RegisterServerCommands,
+};

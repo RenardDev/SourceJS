@@ -1,10 +1,10 @@
 # `require("engines/precache")`
 
-> Warning: this page documents direct engine precache calls and managed JavaScript resources that repeat precaching on map events. Native indexes and download tables remain map-dependent. Read the table of contents and the lifecycle and download sections before generating plugin code.
+> Use the table of contents to review one section at a time. Read [Managed resource lifecycle](#managed-resource-lifecycle) and [Download ownership](#download-ownership) before using resource classes.
 
-`engines/precache` exposes the selected Source 1 SDK's model, generic-file, decal, and sound precache operations. Its managed JavaScript classes attempt precaching during construction when the engine reports a nonempty map name, then register for later `server_spawn` events and optionally create a `Downloadables` collection. Construction and later event handling can fail; a nonempty map name does not prove every required engine service is ready. Their `Unload()` method unregisters the event listener and disposes the optional collection; ensure the plugin lifecycle invokes it.
+`engines/precache` exposes model, generic-file, decal, and sound precaching for the selected Source 1 SDK. Managed resource classes attempt precaching at construction when the engine reports a non-empty map name. They also register for later `server_spawn` events and can create a `Downloadables` collection. Precache indices and download tables depend on the map.
 
-Precache operations do not install files on the server. Referenced custom files must already be available through the game's resource search paths before precaching; adding a download-table entry does not supply missing server files.
+Place custom files in the game's resource search paths before precaching or adding download-table entries.
 
 ## Table of contents
 
@@ -23,22 +23,22 @@ Precache operations do not install files on the server. Referenced custom files 
 
 ## Location and purpose
 
-[`packages/sourcejs/engines/precache.js`](../../packages/sourcejs/engines/precache.js) builds the public managed-resource layer over the native `engines/precache` module installed by [`src/sourcejs/modules/ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp). The package coordinates native precache calls with [`events/manager`](events-manager.md), [`stringtables`](stringtables.md), and [`engines/server`](engines-server.md).
+The managed layer combines native precaching with map events, string tables, and server state. See the [JavaScript entry point](../../packages/sourcejs/engines/precache.js), [native binding](../../src/sourcejs/modules/ModuleBindings.cpp), [events](events-manager.md), [string tables](stringtables.md), and [server state](engines-server.md).
 
-Use direct functions for one call inside a lifecycle the plugin already owns. Use managed resource classes to repeat the call on subsequent `server_spawn` events and optionally manage a download-table entry. Arrange for `Unload()` during plugin cleanup; it attempts listener removal before disposing the download collection and still attempts disposal if removal throws.
+Use direct functions for a single call within a plugin's own lifecycle. Use managed resource classes to repeat precaching on future `server_spawn` events and optionally manage a download-table entry. Call `Unload()` during plugin cleanup. It attempts listener removal first and attempts disposal of the download collection even if removal throws.
 
-Native calls, managed construction, map-event handling, index lookup and cleanup run synchronously in the initialized JavaScript/server-game-thread context. They do not schedule IO-worker requests; do not move engine or string-table operations onto an IO worker.
+Run all resource operations synchronously on the game thread after server initialization.
 
 ## Import and native availability
 
 ```js
-const g_Precache = require("engines/precache");
-console.log(Object.keys(g_Precache).sort());
+const Precache = require("engines/precache");
+console.log(Object.keys(Precache).sort());
 ```
 
-Successful native module installation registers all four direct functions; an export's presence does not prove that it can run. Model, generic-file, and decal calls require `IVEngineServer`; sound calls require compiled `SOURCEJS_HAS_ENGINE_SOUND` support and an available `IEngineSound`. Calls throw JavaScript errors when the required interface or sound support is unavailable. The sound callback is shared with `engines/sound`, so its diagnostics use that module name. JavaScript wrappers supply default boolean arguments and forward native results without synthesizing success or fallback values.
+Native module installation registers all four direct functions. Model, generic-file, and decal calls require `IVEngineServer`. Sound calls require compiled `SOURCEJS_HAS_ENGINE_SOUND` support and an available `IEngineSound`. Missing interfaces or sound support cause JavaScript errors. The shared sound callback reports diagnostics under `engines/sound`.
 
-The exact export set is:
+The module exposes these exports.
 
 | Export | Kind |
 | --- | --- |
@@ -56,11 +56,11 @@ The exact export set is:
 | `PrecacheDecal(strDecalName, bPreload = false)` | `number` | Calls `IVEngineServer::PrecacheDecal` and returns its native integer result unchanged, without converting an engine failure sentinel into an exception. |
 | `PrecacheSound(strSample, bPreload = false, bUISound = false)` | `boolean` | Returns the result of `IEngineSound::PrecacheSound`, including `false`; it is not a sound-table index. With `SOURCEJS_OLD_CONSOLE_API`, `bUISound` is validated but not passed to the SDK's two-argument call. Otherwise all three arguments are passed. |
 
-Paths, decal names, and sound samples must be strings whose converted UTF-8 prefix before the first NUL is nonempty. The current native conversion truncates at embedded NUL rather than rejecting it; reject NUL in plugin input to avoid precaching a different name than intended. Optional flags must be primitive booleans when supplied; `null`, numbers, strings, and Boolean objects are rejected. Omission or `undefined` selects `false`.
+Pass non-empty strings without NUL for paths, decal names, and sound samples. Native conversion reads the UTF-8 prefix before the first NUL and rejects an empty prefix. An omitted or `undefined` flag uses `false`. Any other flag value must be a primitive boolean.
 
-Model, generic-file, and decal callbacks translate C++ preparation, interface lookup, dispatch, and result-construction failures into operation-specific JavaScript errors. The diagnostic module name is `engines/precache`, including calls forwarded through `engines`. This boundary does not undo precaching that already reached the engine; ordinary native integer failure sentinels remain unchanged.
+Model, generic-file, and decal callbacks translate C++ failures into JavaScript errors under `engines/precache`, including calls through `engines`. Earlier precaching can remain in effect after a later error. Native integer failure values are returned unchanged.
 
-The paths below are illustrative, not guaranteed assets in every Source game. Verify them against the selected game and invoke the example only during a valid precache lifecycle phase. The bundled TF2 and L4D2 SDK headers document model indexes as one-based, with zero indicating failure, while generic and decal indexes are zero-based. The calls are sequential, not transactional: an exception or later failure does not undo earlier precaching.
+Use assets available in the selected game and run the example during its precaching window. The bundled TF2 and L4D2 SDK headers document one-based model indices with zero indicating failure and zero-based generic and decal indices. The calls run sequentially.
 
 ```js
 const { PrecacheModel, PrecacheGeneric, PrecacheDecal, PrecacheSound } = require("engines/precache");
@@ -72,7 +72,7 @@ function PrecacheSelectedGameResources() {
 	const bSoundReady = PrecacheSound("ui/buttonclick.wav", true, true);
 
 	if ((nModelIndex <= 0) || (nGenericIndex < 0) || (nDecalIndex < 0) || !bSoundReady) {
-		throw new Error("One or more selected-game resources could not be precached.");
+		throw new Error(`Selected-game precache failed ModelIndex=${nModelIndex} GenericIndex=${nGenericIndex} DecalIndex=${nDecalIndex} SoundReady=${bSoundReady}`);
 	}
 
 	console.log({
@@ -86,36 +86,36 @@ function PrecacheSelectedGameResources() {
 PrecacheSelectedGameResources();
 ```
 
-After successful interface and argument validation, each direct function performs one engine precache call. The wrappers do not register a map listener, add a download-table entry, or remove anything during plugin unload. Use them inside a known map lifecycle callback when the plugin owns that lifecycle itself.
+Each direct function makes one engine precache call after interface and argument validation. The caller manages map listeners, download entries, and any plugin cleanup.
 
 ## Managed resource lifecycle
 
-The concrete resource classes inherit this constructor shape (shown with `ModelPrecacheResource`); option keys use PascalCase:
+The concrete resource classes inherit the constructor shown here for `ModelPrecacheResource`.
 
 ```text
 new ModelPrecacheResource(strResourcePath, { Preload: false, Download: false, UISound: false });
 ```
 
-All three options are optional strict booleans. An absent own property defaults to `false`; an explicitly supplied `undefined` or `null` is rejected, unlike omitted/`undefined` positional flags in direct calls. The options value must be a non-null, non-array object. An omitted or `undefined` options argument uses an empty object.
+`Options` must be a non-null, non-array object. Omission or `undefined` for the whole argument uses an empty object. Absent own properties default to `false`. A supplied own property must be a primitive boolean, so `undefined` and `null` throw.
 
-The base constructor checks only that `strResourcePath` is a nonempty string; it does not reject embedded NUL or normalize the stored path. Supply NUL-free reviewed resource names. Native calls use the UTF-8 prefix before NUL, while `GetPrecacheIndex()` still searches the unchanged `GetPrecacheTableValue()` text; a successful native call does not prove that those names match.
+The constructor requires a non-empty `strResourcePath` and stores it as supplied. Use names without NUL. Native precache calls use the UTF-8 prefix before NUL, while `GetPrecacheIndex()` searches the full text returned by `GetPrecacheTableValue()`.
 
 | Option | Effect |
 | --- | --- |
 | `Preload` | Passes the preload flag to the native precache call. |
-| `Download` | Creates a `Downloadables` collection and calls `Add(GetDownloadPath())` after listener registration. The constructor does not check the `Add()` return value; thrown errors enter its cleanup path. |
-| `UISound` | `SoundPrecacheResource` forwards this flag to the sound wrapper; other classes preserve the field but do not pass it to their native call. The native old-console branch validates but ignores it. |
+| `Download` | Enables `Downloadables` collection creation and registration of the resource's download path. |
+| `UISound` | `SoundPrecacheResource` passes this flag to the sound wrapper. The old-console branch validates it and calls the SDK without the flag. |
 
-After validating the resource path/options and initializing its state, construction enters a guarded setup sequence:
+After validating the resource path and options, the constructor runs this setup sequence.
 
-1. Read the live `engines/server.GetGlobalVariables().MapName`.
-2. If the reported map name is nonempty, call the concrete `Precache()` method immediately. Its return value is not checked by the base constructor.
+1. Read `engines/server.GetGlobalVariables().MapName` and require a string.
+2. If the map name is non-empty, call the concrete `Precache()` immediately. The constructor ignores its return value.
 3. Register one `server_spawn` callback.
-4. If `Download` is enabled, create a `Downloadables` collection and call `Add(GetDownloadPath())`. The return value of `Add()` is not checked.
+4. If `Download` is enabled, create a `Downloadables` collection and call `Add(GetDownloadPath())`. The constructor ignores its return value.
 
-If a guarded setup phase throws, construction calls `Unload()` and rethrows the original value unchanged when cleanup returns normally. If cleanup also throws, construction throws `AggregateError([SetupError, CleanupError], ...)`, preserving both failures in that order, including falsy thrown values. When both cleanup operations fail, `CleanupError` is itself an `AggregateError` containing the listener-removal and collection-disposal failures in order. This does not undo native precaching. Validation failures before the guarded sequence do not call `Unload()`.
+If setup throws, the constructor calls `Unload()`. When cleanup succeeds, the original thrown value propagates unchanged. When cleanup throws, `AggregateError([SetupError, CleanupError], ...)` preserves both values, including falsy ones. If both cleanup operations fail, the nested error contains listener removal first and collection disposal second. Earlier native precaching can remain in effect. Path and option validation occurs before this cleanup sequence.
 
-The class can defer precaching while `MapName` is empty, provided global-state lookup and event registration are available. This is a map-name check, not a main-menu detector. A later `server_spawn` callback attempts precaching. The runtime invokes the case-sensitive SourceJS-owned lifecycle key `Unload`; no lowercase alias is installed:
+An empty `MapName` defers the first attempt to `server_spawn`, provided global-state lookup and registration succeed. Export the case-sensitive plugin lifecycle key `Unload` to clean up the resource.
 
 ```js
 const { ModelPrecacheResource } = require("engines/precache");
@@ -131,16 +131,16 @@ try {
 	if (GetGlobalVariables().MapName.length === 0) {
 		console.log("The model is scheduled for a precache attempt on server_spawn.");
 	}
-} catch (ErrorValue) {
+} catch (SetupError) {
 	try {
 		if (!UnloadPlugin()) {
 			throw new Error("Model resource cleanup returned failure.");
 		}
 	} catch (CleanupError) {
-		throw new AggregateError([ErrorValue, CleanupError], "Model resource setup and cleanup failed.");
+		throw new AggregateError([SetupError, CleanupError], "Model resource setup and cleanup failed.");
 	}
 
-	throw ErrorValue;
+	throw SetupError;
 }
 
 module.exports = {
@@ -148,46 +148,46 @@ module.exports = {
 };
 ```
 
-The resource does not unregister its callback on a map transition. While that listener remains active, each delivered `server_spawn` calls `OnServerSpawn(GameEvent)`, whose base implementation returns `Precache(GameEvent)`. This is an attempt, not a guarantee of a usable index or successful resource load. `Unload()` stops subsequent calls only when listener removal succeeds.
+The listener stays registered across map transitions. Each delivered `server_spawn` calls `OnServerSpawn(GameEvent)`, whose base implementation returns `Precache(GameEvent)`. Check whether the precache produced a usable index before using it. Successful listener removal in `Unload()` stops future callbacks.
 
 ## PrecacheResourceBase
 
-`PrecacheResourceBase` is abstract by convention: its `GetPrecacheTableName()` and `Precache()` methods throw unless overridden. JavaScript permits base-class construction when immediate precaching is skipped, but later use can then fail. Instantiate `ModelPrecacheResource`, `GenericPrecacheResource`, `DecalPrecacheResource`, or `SoundPrecacheResource`, or derive a class implementing both methods. The base constructor can call the overridden `Precache()` before the derived constructor has initialized its own fields.
+`PrecacheResourceBase` provides throwing implementations of `GetPrecacheTableName()` and `Precache()`. Construct one of the concrete classes or override both methods in a subclass. The base constructor can call the override before the derived constructor initializes its own fields.
 
 ### Live fields and getters
 
 | Member | Type | Meaning |
 | --- | --- | --- |
-| `ResourcePath` | `string` | Initialized from the engine resource path or decal name; ordinary writable state, not an immutable snapshot. |
+| `ResourcePath` | `string` | Writable instance field initialized with the supplied resource path or decal name. |
 | `Preload` | `boolean` | Flag passed to the concrete native precache call. |
-| `Download` | `boolean` | Constructor option requesting a download collection; not proof that the current table contains an entry. Changing it later does not create or dispose a collection. |
+| `Download` | `boolean` | Constructor option that requests a download collection. Later assignment changes only the flag. |
 | `UISound` | `boolean` | UI-sound flag used by `SoundPrecacheResource`. |
 | `Downloadables` | `Downloadables` or `null` | Collection created when download tracking is requested; cleared after `Dispose()` returns normally during `Unload()`. A disposal failure leaves this reference available for retry, independently of listener cleanup. |
-| `Registered` | `boolean` | Local registration bookkeeping, set after the registration call returns and cleared after removal returns. Those calls' return values are not checked; this flag is not an independent query of event-manager state. |
+| `Registered` | `boolean` | Local flag set after the registration call returns and cleared after removal returns. Both calls ignore their return values. |
 | `ServerSpawnCallback` | `Function` | Stable callback passed to `RegisterEventListener()` and `UnregisterEventListener()`. Do not replace it. |
-| `GetDownloadPath()` | `string` | Value supplied to the optional collection's `Add()` during construction. The base getter returns `ResourcePath`; calling it does not insert anything. |
-| `GetPrecacheIndex()` | `number` | Searches the current table for the first exact match of `GetPrecacheTableValue()`; throws `PrecacheResourceError` when no index is found, including a missing table. Lookup errors can propagate separately. Does not cache or preserve an index across maps. |
-| `GetPrecacheTableName()` | `string` | Required subclass implementation returning the precache string-table name; the base implementation throws. |
-| `GetPrecacheTableValue()` | `string` | Value searched by `GetPrecacheIndex()`; defaults to `ResourcePath`. |
+| `GetDownloadPath()` | `string` | Computes the path passed to the optional collection's `Add()` during construction. The base getter returns `ResourcePath`. |
+| `GetPrecacheIndex()` | `number` | Searches the current table for the first exact match of `GetPrecacheTableValue()`. A missing table or entry throws `PrecacheResourceError`. Other lookup errors propagate. |
+| `GetPrecacheTableName()` | `string` | Subclass method that returns the precache string-table name. The base method throws. |
+| `GetPrecacheTableValue()` | `string` | Value searched by `GetPrecacheIndex()`. The base method returns `ResourcePath`. |
 
-The fields are ordinary JavaScript instance state, not independently validated engine status. This example reports them and then attempts cleanup; a cleanup exception can replace a reporting error. Verify the sample path and engine lifecycle before running it. The reported download path is computed even though this example does not enable downloads:
+Report local resource state and the computed download path. Use a valid sample and engine lifecycle. `finally` attempts cleanup after reporting. A cleanup exception can mask an earlier error.
 
 ```js
 const { SoundPrecacheResource } = require("engines/precache");
 
-const g_Notification = new SoundPrecacheResource("ui/buttonclick.wav", { Preload: true, UISound: true });
+const Notification = new SoundPrecacheResource("ui/buttonclick.wav", { Preload: true, UISound: true });
 
 try {
 	console.log({
-		Preload: g_Notification.Preload,
-		Registered: g_Notification.Registered,
-		UISound: g_Notification.UISound,
-		DownloadPath: g_Notification.GetDownloadPath(),
-		ResourcePath: g_Notification.ResourcePath,
-		Sample: g_Notification.GetSoundSample(),
+		Preload: Notification.Preload,
+		Registered: Notification.Registered,
+		UISound: Notification.UISound,
+		DownloadPath: Notification.GetDownloadPath(),
+		ResourcePath: Notification.ResourcePath,
+		Sample: Notification.GetSoundSample(),
 	});
 } finally {
-	if (!g_Notification.Unload()) {
+	if (!Notification.Unload()) {
 		throw new Error("Could not unload the notification sound resource.");
 	}
 }
@@ -197,37 +197,37 @@ try {
 
 | Method | Return | Behavior |
 | --- | --- | --- |
-| `RegisterServerSpawnListener()` | `true` on normal return | Returns immediately when `Registered` is true; otherwise calls event registration, then sets the flag. It ignores the registration result and can throw. Repeated calls avoid registration while the local flag remains true. |
+| `RegisterServerSpawnListener()` | `true` on normal return | Registers the callback and sets `Registered` if the flag is false. If already true, it returns immediately. Registration can throw. |
 | `OnServerSpawn(GameEvent)` | concrete result | Returns `Precache(GameEvent)` and propagates its errors. Built-in classes ignore the event argument. |
-| `Precache()` | concrete result | Base implementation throws; built-in overrides forward their native call's result, including failure values. |
-| `Unload()` | `true` on normal return | Attempts listener removal and collection disposal independently, in that order; successful steps clear their own state, and failed steps remain recorded for retry. One thrown value is rethrown unchanged; two failures produce `AggregateError([ListenerError, DisposalError], ...)`. Cleanup-call return values remain ignored. After normal cleanup, repeated calls have no remaining local work. |
+| `Precache()` | concrete result | Built-in overrides forward the native call's result, including failure values. The base implementation throws. |
+| `Unload()` | `true` on normal return | Attempts listener removal and collection disposal in that order. Each successful step clears its local state. A failed step stays available for retry. A single thrown value propagates unchanged. Two failures produce `AggregateError([ListenerError, DisposalError], ...)`. Cleanup-call return values are ignored. |
 
-`Unload()` attempts listener and download-collection cleanup; it does not destroy the JavaScript object or prohibit later method calls. It makes no native unprecache call and cannot remove a string already inserted into a map's precache table. A normal return reflects completed local bookkeeping, not independent verification of event-manager or download-table state.
+The object remains usable after `Unload()`. Cleanup affects listener and download collection state. The engine retains the existing precache entries for the map. A normal return reports completion of the local cleanup calls.
 
-This example exercises local registration bookkeeping with the same callback. Run it only in a valid precache lifecycle phase with the manifest available: the explicit `OnServerSpawn()` call invokes precaching immediately, not through event dispatch. Normal return values and `Registered` do not independently confirm event-manager state. Downloads are disabled; re-registering a listener after `Unload()` would not recreate a disposed download collection. Final cleanup is attempted even if the body throws and can replace an earlier error:
+Exercise registration and re-registration with the same callback. Call during a valid precache phase with the manifest available. The explicit `OnServerSpawn()` call runs precaching immediately. Re-registering after `Unload()` only registers a listener. `finally` attempts cleanup after errors and can mask an earlier error if cleanup throws.
 
 ```js
 const { GenericPrecacheResource } = require("engines/precache");
 
-const g_Manifest = new GenericPrecacheResource("scripts/game_sounds_manifest.txt");
+const Manifest = new GenericPrecacheResource("scripts/game_sounds_manifest.txt");
 
 try {
-	if (!g_Manifest.RegisterServerSpawnListener() || !g_Manifest.RegisterServerSpawnListener()) {
+	if (!Manifest.RegisterServerSpawnListener() || !Manifest.RegisterServerSpawnListener()) {
 		throw new Error("Server-spawn registration returned failure.");
 	}
 
-	console.log(g_Manifest.Registered);
+	console.log(Manifest.Registered);
 
-	if (!g_Manifest.Unload() || !g_Manifest.RegisterServerSpawnListener()) {
+	if (!Manifest.Unload() || !Manifest.RegisterServerSpawnListener()) {
 		throw new Error("Could not re-register the manifest resource listener.");
 	}
 
-	const nManifestIndex = g_Manifest.OnServerSpawn({ EventName: "server_spawn" });
+	const nManifestIndex = Manifest.OnServerSpawn({ EventName: "server_spawn" });
 	if (nManifestIndex < 0) {
-		throw new Error("Could not precache the manifest after restarting its lifecycle.");
+		throw new Error(`Could not precache the manifest after re-registration Path="${Manifest.ResourcePath}" Index=${nManifestIndex}`);
 	}
 } finally {
-	if (!g_Manifest.Unload()) {
+	if (!Manifest.Unload()) {
 		throw new Error("Could not unload the manifest resource.");
 	}
 }
@@ -235,7 +235,7 @@ try {
 
 ## Resource classes
 
-All concrete classes use the base constructor and inherit its state and lifecycle methods. Each overrides `GetPrecacheTableName()` and `Precache()`; the sound class also overrides `GetDownloadPath()` and adds `GetSoundSample()`.
+All concrete classes inherit the base constructor and lifecycle. Each implements `GetPrecacheTableName()` and `Precache()`. The sound class also overrides `GetDownloadPath()` and adds `GetSoundSample()`.
 
 | Class | `GetPrecacheTableName()` | Native call | Additional members |
 | --- | --- | --- | --- |
@@ -244,88 +244,93 @@ All concrete classes use the base constructor and inherit its state and lifecycl
 | `DecalPrecacheResource` | `decalprecache` | `PrecacheDecal(this.ResourcePath, this.Preload)` | None beyond the overrides described above. |
 | `SoundPrecacheResource` | `soundprecache` | `PrecacheSound(this.ResourcePath, this.Preload, this.UISound)` | `GetSoundSample()` and sound-aware `GetDownloadPath()`. |
 
-`SoundPrecacheResource.GetSoundSample()` and the inherited `GetPrecacheTableValue()` return the current `ResourcePath` unchanged; `Precache()` forwards that value to the native sound call. `GetDownloadPath()` replaces backslashes with forward slashes and prepends `sound/` unless the resulting string already starts with that exact case-sensitive prefix. It does not modify the stored sample or validate filesystem containment. Before running this example, install the custom sound for the selected game and choose a valid lifecycle phase. `Array.from()` reports the JavaScript collection, not proof of client delivery:
+`GetSoundSample()` and `GetPrecacheTableValue()` return `ResourcePath` unchanged. The native sound call receives that value. `GetDownloadPath()` replaces backslashes and prepends `sound/` unless the normalized path already has that exact prefix. Resolve the file under the intended game directory before using it. Install the sample before running this example. `Array.from()` reports local download collection membership.
 
 ```js
 const { SoundPrecacheResource } = require("engines/precache");
 
-const g_CustomSound = new SoundPrecacheResource("sourcejs/round_ready.wav", { Preload: true, Download: true });
+const CustomSound = new SoundPrecacheResource("sourcejs/round_ready.wav", { Preload: true, Download: true });
 
 try {
-	console.log(g_CustomSound.GetSoundSample());
-	console.log(g_CustomSound.GetDownloadPath());
-	console.log(Array.from(g_CustomSound.Downloadables));
+	console.log(CustomSound.GetSoundSample());
+	console.log(CustomSound.GetDownloadPath());
+	console.log(Array.from(CustomSound.Downloadables));
 } finally {
-	if (!g_CustomSound.Unload()) {
+	if (!CustomSound.Unload()) {
 		throw new Error("SoundPrecacheResource.Unload failed.");
 	}
 }
 ```
 
-Do not pass `sound/sourcejs/round_ready.wav` to the native sound precache call unless that exact sample spelling is required by the selected game. The class keeps the engine sample and client download path separate.
+Use the spelling required by the game for the engine sample. For the sample above, the download path is `sound/sourcejs/round_ready.wav`.
 
 ## String-table indexes and errors
 
-`GetPrecacheIndex()` calls `GetPrecacheTableName()` and `GetPrecacheTableValue()`, then resolves the table through `stringtables.Find()`, not `FindStringTable()`. The helper checks `StringCount` on each loop iteration and reads entries through `stringtables.GetString(strTableName, unStringIndex)`, returning the first exact string match. These separate reads are not an atomic snapshot. It does not cache an index across maps or trigger precaching. A missing table or no match produces `PrecacheResourceError`; underlying lookup/getter errors can propagate separately.
+`GetPrecacheIndex()` gets the table name and resource value, resolves the table through `stringtables.Find()`, and compares each entry from `GetString(strTableName, unStringIndex)` with the requested value. It returns the first exact match and checks the live `StringCount` each iteration. Keep the table valid during the search. Look up the index again after map changes.
 
 ```js
 const { ModelPrecacheResource, PrecacheResourceError } = require("engines/precache");
 
-const g_CrateModel = new ModelPrecacheResource("models/props_junk/wood_crate001a.mdl");
+const CrateModel = new ModelPrecacheResource("models/props_junk/wood_crate001a.mdl");
 
 try {
-	console.log(`modelprecache index: ${g_CrateModel.GetPrecacheIndex()}`);
-} catch (ErrorValue) {
-	if (!(ErrorValue instanceof PrecacheResourceError)) {
-		throw ErrorValue;
+	console.log(`modelprecache index: ${CrateModel.GetPrecacheIndex()}`);
+} catch (LookupError) {
+	if (!(LookupError instanceof PrecacheResourceError)) {
+		throw LookupError;
 	}
 
-	console.log(`${ErrorValue.ResourcePath} was not found in ${ErrorValue.TableName}; the table itself may be unavailable.`);
+	console.log(`Precache lookup failed Path="${LookupError.ResourcePath}" Table="${LookupError.TableName}"`);
 } finally {
-	if (!g_CrateModel.Unload()) {
+	if (!CrateModel.Unload()) {
 		throw new Error("ModelPrecacheResource.Unload failed.");
 	}
 }
 ```
 
-`PrecacheResourceError` extends `Error` and exposes:
+`PrecacheResourceError` extends `Error` and exposes the following fields.
 
 | Field | Value |
 | --- | --- |
 | `name` | `"PrecacheResourceError"` |
-| `message` | Formats the supplied resource value and table name; does not establish why lookup failed. |
+| `message` | Error message with the supplied resource value and table name. |
 | `ResourcePath` | Resource value supplied to the error constructor. `GetPrecacheIndex()` obtains it by calling `GetPrecacheTableValue()` again after an unsuccessful search. |
-| `TableName` | Table name supplied to the error constructor. `GetPrecacheIndex()` calls `GetPrecacheTableName()` again on its error path; this field is not evidence that the entire table is missing. |
+| `TableName` | Table name supplied to the error constructor. `GetPrecacheIndex()` calls `GetPrecacheTableName()` again on its error path. |
 
-An index lookup can fail before the first map starts, after a map transition, when the selected branch omits the expected table, or when the native precache call rejected the resource. A failed search alone does not distinguish those causes. Keep custom table-name/value getters stable and side-effect-free: they are called again to construct the error, and can return different diagnostic values or throw a different error.
+`PrecacheResourceError` covers both a missing table and a missing entry. This can occur before a map starts, after a map change, or after the engine rejects a precache. Keep custom name and value getters stable because the lookup calls them again when constructing the error. A getter exception can propagate instead of `PrecacheResourceError`.
 
 ## Download ownership
 
-After successful construction with `Download: true`, `Downloadables` is a `stringtables.Downloadables` instance extending `Set`. `Add()` requires a nonnegative safe-integer native tracking index before adding a new normalized local value. `delete()` first calls native untracking if no other registered collection in that package instance contains the same value, ignores its return value, then removes the local value. A thrown untracking error retains that local value. This is shared local bookkeeping, not exclusive ownership of an engine table entry. `clear()` repeats deletion, and `Dispose()` clears before removing the collection from that registry. Errors can leave partial changes. `Restore()` re-adds remaining values through the same checked tracking path and can throw; it does not re-register a disposed collection. Directory operations affect multiple values without rollback, while `has()` normalizes its lookup. Do not use inherited `add()` or bypass overrides through `Set.prototype`: those operations change only local membership and bypass tracking.
+With `Download: true`, construction creates a `stringtables.Downloadables` instance. It extends `Set` and uses normalized paths for local membership. Collections share tracking responsibility within the loaded package.
+
+- `Add()` requires a non-negative safe-integer native tracking index before adding a new path. Use this method for native tracking because inherited `add()` only changes local membership.
+- `delete()` calls native untracking when the last registered collection removes a path. It ignores the native return value, then removes the local entry. If untracking throws, the local entry is retained for retry.
+- `clear()` deletes each path. `Dispose()` clears before unregistering the collection. A thrown error can leave partial changes. `Restore()` re-adds each remaining path through checked tracking while the collection is active.
+- Directory operations can change several paths before a failure. `has()` normalizes the lookup path and tests local membership.
 
 ```js
 const { GenericPrecacheResource } = require("engines/precache");
 
-const g_PanelMaterial = new GenericPrecacheResource("materials/sourcejs/status_panel.vmt", { Download: true });
+const PanelMaterial = new GenericPrecacheResource("materials/sourcejs/status_panel.vmt", { Download: true });
 
 try {
-	g_PanelMaterial.Downloadables.Add("materials/sourcejs/status_panel.vtf");
+	PanelMaterial.Downloadables.Add("materials/sourcejs/status_panel.vtf");
 
-	if (!g_PanelMaterial.Downloadables.has("materials/sourcejs/status_panel.vtf")) {
+	if (!PanelMaterial.Downloadables.has("materials/sourcejs/status_panel.vtf")) {
 		throw new Error("The status panel texture is missing from the local download collection.");
 	}
 } finally {
-	if (!g_PanelMaterial.Unload()) {
+	if (!PanelMaterial.Unload()) {
 		throw new Error("GenericPrecacheResource.Unload failed.");
 	}
 }
 ```
 
-Only enable downloads for files that the server actually ships and intends to distribute. Determine the selected model's complete dependency set for that game; companion vertex, material, texture, and other files vary by asset and branch. `ModelPrecacheResource` passes only its single `GetDownloadPath()` value to the optional collection, without discovering dependencies. Add reviewed companion files explicitly, or use a separately managed `Downloadables` collection for a reviewed asset-only directory. Directory registration is not dependency discovery and can include unintended files; keep private configuration and unrelated server content outside it.
+Enable downloads only for files intended for distribution. `ModelPrecacheResource` adds its `GetDownloadPath()` value. Determine the selected asset's dependencies for the game and add them explicitly, or manage a reviewed asset-only directory in a separate collection. Keep private configuration and unrelated server content outside registered directories.
 
 ## Practical plugin workflow
 
-Create resources once at module load when the required engine services and assets are available. Release them in reverse order through the case-sensitive plugin lifecycle export `Unload`, implemented by `UnloadPlugin`. If initialization fails partway through, attempt cleanup of every resource already acquired; cleanup must also continue past individual resource failures:
+Create resources at module load when the required services and assets are available. Export `Unload` to release them in reverse order. If initialization fails, attempt to release each resource already acquired and collect cleanup failures.
 
 ```js
 const { ModelPrecacheResource, GenericPrecacheResource, DecalPrecacheResource, SoundPrecacheResource } = require("engines/precache");
@@ -333,25 +338,25 @@ const { ModelPrecacheResource, GenericPrecacheResource, DecalPrecacheResource, S
 const g_vecResources = [];
 
 function CleanupResources() {
-	const vecErrors = [];
+	const vecCleanupErrors = [];
 	while (g_vecResources.length > 0) {
 		const Resource = g_vecResources.pop();
 		try {
 			if (!Resource.Unload()) {
-				vecErrors.push(new Error(`Resource cleanup returned failure: ${Resource.ResourcePath}.`));
+				vecCleanupErrors.push(new Error(`Resource cleanup returned failure Path="${Resource.ResourcePath}"`));
 			}
-		} catch (ErrorValue) {
-			vecErrors.push(ErrorValue);
+		} catch (CleanupError) {
+			vecCleanupErrors.push(CleanupError);
 		}
 	}
 
-	return vecErrors;
+	return vecCleanupErrors;
 }
 
 function UnloadPlugin() {
-	const vecErrors = CleanupResources();
-	if (vecErrors.length > 0) {
-		throw new AggregateError(vecErrors, "Resource cleanup failed.");
+	const vecCleanupErrors = CleanupResources();
+	if (vecCleanupErrors.length > 0) {
+		throw new AggregateError(vecCleanupErrors, "Resource cleanup failed.");
 	}
 
 	return true;
@@ -362,13 +367,13 @@ try {
 	g_vecResources.push(new GenericPrecacheResource("scripts/game_sounds_manifest.txt"));
 	g_vecResources.push(new DecalPrecacheResource("decals/blood1"));
 	g_vecResources.push(new SoundPrecacheResource("ui/buttonclick.wav", { Preload: true, UISound: true }));
-} catch (ErrorValue) {
+} catch (InitializationError) {
 	const vecCleanupErrors = CleanupResources();
 	if (vecCleanupErrors.length > 0) {
-		throw new AggregateError([ErrorValue, ...vecCleanupErrors], "Resource initialization and cleanup failed.");
+		throw new AggregateError([InitializationError, ...vecCleanupErrors], "Resource initialization and cleanup failed.");
 	}
 
-	throw ErrorValue;
+	throw InitializationError;
 }
 
 module.exports = {
@@ -376,22 +381,18 @@ module.exports = {
 };
 ```
 
-The constructor's map-name check chooses immediate or deferred precaching; it does not establish service readiness or guarantee native success. The example attempts cleanup of every successfully recorded resource once, in reverse order, and reports failures using `AggregateError`. It removes each resource from its local array before attempting cleanup, so failed cleanup is not retried by a later unload call. The constructor remains responsible for its own partial acquisition if it throws before returning. Neither cleanup path rolls back native precache effects.
+The constructor chooses immediate or deferred precaching from the reported map name. It handles its own partial setup if it throws. The example pops each successfully constructed resource before attempting cleanup and reports the failures in `AggregateError`. This gives each resource one cleanup attempt. Native precache entries remain in the engine's map tables.
 
 ## Custom resource classes
 
-A custom class must provide a real engine table and a matching native operation available in the selected SDK. Do not derive a class merely to rename an existing class. An override called by the base constructor must not depend on fields initialized only after `super()` returns; validate such prerequisites before `super()` or use state the base constructor has already established.
+A custom class must provide an engine table and a matching native operation available in the selected SDK. The base constructor may invoke `Precache()` before the derived constructor body runs. Use fields the base has already initialized, such as `ResourcePath` and `Preload`.
 
-The following example adds a manifest filename policy before invoking generic precaching. That policy is not proof of file existence, filesystem containment, successful precaching, or manifest parsing by the engine:
+This example checks the manifest filename before invoking generic precaching. Verify that the file exists under the intended game directory before supplying the path.
 
 ```js
 const { PrecacheGeneric, PrecacheResourceBase } = require("engines/precache");
 
 class ParticleManifestPrecacheResource extends PrecacheResourceBase {
-	GetPrecacheTableName() {
-		return "genericprecache";
-	}
-
 	Precache() {
 		if ((typeof this.ResourcePath !== "string") || this.ResourcePath.includes("\0") || !this.ResourcePath.endsWith(".txt")) {
 			throw new TypeError("A particle manifest must be a NUL-free .txt path string.");
@@ -399,37 +400,35 @@ class ParticleManifestPrecacheResource extends PrecacheResourceBase {
 
 		const nPrecacheIndex = PrecacheGeneric(this.ResourcePath, this.Preload);
 		if (nPrecacheIndex < 0) {
-			throw new Error(`Unable to precache particle manifest: ${this.ResourcePath}.`);
+			throw new Error(`Could not precache particle manifest Path="${this.ResourcePath}" Index=${nPrecacheIndex}`);
 		}
 
 		return nPrecacheIndex;
 	}
+
+	GetPrecacheTableName() {
+		return "genericprecache";
+	}
 }
 
-const g_ParticleManifest = new ParticleManifestPrecacheResource("particles/particles_manifest.txt", { Preload: true });
+const ParticleManifest = new ParticleManifestPrecacheResource("particles/particles_manifest.txt", { Preload: true });
 
 try {
-	console.log(g_ParticleManifest.GetPrecacheTableName());
+	console.log(ParticleManifest.GetPrecacheTableName());
 } finally {
-	if (!g_ParticleManifest.Unload()) {
+	if (!ParticleManifest.Unload()) {
 		throw new Error("ParticleManifestPrecacheResource.Unload failed.");
 	}
 }
 ```
 
-The base constructor may call the overridden `Precache()` before the derived constructor body runs. An override must therefore use base fields such as `ResourcePath` and `Preload`, not fields initialized after `super()`.
-
 ## Safety and lifetime
 
-- Precache only resources that exist in the selected game's search paths.
-- Retain a reference while the resource is in use so its lifecycle owner can call `Unload()`. Dropping that reference is not cleanup: the registered callback captures the instance and can keep it alive.
-- Attempt `Unload()` for every acquired resource, including resources created in partially completed plugin setup. Continue cleaning other resources after individual failures and report those failures; cleanup is not a native precache rollback.
-- Do not cache `GetPrecacheIndex()` across map changes. Read it from the live table when needed.
-- Treat native indices as map-local engine data, not persistent IDs.
-- Do not use `Download: true` as file validation or proof of client delivery. It requests tracking of a computed path; registration can fail and does not install missing files.
-- Avoid direct precache calls from arbitrary hot paths. Use a lifecycle phase permitted by the selected game and SDK; plugin initialization alone does not establish engine readiness or permission to precache.
-- Successful native module installation registers all four functions. `PrecacheModel()`, `PrecacheGeneric()`, and `PrecacheDecal()` require `IVEngineServer`; `PrecacheSound()` requires compiled sound support and an available `IEngineSound`. Export presence does not establish availability.
-- `PrecacheSound()` shares the callback installed by `engines/sound`, so its missing-interface and argument errors currently name `engines/sound.PrecacheSound()` even when the call came through `engines/precache`.
+- Precache assets present in the selected game's search paths during an engine lifecycle phase that permits it.
+- Retain resource references for `Unload()`. The event callback captures the resource and can keep it alive until listener removal.
+- Attempt cleanup for every acquired resource after a setup failure or unload. Continue after individual cleanup errors and report them.
+- Resolve indices from the current map's string table. Refresh them after map changes.
+- Enable download tracking only for files intentionally distributed by the server. Check local registration and client availability separately.
 
 ## Related modules
 

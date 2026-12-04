@@ -1,12 +1,19 @@
 # `require("players")`
 
-> AI processing note: this page documents the complete root player facade. Use the contents and grouped API tables to read only the relevant workflow.
+> AI navigation: start with Resolving Players for live identity, then read
+> the section for the operation you need.
 
-The `players` module resolves live engine clients and exposes the shared player operations used by every supported Source 1 branch. It combines the selected SDK's native `IPlayerInfo` and entity operations with SourceJS authorization, voice, trace, netchannel, sound, team-profile, and weapon services.
+`players` resolves live engine clients on supported Source 1 branches. It
+combines `IPlayerInfo` and native entity operations with SourceJS
+authorization, voice, trace, netchannel, sound, team, and weapon services.
 
-The public facade, shared decorator, and higher-level operations live together in [`packages/sourcejs/players/index.js`](../../packages/sourcejs/players/index.js). Use [`players/entity`](players-entity.md) when code primarily works with one decorated player object.
+The facade and decorator share an implementation in
+[`packages/sourcejs/players/index.js`](../../packages/sourcejs/players/index.js).
+Use [`players/entity`](players-entity.md) for a decorated player object.
 
-Operations backed by missing SDK properties or capabilities throw from the owning native module. SourceJS does not return fabricated player state. `GetFrozen()` and `SetFrozen()` are exported only when the selected SDK defines `FL_FROZEN`.
+Operations that require an unavailable SDK property or capability throw.
+`GetFrozen()` and `SetFrozen()` are exported when the compiled SDK defines
+`FL_FROZEN`.
 
 ## Contents
 
@@ -124,7 +131,7 @@ const g_vecMandatoryGroups = [
 	[DropWeapon, GetActiveWeapon, GetProjectileAmmo, GetWeapon, IsWeaponRestricted, GetPrimaryWeapon, GetProjectileIndexes, RestrictWeapons, GetSecondaryWeapon, SetActiveWeapon, SetProjectileAmmo, UnrestrictWeapons, GetWeaponIndexes, GetWeapons],
 ];
 
-if (g_vecMandatoryGroups.flat().some((Callback) => typeof Callback !== "function")) {
+if (g_vecMandatoryGroups.flat().some((PlayerOperation) => typeof PlayerOperation !== "function")) {
 	throw new Error("The players module does not expose its complete mandatory API.");
 }
 
@@ -133,24 +140,40 @@ if ((typeof GetFrozen === "function") !== (typeof SetFrozen === "function")) {
 }
 ```
 
-All standalone operations accept either a decorated player object or, where the underlying helper supports it, a player index. The objects returned by `Player()`, `FromUserID()`, or `GetAllPlayers()` borrow engine state; they neither own the player nor pin a slot against reuse. Re-resolve and validate participants in a controlled game-thread phase.
+For standalone operations that take a player, pass a decorated wrapper or
+an index if the operation accepts one. `Player()`, `FromUserID()`, and
+`GetAllPlayers()` return wrappers that borrow engine state. Resolve and
+validate players on the game thread while their slots are current.
 
 ## Resolving Players
 
 | Export | Result | Purpose |
 | --- | --- | --- |
-| `Player(PlayerReference)` | decorated player | Resolve a positive Int32 index or an object whose `Index` has that contract. A missing native player returns `null` at the native boundary; the decorator rejects it rather than fabricating a wrapper. |
-| `FromUserID(nUserID)` | decorated player | Resolve a connected player for a signed Int32 engine user ID; missing/non-Int32 IDs fail native resolution. |
+| `Player(PlayerReference)` | decorated player | Resolve a positive Int32 index or an object whose `Index` matches that type. The decorator throws if the native lookup returns `null`. |
+| `FromUserID(nUserID)` | decorated player | Resolve a connected player by signed Int32 engine user ID. Missing or invalid IDs fail native resolution. |
 | `GetAllPlayers()` | decorated player array | Return connected players in ascending entity-index order, excluding free edict slots. |
 | `GetMaximumClients()` | `number` | Read the live server client-slot limit. |
 | `GetClientCount()` | `number` | Read the current connected-client count. |
-| `DecoratePlayer(NativePlayer)` | same player object | Add SourceJS helper methods after checking the required native-method shape. This is not native-provenance validation; never fabricate a wrapper or native address. |
+| `DecoratePlayer(NativePlayer)` | same player object | Check the required native-method shape, then add SourceJS helper methods. Pass a live native wrapper. |
 
-Resolve every object again after disconnects and map changes. Wrapper metadata is not a durable player identity; methods may resolve the current occupant of the stored slot. A wrapper does not own or extend the engine player's lifetime.
+Wrappers borrow the engine player at their slot. Methods can resolve a
+replacement occupant after disconnect or map change. Resolve the current
+player again before further use.
 
-Native player-wrapper construction installs `Slay`, `ExecuteClientCommand`, `SetName`, `Say`, `SayTeam`, `Kick`, `Ban`, and `ChangeTeam` as own writable, enumerable, configurable data properties. `GiveNamedItem` is installed with the same attributes only when the selected SDK supports base entities. Inherited setters and non-writable prototype fields do not intercept these method initializers. This construction rule does not change `DecoratePlayer`'s structural acceptance of inherited callable methods or validate native provenance or lifetime.
+Native construction defines `Slay`, `ExecuteClientCommand`, `SetName`, `Say`,
+`SayTeam`, `Kick`, `Ban`, and `ChangeTeam` as own writable, enumerable,
+configurable data properties. It also defines `GiveNamedItem` on SDKs with
+base-entity support. Property definition bypasses inherited setters and
+prototype fields. `DecoratePlayer()` checks method shape and accepts callable
+inherited methods.
 
-Native enumeration creates own array-index data properties without invoking inherited index setters. Missing player-manager or engine/global-variable dependencies raise an error. A player-wrapper construction failure stops enumeration and propagates its original exception; no partial roster is returned.
+Enumeration defines own array indexes and publishes the completed roster.
+Missing player-manager, engine, or global-variable dependencies throw.
+Wrapper construction failure propagates the original exception.
+
+`ReadRoster()` checks the live counts and resolves each player by slot and
+user ID. It returns `{ Index, UserID }` records. The checks use separate
+engine reads, so run the example while the roster is stable.
 
 ```js
 const {
@@ -164,20 +187,25 @@ const {
 
 function ReadRoster() {
 	const unSlotCount = GetMaximumClients();
-	const unConnectedCount = GetClientCount();
+	const unConnectedClientCount = GetClientCount();
 	const vecRoster = GetAllPlayers();
 
-	if (!Number.isInteger(unSlotCount) || (unSlotCount < 0) || !Number.isInteger(unConnectedCount) || (unConnectedCount < 0) || (unConnectedCount > unSlotCount) || (vecRoster.length > unSlotCount)) {
+	if (
+		!Number.isInteger(unSlotCount) || (unSlotCount < 0)
+		|| !Number.isInteger(unConnectedClientCount) || (unConnectedClientCount < 0)
+		|| (unConnectedClientCount > unSlotCount) || (vecRoster.length > unSlotCount)
+	) {
 		throw new Error("The engine returned inconsistent player counts.");
 	}
 
 	return vecRoster.map((CurrentPlayer) => {
-		const PlayerByIndex = Player(CurrentPlayer.Index);
+		const unPlayerIndex = CurrentPlayer.Index;
+		const PlayerByIndex = Player(unPlayerIndex);
 		const PlayerByUserID = FromUserID(CurrentPlayer.UserID);
 		const DecoratedPlayer = DecoratePlayer(PlayerByIndex);
 
 		if ((DecoratedPlayer !== PlayerByIndex) || (DecoratedPlayer.Index !== PlayerByUserID.Index) || (DecoratedPlayer.UserID !== PlayerByUserID.UserID)) {
-			throw new Error(`Player resolution disagrees for slot ${CurrentPlayer.Index}.`);
+			throw new Error(`Player resolution disagrees for slot ${unPlayerIndex}.`);
 		}
 
 		return {
@@ -199,22 +227,40 @@ module.exports = { ReadRoster };
 | `GetName(PlayerReference)` / `SetName(PlayerReference, strPlayerName)` | `string` / `boolean` | Read the current name or request a new name. The native `SetName()` binding preserves an exception from an object reference's `Index` getter and stops before requesting the name change. |
 | `GetRawSteamID(PlayerReference)` | `SteamID \| null` | Parse the current network ID; null/empty IDs and `BOT` (case-insensitive) return `null`; invalid non-string IDs throw. |
 | `GetPermissions(PlayerReference)` | `PlayerPermissions \| null` | Resolve the live authorization map for the player's network ID; `BOT` returns `null`, and malformed IDs can throw. |
-| `GetLanguage(PlayerReference)` | `string` | Resolve the selected language through `players/helpers`. |
+| `GetLanguage(PlayerReference)` | `string` | Read the language of a connected human through `players/helpers`. |
 | `IsConnected(PlayerReference)` | `boolean` | Query current connection state. |
 | `IsFakeClient(PlayerReference)` | `boolean` | Query the SDK fake-client flag. |
-| `IsHLTV(PlayerReference)` | `boolean` | Query the SDK HLTV flag; this is not a separate replay-client test. |
+| `IsHLTV(PlayerReference)` | `boolean` | Query the SDK HLTV flag. |
 | `IsBot(PlayerReference)` | `boolean` | Treat fake clients and the `BOT` network ID as bots. |
 | `IsInAVehicle(PlayerReference)` | `boolean` | Query the selected SDK vehicle handle. |
 | `IsObserver(PlayerReference)` | `boolean` | Query observer state. |
 | `IsDead(PlayerReference)` | `boolean` | Query current death state. |
 
-Native player properties and methods both perform current engine queries. Use methods such as `GetName()` and `IsConnected()` when their composed behavior is useful, and read properties when the direct `IPlayerInfo` value is the desired contract.
+Native identity properties read current `IPlayerInfo` values. Standalone
+queries such as `GetName()` and `IsConnected()` resolve the player for each
+call.
 
-Native `players.SetName(Player, strName)` requires a primitive string before reading the player selector and a connected player before dispatch. It dispatches a server-side client `name` command, quoting the name, escaping quotes and backslashes, and replacing CR/LF with spaces. The SDK receives a C string, so an embedded NUL ends the command. The boolean reports dispatch, not a confirmed rename. C++ failures are caught and contextual JavaScript errors are attempted; an existing JavaScript exception is preserved, and a dispatched command is not rolled back. Error-object allocation and termination/OOM recovery are not guaranteed.
+The native `SetName()` validates the primitive string before reading the
+selector and requires a connected player. It dispatches a server-side client
+`name` command. The binding quotes the name, escapes quotes and backslashes,
+and replaces CR/LF with spaces. An embedded NUL terminates the C string sent
+to the SDK. The boolean reports dispatch. Read the name again to check the
+resulting value. A later error leaves a dispatched command in effect.
 
-The native name, team, user ID, network ID, origin, connection-state, fake-client, and death-state queries preserve an exception from an object reference's `Index` getter and stop before the native player lookup. A missing player-information record is an error, unlike the sentinel results of live-property reads. C++ failures during lookup, the SDK query, or result construction trigger attempts to raise operation-specific JavaScript errors, such as `players.GetName() failed because a native C++ exception occurred.` Null native name/network-ID strings become `""`. Native `GetOrigin()` returns a detached snapshot with its own `X`, `Y`, and `Z` properties, not a live memory view. These queries do not validate an arbitrary native address or extend a player's lifetime, or guarantee Error-object allocation or termination/OOM recovery.
+The native queries propagate an `Index` getter's original exception before
+player lookup. Standalone queries throw if the player-information provider
+cannot resolve the player. Native callback boundaries attempt to report C++
+failures as contextual JavaScript errors and preserve pending exceptions or
+termination. Null native name and network-ID strings become `""`. Native
+`GetOrigin()` returns a detached snapshot with own `X`, `Y`, and `Z` fields.
 
-`GetPermissions()` returns a live `PlayerPermissions` map or `null` for `BOT`. The report below copies only direct permission-name keys, not inherited permissions or effective authorization decisions; use the authorization API for those checks.
+`GetPermissions()` returns a live `PlayerPermissions` map or `null` for
+`BOT`. The example copies direct permission names. Use the authorization API
+to query effective permissions.
+
+`ReadIdentity(CurrentPlayer)` returns identity and connection fields for
+the supplied player. Its `Language` field is `null` for disconnected or
+fake clients.
 
 ```js
 const {
@@ -240,21 +286,26 @@ function ReadIdentity(CurrentPlayer) {
 		throw new Error(`Player ${CurrentPlayer.Index} has no valid permissions record.`);
 	}
 
+	const bBot = IsBot(CurrentPlayer);
+	const bConnected = IsConnected(CurrentPlayer);
+	const bDead = IsDead(CurrentPlayer);
+	const bFakeClient = IsFakeClient(CurrentPlayer);
+	const bCanReadLanguage = (bConnected === true) && (bFakeClient === false);
 	const Identity = {
-		Bot: IsBot(CurrentPlayer),
-		Connected: IsConnected(CurrentPlayer),
-		Dead: IsDead(CurrentPlayer),
-		FakeClient: IsFakeClient(CurrentPlayer),
+		Bot: bBot,
+		Connected: bConnected,
+		Dead: bDead,
+		FakeClient: bFakeClient,
 		HLTV: IsHLTV(CurrentPlayer),
 		InVehicle: IsInAVehicle(CurrentPlayer),
-		Language: GetLanguage(CurrentPlayer),
+		Language: bCanReadLanguage ? GetLanguage(CurrentPlayer) : null,
 		Name: GetName(CurrentPlayer),
 		Observer: IsObserver(CurrentPlayer),
 		Permissions: (mapPermissions === null) ? null : [...mapPermissions.keys()],
 		SteamID: (SteamID === null) ? null : SteamID.Render(),
 	};
 	const vecBooleanValues = [Identity.Bot, Identity.Connected, Identity.Dead, Identity.FakeClient, Identity.HLTV, Identity.InVehicle, Identity.Observer];
-	if (vecBooleanValues.some((bValue) => typeof bValue !== "boolean") || (typeof Identity.Language !== "string") || (typeof Identity.Name !== "string")) {
+	if (vecBooleanValues.some((bIdentityFlag) => typeof bIdentityFlag !== "boolean") || (bCanReadLanguage && (typeof Identity.Language !== "string")) || (typeof Identity.Name !== "string")) {
 		throw new Error(`Player ${CurrentPlayer.Index} returned invalid identity state.`);
 	}
 
@@ -268,7 +319,10 @@ for (const CurrentPlayer of GetAllPlayers()) {
 module.exports = { ReadIdentity };
 ```
 
-This reversible rename captures the live name before writing. Restoration failures remain visible; if both the operation and restoration fail, `AggregateError.errors` preserves the original thrown value first. Keep the player valid throughout this synchronous game-thread action; a connection check cannot prevent reentrant slot reuse.
+`RenamePlayerTemporarily(CurrentPlayer, strTemporaryName)` saves the current
+name and verifies both the temporary name and its restoration. If both
+operations fail, `AggregateError.errors` keeps the original failure first.
+Run the example on the game thread while the selected player's slot is stable.
 
 ```js
 const { GetAllPlayers, GetName, SetName } = require("players");
@@ -292,7 +346,7 @@ function RenamePlayerTemporarily(CurrentPlayer, strTemporaryName) {
 		throw Failure;
 	} finally {
 		try {
-			if (SetName(CurrentPlayer, strPreviousName) !== true) {
+			if ((SetName(CurrentPlayer, strPreviousName) !== true) || (GetName(CurrentPlayer) !== strPreviousName)) {
 				throw new Error("The original player name could not be restored.");
 			}
 		} catch (CleanupFailure) {
@@ -307,9 +361,9 @@ function RenamePlayerTemporarily(CurrentPlayer, strTemporaryName) {
 	return true;
 }
 
-const g_Player = GetAllPlayers().find((Candidate) => Candidate.IsConnected());
-if (g_Player) {
-	RenamePlayerTemporarily(g_Player, "SourceJS Guest");
+const CurrentPlayer = GetAllPlayers().find((Candidate) => Candidate.IsConnected());
+if (CurrentPlayer) {
+	RenamePlayerTemporarily(CurrentPlayer, "SourceJS Guest");
 }
 
 module.exports = { RenamePlayerTemporarily };
@@ -317,7 +371,10 @@ module.exports = { RenamePlayerTemporarily };
 
 ## Teams And Classes
 
-Team and class names come from the selected SDK's packaged profile. Do not hard-code L4D2, TF2, or Counter-Strike team numbers in portable plugins.
+Read team and class names from the selected SDK's profile when writing a
+plugin for multiple branches. The example requests the current team and
+class again and checks the result. Run it in a controlled game phase because
+team and class requests can have SDK-specific effects.
 
 | Export | Result | Purpose |
 | --- | --- | --- |
@@ -344,25 +401,29 @@ const {
 } = require("players");
 const { GetTeamClassesByNumber } = require("players/teams");
 
-const g_Player = GetAllPlayers()[0];
+const CurrentPlayer = GetAllPlayers()[0];
 
-if (g_Player) {
-	const nTeamNumber = GetTeam(g_Player);
-	const strTeamName = GetTeamName(g_Player);
-	const vecTeamResults = [SetTeam(g_Player, nTeamNumber), ChangeTeam(g_Player, nTeamNumber), SetTeamName(g_Player, strTeamName)];
+if (CurrentPlayer) {
+	const nTeamNumber = GetTeam(CurrentPlayer);
+	const strTeamName = GetTeamName(CurrentPlayer);
+	if (strTeamName.length === 0) {
+		throw new RangeError(`The current team has no name in the selected profile: ${nTeamNumber}.`);
+	}
 
-	if (vecTeamResults.some((bResult) => bResult !== true) || (GetTeam(g_Player) !== nTeamNumber) || (GetTeamName(g_Player) !== strTeamName)) {
+	const vecTeamResults = [SetTeam(CurrentPlayer, nTeamNumber), ChangeTeam(CurrentPlayer, nTeamNumber), SetTeamName(CurrentPlayer, strTeamName)];
+
+	if (vecTeamResults.some((bResult) => bResult !== true) || (GetTeam(CurrentPlayer) !== nTeamNumber) || (GetTeamName(CurrentPlayer) !== strTeamName)) {
 		throw new Error("The current team could not be round-tripped through the selected profile.");
 	}
 
-	const nPlayerClass = GetPlayerClass(g_Player);
-	const Classes = GetTeamClassesByNumber();
+	const ClassesByNumber = GetTeamClassesByNumber();
+	const nPlayerClass = (Object.keys(ClassesByNumber).length === 0) ? null : GetPlayerClass(CurrentPlayer);
 
-	if (Object.prototype.hasOwnProperty.call(Classes, nPlayerClass)) {
-		const strPlayerClassName = GetPlayerClassName(g_Player);
-		const vecClassResults = [SetPlayerClass(g_Player, nPlayerClass), SetPlayerClassName(g_Player, strPlayerClassName)];
+	if ((nPlayerClass !== null) && Object.hasOwn(ClassesByNumber, nPlayerClass)) {
+		const strPlayerClassName = GetPlayerClassName(CurrentPlayer);
+		const vecClassResults = [SetPlayerClass(CurrentPlayer, nPlayerClass), SetPlayerClassName(CurrentPlayer, strPlayerClassName)];
 
-		if (vecClassResults.some((bResult) => bResult !== true) || (GetPlayerClass(g_Player) !== nPlayerClass) || (GetPlayerClassName(g_Player) !== strPlayerClassName)) {
+		if (vecClassResults.some((bResult) => bResult !== true) || (GetPlayerClass(CurrentPlayer) !== nPlayerClass) || (GetPlayerClassName(CurrentPlayer) !== strPlayerClassName)) {
 			throw new Error("The current class could not be round-tripped through the selected profile.");
 		}
 	}
@@ -376,8 +437,11 @@ if (g_Player) {
 | `ExecuteClientCommand(PlayerReference, strCommandText, bServerSide = false)` | `boolean` | Send a client command or execute it through the server-side client command path. |
 | `Say(PlayerReference, strChatMessage)` | `boolean` | Make the client issue `say`. The native binding preserves an exception from an object reference's `Index` getter and stops before command dispatch. |
 | `SayTeam(PlayerReference, strChatMessage)` | `boolean` | Make the client issue `say_team`. The native binding preserves an exception from an object reference's `Index` getter and stops before command dispatch. |
-| `PlaySound(PlayerReference, strSoundSample, SoundOptions = {})` | `boolean` | Play a `Sound` or `StreamSound`; fake clients are skipped. |
-| `FireGameEvent(PlayerReference, strEventName, EventPayload = {}, bDoNotBroadcast = false)` | event result | Seed the native `userid` from the player, then copy own enumerable payload fields (which can override `userid`); preserve exact engine event-schema keys. |
+| `PlaySound(PlayerReference, strSoundSample, SoundOptions = {})` | `boolean` | Play a `Sound` or `StreamSound` according to `SoundOptions.Stream`. Return `false` for fake clients. |
+| `FireGameEvent(PlayerReference, strEventName, EventPayload = {}, bDoNotBroadcast = false)` | `boolean` | Dispatch through `events.FireEvent()`. Seed the native `userid` from the player, then copy own enumerable string-keyed payload fields, which can override `userid`. |
+
+Use the event fields from the current engine schema. Run the example with
+`player_say` registered and `buttons/button14.wav` available.
 
 ```js
 const {
@@ -390,7 +454,7 @@ const {
 	SayTeam,
 } = require("players");
 
-const g_CurrentPlayer = GetAllPlayers().find((Candidate) => Candidate.IsConnected() && !Candidate.IsFakeClient());
+const g_CurrentPlayer = GetAllPlayers().find((CandidatePlayer) => CandidatePlayer.IsConnected() && !CandidatePlayer.IsFakeClient());
 if (g_CurrentPlayer) {
 	const bCommandSent = ExecuteClientCommand(g_CurrentPlayer, "echo SourceJS player example", false);
 	const bPublicMessageSent = Say(g_CurrentPlayer, "SourceJS is active.");
@@ -411,13 +475,15 @@ if (g_CurrentPlayer) {
 | `Slay(PlayerReference)` | `boolean` | Kill the player through the native player method. |
 | `Spawn(PlayerReference, bForce = false)` | `boolean` | Spawn the player; `bForce` must be a boolean. |
 | `Kick(PlayerReference, strKickMessage = "")` | `boolean` | Disconnect the player with exactly the supplied reason. |
-| `Ban(PlayerReference, unBanDuration = 0, bKickPlayer = true, bWriteBan = true)` | `boolean` | Issue a native user-ID ban with a primitive finite integer duration from `0` through `2147483647`. The facade's JavaScript parameter defaults also apply to explicit `undefined`; other supplied values follow the [native method contract](players-entity.md). |
+| `Ban(PlayerReference, unBanDuration = 0, bKickPlayer = true, bWriteBan = true)` | `boolean` | Dispatch a user-ID ban with optional kick and ban-list write. The duration is a primitive integer from `0` through `2_147_483_647` minutes. `0` is permanent. The result combines the requested command dispatch statuses. The facade applies defaults to explicit `undefined`. See the [native contract](players-entity.md). |
 | `Mute(PlayerReference, ReceiverReferences = null)` | `boolean` | Mute this sender for all or selected receivers. |
 | `Unmute(PlayerReference, ReceiverReferences = null)` | `boolean` | Remove the corresponding mute entries. |
 | `IsMuted(PlayerReference, ReceiverReferences = null)` | `boolean` | Test whether every selected receiver has the sender muted. |
 | `GetSpectators(PlayerReference)` | player array | Return current players whose observer target is this player. |
 
-Administrative actions should always be behind an authorization and confirmation layer:
+Call `ApplyAdministrativeAction(PlayerReference, strAction)` after the
+administrator authorizes and confirms the action. It returns the selected
+operation's boolean result and throws `RangeError` for an unknown action.
 
 ```js
 const { Ban, Kick, Slay, Spawn } = require("players");
@@ -444,7 +510,11 @@ function ApplyAdministrativeAction(PlayerReference, strAction) {
 module.exports = { ApplyAdministrativeAction };
 ```
 
-Mute one sender only for one receiver, verify the state, and remove only the newly added pair. This example uses the context's shared manager; it does not own or unload the shared hook/listener. Its context owner must finish manager cleanup during plugin unload. Unmute requests listening `true` when no manager still owns the pair, not the pre-mute listening value. If cleanup fails, retain the sender/receiver context and resolve the failure before slot reuse. Dual failures preserve the operation error first:
+The example uses the shared manager to mute one sender for one receiver.
+It checks the pair and removes it if the example added it. The context owner
+handles shared-manager teardown. Releasing the last mute for the pair requests
+listening `true`. If cleanup fails, resolve it before either slot is reused.
+An `AggregateError` keeps the operation failure first when cleanup also fails.
 
 ```js
 const { GetAllPlayers, IsMuted, Mute, GetSpectators, Unmute } = require("players");
@@ -500,7 +570,7 @@ if (g_Sender && g_Receiver) {
 | Export | Result | Purpose |
 | --- | --- | --- |
 | `GetEyeLocation(PlayerReference)` / `SetEyeLocation(PlayerReference, EyeLocation)` | `Vector` / `boolean` | Read the eye world position or move the origin so the eye reaches that position. |
-| `Push(PlayerReference, flHorizontalMultiplier, flVerticalMultiplier, bVerticalOverride = false)` | `boolean` | Write a view-relative base velocity. |
+| `Push(PlayerReference, flHorizontalMultiplier, flVerticalMultiplier, bVerticalOverride = false)` | `boolean` | Write base velocity using the view direction. Scale `X` and `Y` by `flHorizontalMultiplier`. Scale `Z` by `flVerticalMultiplier`, or set `Z` directly to it when `bVerticalOverride` is `true`. |
 | `GetNoClip(PlayerReference)` / `SetNoClip(PlayerReference, bEnabled)` | `boolean` / `boolean` | Query or select `MoveType.NoClip`; disabling selects `MoveType.Walk`. |
 | `GetJetpack(PlayerReference)` / `SetJetpack(PlayerReference, bEnabled)` | `boolean` / `boolean` | Query or select `MoveType.Fly`; disabling selects `MoveType.Walk`. |
 | `GetStuck(PlayerReference)` / `SetStuck(PlayerReference, bEnabled)` | `boolean` / `boolean` | Query or select `MoveType.None`; disabling selects `MoveType.Walk`. |
@@ -509,9 +579,15 @@ if (g_Sender && g_Receiver) {
 | `GetFlashlight(PlayerReference)` / `SetFlashlight(PlayerReference, bEnabled)` | `boolean` / `boolean` | Toggle `EntityEffects.DimLight`. |
 | `GetFrozen(PlayerReference)` / `SetFrozen(PlayerReference, bEnabled)` | `boolean` / `boolean` | Capability-conditioned `FL_FROZEN` accessors. |
 
-Noclip, jetpack, and stuck all own the same move-type property. Do not use their `false` setters to restore an unknown custom move type. Similarly, `SetGodMode(false)` selects `TakeDamage.Yes`, and `SetNoBlock(false)` selects the normal player collision group; use the lower-level entity APIs when an exact custom raw value must survive rollback.
+Noclip, jetpack, and stuck share the move-type property. Each `false` setter
+selects `MoveType.Walk`. `SetGodMode(false)` selects `TakeDamage.Yes`, and
+`SetNoBlock(false)` selects the player collision group. To restore a custom
+mode exactly, capture and restore the raw property with the entity API.
 
-The reversible example below is appropriate only when the game already uses the standard damage and player collision modes represented by these boolean APIs. It attempts every restoration independently and preserves operation/cleanup errors, but it is not atomic or a guaranteed rollback. For production retry, retain the original values with the owning player session rather than discarding them after a failed module load. All SDK access must remain on the game thread, without reentrant disconnect/map changes:
+Use the temporary-state example on the game thread with a stable player slot
+and standard damage and collision modes. It attempts each restoration and
+reports cleanup failures together with the original error. Keep the saved
+values with the player session when cleanup may need a retry.
 
 ```js
 const {
@@ -530,16 +606,16 @@ if ((typeof GetFrozen === "function") !== (typeof SetFrozen === "function")) {
 	throw new Error("The selected SDK exposes an incomplete frozen-state capability.");
 }
 
-const g_Player = GetAllPlayers()[0];
-if (g_Player) {
+const g_CurrentPlayer = GetAllPlayers()[0];
+if (g_CurrentPlayer) {
 	const PreviousState = {
-		Flashlight: GetFlashlight(g_Player),
-		GodMode: GetGodMode(g_Player),
-		NoBlock: GetNoBlock(g_Player),
+		Flashlight: GetFlashlight(g_CurrentPlayer),
+		GodMode: GetGodMode(g_CurrentPlayer),
+		NoBlock: GetNoBlock(g_CurrentPlayer),
 	};
 	const bCanFreeze = (typeof GetFrozen === "function") && (typeof SetFrozen === "function");
-	const bWasFrozen = bCanFreeze ? GetFrozen(g_Player) : false;
-	if ([PreviousState.Flashlight, PreviousState.GodMode, PreviousState.NoBlock, bWasFrozen].some((Value) => typeof Value !== "boolean")) {
+	const bWasFrozen = bCanFreeze ? GetFrozen(g_CurrentPlayer) : false;
+	if ([PreviousState.Flashlight, PreviousState.GodMode, PreviousState.NoBlock, bWasFrozen].some((bState) => typeof bState !== "boolean")) {
 		throw new TypeError("Player-state getters must return booleans.");
 	}
 
@@ -548,19 +624,19 @@ if (g_Player) {
 
 	try {
 		const vecUpdateResults = [
-			SetFlashlight(g_Player, !PreviousState.Flashlight),
-			SetGodMode(g_Player, !PreviousState.GodMode),
-			SetNoBlock(g_Player, !PreviousState.NoBlock),
+			SetFlashlight(g_CurrentPlayer, !PreviousState.Flashlight),
+			SetGodMode(g_CurrentPlayer, !PreviousState.GodMode),
+			SetNoBlock(g_CurrentPlayer, !PreviousState.NoBlock),
 		];
 
 		if (bCanFreeze) {
-			vecUpdateResults.push(SetFrozen(g_Player, !bWasFrozen));
+			vecUpdateResults.push(SetFrozen(g_CurrentPlayer, !bWasFrozen));
 		}
 
-		const bFlashlightApplied = GetFlashlight(g_Player) === !PreviousState.Flashlight;
-		const bGodModeApplied = GetGodMode(g_Player) === !PreviousState.GodMode;
-		const bNoBlockApplied = GetNoBlock(g_Player) === !PreviousState.NoBlock;
-		const bFrozenApplied = !bCanFreeze || (GetFrozen(g_Player) === !bWasFrozen);
+		const bFlashlightApplied = GetFlashlight(g_CurrentPlayer) === !PreviousState.Flashlight;
+		const bGodModeApplied = GetGodMode(g_CurrentPlayer) === !PreviousState.GodMode;
+		const bNoBlockApplied = GetNoBlock(g_CurrentPlayer) === !PreviousState.NoBlock;
+		const bFrozenApplied = !bCanFreeze || (GetFrozen(g_CurrentPlayer) === !bWasFrozen);
 		if (vecUpdateResults.some((bResult) => bResult !== true) || !bFlashlightApplied || !bGodModeApplied || !bNoBlockApplied || !bFrozenApplied) {
 			throw new Error("The temporary player-state changes were not applied.");
 		}
@@ -572,7 +648,7 @@ if (g_Player) {
 		const vecCleanupErrors = [];
 		const Restore = (Setter, Getter, bPreviousValue) => {
 			try {
-				if ((Setter(g_Player, bPreviousValue) !== true) || (Getter(g_Player) !== bPreviousValue)) {
+				if ((Setter(g_CurrentPlayer, bPreviousValue) !== true) || (Getter(g_CurrentPlayer) !== bPreviousValue)) {
 					throw new Error("The original player state could not be restored.");
 				}
 			} catch (CleanupFailure) {
@@ -603,7 +679,9 @@ if (g_Player) {
 }
 ```
 
-This helper makes the four supported mode selections explicit:
+`SelectMovementMode(PlayerReference, strMode)` accepts `JETPACK`, `NOCLIP`,
+`STUCK`, or `WALK`. It returns `true` after the setter succeeds and the
+boolean movement queries agree with the selection.
 
 ```js
 const {
@@ -644,7 +722,9 @@ function SelectMovementMode(PlayerReference, strMode) {
 module.exports = { SelectMovementMode };
 ```
 
-This helper keeps the eye at its current location and then applies a deliberate view-relative impulse. Call it only as part of gameplay that intends to change the player's velocity:
+`LaunchPlayer(PlayerReference)` writes the current eye location back, then
+sets view-relative base velocity with a fixed vertical component. It returns
+the captured eye location after both writes succeed.
 
 ```js
 const { GetEyeLocation, Push, SetEyeLocation } = require("players");
@@ -666,15 +746,23 @@ module.exports = { LaunchPlayer };
 | Export | Result | Purpose |
 | --- | --- | --- |
 | `GetViewVector(PlayerReference)` | `Vector` | Convert current eye angles to a forward vector. |
-| `GetTraceRay(PlayerReference, unContentMask?, TraceFilter?)` | trace result | Trace from the eye to `MAX_TRACE_LENGTH`. |
-| `GetViewCoordinates(PlayerReference, unContentMask?, TraceFilter?)` | `Vector \| null` | Return the trace hit coordinates. |
+| `GetTraceRay(PlayerReference, unContentMask?, TraceFilter?)` | trace record | Trace from the eye along the view vector for `MAX_TRACE_LENGTH`. The default mask is `ContentMasks.All`. A null or omitted filter excludes the viewer. |
+| `GetViewCoordinates(PlayerReference, unContentMask?, TraceFilter?)` | `Vector \| null` | Return the trace end position on a hit, or `null` on a miss. |
 | `GetViewEntity(PlayerReference, unContentMask?, TraceFilter?)` | entity or `null` | Return the hit non-world entity; world index `0` maps to `null`. |
 | `GetViewPlayer(PlayerReference, unContentMask?, TraceFilter?)` | player or `null` | Return a connected hit player, or `null` for a miss, world hit, non-player, or disconnected player; native dependency/wrapper failures still throw. |
-| `SetViewCoordinates(PlayerReference, ViewCoordinates)` | `boolean` | Turn the player's eye angles toward world coordinates. |
+| `SetViewCoordinates(PlayerReference, ViewCoordinates)` | `boolean` | Turn the player's eye angles toward world coordinates, preserving roll. |
 | `SetViewEntity(PlayerReference, EntityReference)` | `boolean` | Turn toward the entity origin. |
 | `SetViewPlayer(PlayerReference, TargetPlayer)` | `boolean` | Turn toward another player's eye location. |
 
-These helpers issue separate live queries, not one atomic trace snapshot. Keep the caller and any target player valid on the game thread throughout the calls. `AimPlayer()` accepts a player target because its final step uses that player's eye location, not an arbitrary entity.
+Each query reads the live engine independently. Keep the viewer and target
+valid on the game thread throughout the calls. `AimPlayer()` takes a player
+target for its eye location. For trace record fields, see
+[`engines/trace`](engines-trace.md).
+
+`ReadViewTarget(PlayerReference)` checks the trace and direction, then
+returns coordinates, indexes, direction, and fraction. Its `EntityIndex`
+and `PlayerIndex` fields are `null` when the query cannot resolve the
+corresponding entity or connected player.
 
 ```js
 const {
@@ -724,38 +812,38 @@ function ReadViewTarget(PlayerReference) {
 		}
 	}
 
-	let nViewEntityIndex = null;
+	let unViewEntityIndex = null;
 
 	if (ViewEntity !== null) {
 		if ((typeof ViewEntity !== "object") || Array.isArray(ViewEntity)) {
 			throw new Error("The player view entity returned invalid data.");
 		}
 
-		nViewEntityIndex = ViewEntity.Index;
-		if (!Number.isSafeInteger(nViewEntityIndex) || (nViewEntityIndex <= 0)) {
+		unViewEntityIndex = ViewEntity.Index;
+		if (!Number.isSafeInteger(unViewEntityIndex) || (unViewEntityIndex <= 0)) {
 			throw new Error("The player view trace returned an invalid entity index.");
 		}
 	}
 
-	let nTargetPlayerIndex = null;
+	let unTargetPlayerIndex = null;
 
 	if (TargetPlayer !== null) {
 		if ((typeof TargetPlayer !== "object") || Array.isArray(TargetPlayer)) {
 			throw new Error("The player view target returned invalid data.");
 		}
 
-		nTargetPlayerIndex = TargetPlayer.Index;
-		if (!Number.isSafeInteger(nTargetPlayerIndex) || (nTargetPlayerIndex <= 0)) {
+		unTargetPlayerIndex = TargetPlayer.Index;
+		if (!Number.isSafeInteger(unTargetPlayerIndex) || (unTargetPlayerIndex <= 0)) {
 			throw new Error("The player view trace returned an invalid player index.");
 		}
 	}
 
 	return {
 		Coordinates: ViewCoordinates,
-		EntityIndex: nViewEntityIndex,
+		EntityIndex: unViewEntityIndex,
 		Forward: ForwardVector,
 		Fraction: flTraceFraction,
-		PlayerIndex: nTargetPlayerIndex,
+		PlayerIndex: unTargetPlayerIndex,
 	};
 }
 
@@ -766,6 +854,11 @@ if (g_CurrentPlayer !== undefined) {
 
 module.exports = { ReadViewTarget };
 ```
+
+`AimPlayer(PlayerReference, TargetPlayer = null)` aims at resolved trace
+coordinates when present, then at the target's origin and eye position when
+provided. It returns `false` when the trace misses and no target is supplied.
+After the requested writes succeed, it returns `true`.
 
 ```js
 const {
@@ -799,9 +892,11 @@ module.exports = { AimPlayer };
 | --- | --- | --- |
 | `GetClientCVarValue(PlayerReference, strConVarName)` | `string` | Query a client ConVar through `IVEngineServer`. |
 | `GetNetInfo(PlayerReference)` | netchannel info or `null` | Resolve the client's live `INetChannelInfo` wrapper. |
-| `SendConVarValue(PlayerReference, strConVarName, strConVarValue)` | `boolean` | Send the selected SDK's client ConVar update message. |
+| `SendConVarValue(PlayerReference, strConVarName, strConVarValue)` | `boolean` | Send the selected SDK's client ConVar update message. The name and value must be strings. |
 
-`SendConVarValue()` sends a client-side ConVar update; it does not mutate the server's actual ConVar or prove client receipt. Use live players/channels on the game thread and do not retain them across disconnects or map changes.
+`SendConVarValue()` reports the send status for a client-side update. Use
+live players and channels on the game thread, and resolve them again after
+disconnect or map change.
 
 ```js
 const { NET_FLOW } = require("netchannel");
@@ -830,13 +925,14 @@ if (g_CurrentPlayer !== null) {
 		throw new Error("The player has no active network channel.");
 	}
 
-	const strClientLanguage = GetClientCVarValue(g_CurrentPlayer, "cl_language");
+	const strLanguageConVarName = "cl_language";
+	const strClientLanguage = GetClientCVarValue(g_CurrentPlayer, strLanguageConVarName);
 	const flOutgoingLatency = NetChannelInfo.GetNetChannelLatency(NET_FLOW.Outgoing);
 	if ((typeof strClientLanguage !== "string") || !Number.isFinite(flOutgoingLatency)) {
 		throw new Error("The client networking state could not be read.");
 	}
 
-	if (SendConVarValue(g_CurrentPlayer, "cl_language", strClientLanguage) !== true) {
+	if (SendConVarValue(g_CurrentPlayer, strLanguageConVarName, strClientLanguage) !== true) {
 		throw new Error("The client ConVar update could not be sent.");
 	}
 }
@@ -846,7 +942,7 @@ if (g_CurrentPlayer !== null) {
 
 | Export | Result | Purpose |
 | --- | --- | --- |
-| `GetActiveWeapon(PlayerReference)` | weapon or `null` | Read the current active-weapon handle. |
+| `GetActiveWeapon(PlayerReference)` | native weapon or `null` | Resolve the current active-weapon handle. |
 | `SetActiveWeapon(PlayerReference, WeaponReference)` | `true \| undefined` | Replace the active-weapon handle; a failed storage write returns `undefined`, while argument/dependency errors still throw. |
 | `GetWeaponIndexes(PlayerReference, strClassName = null, RequiredWeaponFilters = null, ExcludedWeaponFilters = null)` | number array | Enumerate owned weapon indexes and apply class/filter constraints. |
 | `GetWeapons(PlayerReference, strClassName = null, RequiredWeaponFilters = null, ExcludedWeaponFilters = null)` | weapon array | Return decorated owned weapons. |
@@ -856,7 +952,9 @@ if (g_CurrentPlayer !== null) {
 | `GetProjectileAmmo(PlayerReference, strProjectileName)` | `number \| undefined` | Read the profile-backed signed 32-bit ammo property; a failed complete-value read returns `undefined`. |
 | `SetProjectileAmmo(PlayerReference, strProjectileName, nAmmoValue)` | `true \| undefined` | Write a signed 32-bit ammunition value; a failed complete-value write returns `undefined`. The caller chooses a game-valid amount. |
 
-The example queries inventories separately, so it assumes no reentrant inventory changes during the game-thread operation. The original and selected weapons must remain live throughout restoration. Cleanup can fail; retain the original weapon and player-session context for an explicit retry rather than assuming an atomic rollback.
+The example queries the inventory several times. Run it on the game thread
+while the inventory is stable and both selected weapons remain live. Keep
+the original weapon and player identity if restoration must be retried.
 
 ```js
 const {
@@ -870,14 +968,21 @@ const {
 	GetWeapons,
 } = require("players");
 
-function ValidateOptionalWeapon(WeaponReference, strWeaponRole) {
+function ReadOptionalWeaponIndex(WeaponReference, strWeaponRole) {
 	if (WeaponReference === null) {
-		return;
+		return null;
 	}
 
-	if ((typeof WeaponReference !== "object") || Array.isArray(WeaponReference) || !Number.isSafeInteger(WeaponReference.Index) || (WeaponReference.Index <= 0)) {
+	if ((typeof WeaponReference !== "object") || Array.isArray(WeaponReference)) {
 		throw new Error(`${strWeaponRole} is not a valid weapon.`);
 	}
+
+	const unWeaponIndex = WeaponReference.Index;
+	if (!Number.isSafeInteger(unWeaponIndex) || (unWeaponIndex <= 0)) {
+		throw new Error(`${strWeaponRole} is not a valid weapon.`);
+	}
+
+	return unWeaponIndex;
 }
 
 const g_CurrentPlayer = GetAllPlayers()[0];
@@ -888,6 +993,7 @@ if (g_CurrentPlayer !== undefined) {
 	const FirstWeapon = GetWeapon(g_CurrentPlayer);
 	const PrimaryWeapon = GetPrimaryWeapon(g_CurrentPlayer);
 	const SecondaryWeapon = GetSecondaryWeapon(g_CurrentPlayer);
+
 	if (!Array.isArray(vecOwnedWeapons) || !Array.isArray(vecOwnedWeaponIndexes)) {
 		throw new Error("The player weapon enumerators returned invalid collections.");
 	}
@@ -903,29 +1009,28 @@ if (g_CurrentPlayer !== undefined) {
 			throw new Error(`Owned weapon ${unWeaponPosition} is missing.`);
 		}
 
-		ValidateOptionalWeapon(OwnedWeapon, `Owned weapon ${unWeaponPosition}`);
-
-		if (!Number.isSafeInteger(unOwnedWeaponIndex) || (unOwnedWeaponIndex !== OwnedWeapon.Index)) {
+		const unResolvedWeaponIndex = ReadOptionalWeaponIndex(OwnedWeapon, `Owned weapon ${unWeaponPosition}`);
+		if (!Number.isSafeInteger(unOwnedWeaponIndex) || (unOwnedWeaponIndex !== unResolvedWeaponIndex)) {
 			throw new Error(`Owned weapon ${unWeaponPosition} has an inconsistent index.`);
 		}
 	}
 
-	ValidateOptionalWeapon(ActiveWeapon, "Active weapon");
-	ValidateOptionalWeapon(FirstWeapon, "First matching weapon");
-	ValidateOptionalWeapon(PrimaryWeapon, "Primary weapon");
-	ValidateOptionalWeapon(SecondaryWeapon, "Secondary weapon");
+	const unActiveWeaponIndex = ReadOptionalWeaponIndex(ActiveWeapon, "Active weapon");
+	ReadOptionalWeaponIndex(FirstWeapon, "First matching weapon");
+	ReadOptionalWeaponIndex(PrimaryWeapon, "Primary weapon");
+	ReadOptionalWeaponIndex(SecondaryWeapon, "Secondary weapon");
 
-	if ((ActiveWeapon !== null) && (vecOwnedWeapons.length > 0)) {
+	if ((unActiveWeaponIndex !== null) && (vecOwnedWeapons.length > 0)) {
 		const SelectedWeapon = vecOwnedWeapons[0];
+		const unSelectedWeaponIndex = vecOwnedWeaponIndexes[0];
 		let bOperationFailed = false;
 		let OperationFailure = null;
 
 		try {
 			const bWeaponSelected = SetActiveWeapon(g_CurrentPlayer, SelectedWeapon);
-			const ConfirmedSelectedWeapon = GetActiveWeapon(g_CurrentPlayer);
-			ValidateOptionalWeapon(ConfirmedSelectedWeapon, "Confirmed selected weapon");
+			const unConfirmedWeaponIndex = ReadOptionalWeaponIndex(GetActiveWeapon(g_CurrentPlayer), "Confirmed selected weapon");
 
-			if ((bWeaponSelected !== true) || (ConfirmedSelectedWeapon === null) || (ConfirmedSelectedWeapon.Index !== SelectedWeapon.Index)) {
+			if ((bWeaponSelected !== true) || (unConfirmedWeaponIndex !== unSelectedWeaponIndex)) {
 				throw new Error("The selected owned weapon could not become active.");
 			}
 		} catch (Failure) {
@@ -935,10 +1040,9 @@ if (g_CurrentPlayer !== undefined) {
 		} finally {
 			try {
 				const bWeaponRestored = SetActiveWeapon(g_CurrentPlayer, ActiveWeapon);
-				const ConfirmedActiveWeapon = GetActiveWeapon(g_CurrentPlayer);
-				ValidateOptionalWeapon(ConfirmedActiveWeapon, "Restored active weapon");
+				const unRestoredWeaponIndex = ReadOptionalWeaponIndex(GetActiveWeapon(g_CurrentPlayer), "Restored active weapon");
 
-				if ((bWeaponRestored !== true) || (ConfirmedActiveWeapon === null) || (ConfirmedActiveWeapon.Index !== ActiveWeapon.Index)) {
+				if ((bWeaponRestored !== true) || (unRestoredWeaponIndex !== unActiveWeaponIndex)) {
 					throw new Error("The original active weapon could not be restored.");
 				}
 			} catch (CleanupFailure) {
@@ -953,8 +1057,10 @@ if (g_CurrentPlayer !== undefined) {
 }
 ```
 
-Projectile names are keys from the selected SDK's weapon profile, not entity indexes. Some profiles have no
-projectile-ammo mapping, so the example first selects a key whose weapon record declares an ammo property. It rejects negative ammo as plugin policy even though native ammo values are signed. The profile must also provide its valid native ammo-property prefix; SDK/property failures still throw:
+Pass a projectile key from the selected SDK's weapon profile. The example
+selects a record with an ammo property, then writes back the same nonnegative
+count and reads it again. The profile must supply a valid native ammo-property
+prefix. Native reads and writes use signed 32-bit values.
 
 ```js
 const { WEAPON_MANAGER } = require("weapons/manager");
@@ -1019,9 +1125,15 @@ if ((g_CurrentPlayer !== undefined) && (g_strProjectileName !== null)) {
 | `RestrictWeapons(PlayerReference, ...vecWeaponsToRestrict)` | `true` | Add player-owned restrictions for every supplied weapon name/object. |
 | `UnrestrictWeapons(PlayerReference, ...vecWeaponsToUnrestrict)` | `true` | Remove the corresponding player restrictions. |
 | `IsWeaponRestricted(PlayerReference, WeaponReference)` | `boolean` | Return the inverse of the restriction manager's `CanUse()` result. |
-| `DropWeapon(PlayerReference, WeaponReference, DropTarget = null, DropVelocity = null)` | `true` after dispatch | Call the selected SDK's void `Weapon_Drop()` operation; `true` does not prove that inventory changed. Invalid inputs/native failures throw. |
+| `DropWeapon(PlayerReference, WeaponReference, DropTarget = null, DropVelocity = null)` | `true` after dispatch | Call the selected SDK's void `Weapon_Drop()` operation. Invalid inputs and native failures throw. Check the current inventory for the result. |
 
-Temporary restrictions belong to the current player session. Pass a player object: numeric restriction selectors are engine user IDs, not player-slot indexes. The example removes only restrictions it added, attempts cleanup independently for every weapon, and preserves operation/cleanup failures. Adding a restriction matching the current weapon can request removal of that weapon entity; removing the restriction does not recreate it. This example restores restriction state, not inventory, and is appropriate only when that side effect is intended. It is not atomic: if cleanup fails, retain the original states and resolve the failure before session/slot reuse. Keep SDK calls on the game thread without reentrant inventory or player changes:
+Temporary restrictions belong to the current player session. Pass a player
+object. The restriction API interprets numeric selectors as engine user IDs.
+The example captures weapon names before applying restrictions. Adding a
+restriction can remove a matching active weapon, so cleanup uses those names
+to release only the restrictions the example added. Run the example when
+inventory removal is intended. Keep the player session valid throughout the
+game-thread calls and resolve any cleanup failure before slot reuse.
 
 ```js
 const {
@@ -1039,22 +1151,28 @@ if (g_CurrentPlayer !== undefined) {
 		throw new Error("The weapon enumerator returned an invalid collection.");
 	}
 
-	const vecSelectedWeapons = [];
 	const mapPreviousRestrictionStates = new Map();
-	const vecNewlyRestrictedWeapons = [];
+	const vecNewlyRestrictedWeaponNames = [];
 	const unSelectedWeaponCount = Math.min(vecOwnedWeapons.length, 2);
 	for (let unWeaponPosition = 0; unWeaponPosition < unSelectedWeaponCount; unWeaponPosition += 1) {
-		const SelectedWeapon = vecOwnedWeapons[unWeaponPosition];
-		const bWeaponWasRestricted = IsWeaponRestricted(g_CurrentPlayer, SelectedWeapon);
+		const strWeaponName = vecOwnedWeapons[unWeaponPosition]?.Weapon;
+		if ((typeof strWeaponName !== "string") || (strWeaponName.trim().length === 0)) {
+			throw new Error(`Weapon ${unWeaponPosition} returned an invalid name.`);
+		}
+
+		if (mapPreviousRestrictionStates.has(strWeaponName)) {
+			continue;
+		}
+
+		const bWeaponWasRestricted = IsWeaponRestricted(g_CurrentPlayer, strWeaponName);
 		if (typeof bWeaponWasRestricted !== "boolean") {
 			throw new Error(`Weapon ${unWeaponPosition} returned an invalid restriction state.`);
 		}
 
-		vecSelectedWeapons.push(SelectedWeapon);
-		mapPreviousRestrictionStates.set(SelectedWeapon, bWeaponWasRestricted);
+		mapPreviousRestrictionStates.set(strWeaponName, bWeaponWasRestricted);
 
 		if (!bWeaponWasRestricted) {
-			vecNewlyRestrictedWeapons.push(SelectedWeapon);
+			vecNewlyRestrictedWeaponNames.push(strWeaponName);
 		}
 	}
 
@@ -1062,12 +1180,12 @@ if (g_CurrentPlayer !== undefined) {
 	let OperationFailure = null;
 
 	try {
-		if ((vecNewlyRestrictedWeapons.length > 0) && (RestrictWeapons(g_CurrentPlayer, ...vecNewlyRestrictedWeapons) !== true)) {
+		if ((vecNewlyRestrictedWeaponNames.length > 0) && (RestrictWeapons(g_CurrentPlayer, ...vecNewlyRestrictedWeaponNames) !== true)) {
 			throw new Error("The temporary weapon restrictions were not applied.");
 		}
 
-		for (const RestrictedWeapon of vecNewlyRestrictedWeapons) {
-			if (IsWeaponRestricted(g_CurrentPlayer, RestrictedWeapon) !== true) {
+		for (const strWeaponName of vecNewlyRestrictedWeaponNames) {
+			if (IsWeaponRestricted(g_CurrentPlayer, strWeaponName) !== true) {
 				throw new Error("A temporary weapon restriction was not applied.");
 			}
 		}
@@ -1077,9 +1195,10 @@ if (g_CurrentPlayer !== undefined) {
 		throw Failure;
 	} finally {
 		const vecCleanupErrors = [];
-		for (const RestrictedWeapon of vecNewlyRestrictedWeapons) {
+
+		for (const strWeaponName of vecNewlyRestrictedWeaponNames) {
 			try {
-				if (UnrestrictWeapons(g_CurrentPlayer, RestrictedWeapon) !== true) {
+				if (UnrestrictWeapons(g_CurrentPlayer, strWeaponName) !== true) {
 					throw new Error("An original weapon restriction could not be restored.");
 				}
 			} catch (CleanupFailure) {
@@ -1087,10 +1206,9 @@ if (g_CurrentPlayer !== undefined) {
 			}
 		}
 
-		for (const SelectedWeapon of vecSelectedWeapons) {
+		for (const [strWeaponName, bPreviousRestrictionState] of mapPreviousRestrictionStates) {
 			try {
-				const bRestoredRestrictionState = IsWeaponRestricted(g_CurrentPlayer, SelectedWeapon);
-				const bPreviousRestrictionState = mapPreviousRestrictionStates.get(SelectedWeapon);
+				const bRestoredRestrictionState = IsWeaponRestricted(g_CurrentPlayer, strWeaponName);
 				if (bRestoredRestrictionState !== bPreviousRestrictionState) {
 					throw new Error("An original weapon restriction state was not restored.");
 				}
@@ -1114,7 +1232,10 @@ if (g_CurrentPlayer !== undefined) {
 }
 ```
 
-Request an active-weapon drop toward the current trace hit. This requires live player/weapon objects and target/velocity values throughout the game-thread call. A `true` result means the SDK call returned, not that it confirmed a physical drop:
+`DropActiveWeapon(PlayerReference)` requests a drop toward the trace hit.
+It returns `false` when the active weapon or hit coordinates are absent,
+and otherwise reports SDK dispatch. Keep the player and weapon live during
+the game-thread call.
 
 ```js
 const { Vector } = require("mathlib");
@@ -1132,12 +1253,12 @@ function DropActiveWeapon(PlayerReference) {
 	}
 
 	const DropVelocity = new Vector(0, 0, 120);
-	const bWeaponDropped = DropWeapon(PlayerReference, ActiveWeapon, DropTarget, DropVelocity);
-	if (typeof bWeaponDropped !== "boolean") {
+	const bDropDispatched = DropWeapon(PlayerReference, ActiveWeapon, DropTarget, DropVelocity);
+	if (typeof bDropDispatched !== "boolean") {
 		throw new Error("DropWeapon() returned an invalid result.");
 	}
 
-	return bWeaponDropped;
+	return bDropDispatched;
 }
 
 module.exports = { DropActiveWeapon };
@@ -1145,43 +1266,59 @@ module.exports = { DropActiveWeapon };
 
 ## Errors
 
-- Native error reporting is best effort: contextual JavaScript error creation can fail, and these guards do not guarantee Error-object allocation or termination/OOM recovery.
-- Loading fails when the native `players` module or a mandatory composed dependency is absent.
-- `Player()` and `FromUserID()` throw when the requested live client cannot be resolved; nullable weapon and trace
-  lookups return `null` where documented.
-- Objects missing required native player methods fail decoration. The structural check accepts inherited callable methods and does not prove native provenance or a live player session.
-- Missing SDK properties, team/class names, projectile mappings and optional capabilities throw from their owning
-  modules instead of returning fabricated values.
-- Boolean-result operations may return `false` on rejection; invalid argument types/ranges and native failures throw as documented by each API. Failed native active-weapon writes and ammunition reads/writes can instead return `undefined`; require each operation's documented success result. Restriction wrappers return `true` after their delegated calls, and `DropWeapon()` reports dispatch rather than a confirmed inventory change.
-- Native `GetActiveWeapon()`, `SetActiveWeapon()`, `GetWeaponIndices()`, `GetProjectileIndices()`, and `GetProjectileAmmo()` callbacks catch C++ exceptions and attempt to raise operation-specific JavaScript errors. Input `Index`/handle getter and string-conversion exceptions propagate unchanged.
-- Native handle access checks the complete selected-SDK storage range and alignment; projectile ammunition reads and writes check the complete `int` range. Numeric checks do not prove arbitrary memory is mapped or live. Invalid handle ranges retain the existing `null`, no-result, or skipped-slot behavior of the corresponding operation.
-- Native integer/vector/entity-property callbacks, `SetProjectileAmmo()`, and HLTV/vehicle/observer query callbacks also catch C++ exceptions and attempt to raise operation-specific JavaScript errors. Player-selector, property-name conversion, and vector-component getter exceptions propagate unchanged.
-- Native property-name lookup snapshots the selected entity's SDK handle before coercing names and rejects removal/slot reuse before accessing property storage. `DropWeapon()` similarly revalidates both handles after reading optional vectors, then reacquires the original objects before dispatch. Getter side effects are not rolled back and SDK object lifetimes are not pinned.
-- Native `SetActiveWeapon()` selects the player before reading the weapon, then verifies both live SDK handles before resolving and writing the active-weapon property. Removal or slot reuse from a weapon getter stops the write; a detached weapon handle is rejected.
-- Native `GetWeaponIndices()` and integer send-property lookup revalidate the original player after string coercion and reacquire its address before accessing storage. Weapon-property prefixes and integer property paths must not contain NUL bytes, because the SDK consumes null-terminated names.
-- Native weapon/projectile index arrays are populated with own numeric data properties. Inherited JavaScript setters are not called while iterating SDK storage.
-- Native `Player()` selection, all/human/bot/team collection callbacks, and team-number/name lookups catch C++ exceptions and attempt to raise JavaScript errors. Their existing nullable results, filters and unknown-team sentinels remain unchanged. These guards do not keep player sessions or SDK interfaces alive; resolve live players again after lifecycle changes.
-- Native `GetMaximumClients()` and `GetClientCount()` callbacks also catch C++ exceptions and attempt to raise JavaScript errors; successful calls retain their existing numeric slot-limit and connected-client-count results.
-- Native `GetPlayerFromUserID()` and `SpawnPlayer()` callbacks catch C++ exceptions and attempt to raise JavaScript errors while preserving an existing input exception. Spawn keeps its force/team/death checks and selected-SDK availability; a dispatched spawn is not rolled back if a later failure occurs.
-- Integer field reads and writes check the complete `int` range. Vector access requires a complete, aligned range containing a live SDK `Vector`; entity fields use the selected-SDK handle representation. Range failures preserve the corresponding no-result or `null` behavior. Vehicle/observer presence checks retain the existing positive-integer fallback when the stored value does not resolve to a live handle.
-- Native `IsObserver()` evaluates the player selector once, then checks mode and, when needed, target for that resolved index. A getter cannot select another player for the fallback check. This is not an atomic snapshot of changing SDK state and does not pin the player session.
+- Loading requires the native `players` module and its composed dependencies.
+  Missing SDK properties, profiles, and capabilities throw from the owning
+  modules.
+- `Player()` and `FromUserID()` throw if resolution fails. Nullable weapon and
+  trace lookups return `null` where documented. Decoration requires callable
+  native-shaped methods and accepts inherited methods. Pass live wrappers
+  obtained from the engine.
+- Check the result documented for each operation. Boolean operations can
+  return `false` on rejection. Active-weapon writes and ammunition access can
+  return `undefined` on storage failure. Restriction wrappers return `true`
+  after delegation. `DropWeapon()` reports SDK dispatch.
+- Native callback boundaries attempt to report C++ failures as contextual
+  JavaScript errors. An original selector, handle, property-name conversion,
+  or vector-component exception propagates intact. Error reporting depends
+  on the runtime being able to construct an error.
+- Native integer access checks the complete `int` range. Handle and vector
+  paths also check the required alignment. These checks rely on live SDK
+  storage. Invalid ranges return the documented `null` or no-result sentinel
+  or skip the affected slot. Index arrays publish own numeric data properties.
+- Property lookup revalidates the original entity after coercing names.
+  Weapon-prefix and integer-property paths require NUL-free names. The
+  binding reacquires the entity before accessing its storage.
+- `SetActiveWeapon()` resolves the player before reading the weapon and
+  validates both handles before a write. Removal, slot reuse, or a detached
+  weapon stops the write. `DropWeapon()` revalidates both handles after reading
+  the optional vectors and reacquires the originals before SDK dispatch.
+  Side effects from an input getter can persist after failure.
+- `Spawn()` applies the selected SDK's eligibility checks. A later error
+  leaves dispatched spawn effects in place. Vehicle and observer checks can
+  use a positive-integer fallback for unresolved handles. `IsObserver()`
+  resolves the index once and uses it for both mode and target queries.
 
 ## Lifecycle
 
-- Resolve players again after disconnects and map transitions.
-- Read live properties or call live methods when the value is needed; do not retain mutable player state as a permanent cache.
-- Treat `SetEyeLocation()` as movement, not as an eye-angle setter.
-- Do not combine the noclip, jetpack, and stuck setters without owning the complete move-type lifecycle.
-- Pass strings to `SendConVarValue()`; numeric values are rejected instead of coerced. Player and string conversion errors stop the operation before the next conversion or native send, preserving the original JavaScript exception; C++ failures are caught at the callback boundary, which attempts to raise a contextual JavaScript error. The selected SDK's ConVar message must fit the fixed 256-byte bit-writer buffer, including its protocol header; oversized or overflowed messages return `false` without being sent.
-- Remove voice mutes and weapon restrictions during plugin unload.
-- Put `Kick()`, `Ban()`, `Slay()`, forced spawn, and team changes behind explicit authorization.
+- Resolve players again after disconnect or map change. Read live state when
+  you need it.
+- `SetEyeLocation()` changes the player's position. Track the raw move type
+  when combining noclip, jetpack, and stuck operations.
+- `SendConVarValue()` requires string inputs. A selector or conversion
+  exception propagates immediately, before later conversions or the send.
+  The selected SDK message must fit the 256-byte bit-writer buffer including
+  its header. An oversized or overflowed message returns `false` before
+  sending.
+- Release owned voice mutes and weapon restrictions during plugin unload.
+- Authorize `Kick()`, `Ban()`, `Slay()`, forced spawn, and team changes before
+  dispatch.
 
 ## Related Modules
 
-- [`players/entity`](players-entity.md) documents the same operations as decorated instance methods.
+- [`players/entity`](players-entity.md) documents decorated player instance methods.
 - [`players/teams`](players-teams.md) exposes the selected SDK's team and class profile.
 - [`players/voice`](players-voice.md) owns sender/receiver mute state.
-- [`netchannel`](netchannel.md) provides the live channel objects returned by `GetNetInfo()` and used by `SendConVarValue()`.
+- [`netchannel`](netchannel.md) documents the live channel wrappers returned by `GetNetInfo()`.
 - [`weapons`](weapons.md) and [`weapons/manager`](weapons-manager.md) provide decorated weapons and selected-profile metadata.
-- [`entities`](entities.md) provides lower-level raw properties and collision state when a boolean player helper
-  cannot preserve a custom value.
+- [`entities`](entities.md) exposes the raw properties and collision state
+  used to preserve custom values.

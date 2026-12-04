@@ -15,7 +15,11 @@ if (process.argv.length > 2) {
 const g_strNativeSource = g_FileSystem.readFileSync(g_Path.join(__dirname, "..", "src", "sourcejs", "modules", "ModuleBindings.cpp"), "utf8").replace(/\r\n/g, "\n");
 const g_vecConversionSignatures = ["bool GetInt32Argument(", "bool GetNumberArgument(", "bool GetUInt32Argument("];
 const g_vecPlayerReceiverSignatures = ["void PlayerKickMethodCallback(", "void PlayerBanMethodCallback(", "void PlayerChangeTeamMethodCallback("];
-const g_vecPlayerArgumentSignatures = ["void SetPlayerNameCallback(", "void SendClientCommandCallback(", "void SayCallback(", "void SayToTeamCallback("];
+const g_vecPlayerArgumentSignatures = ["void SetPlayerNameCallback(", "void SendClientCommandCallback(", "void DispatchPlayerChatCommand("];
+const g_vecPlayerChatCommands = [
+	{ Signature: "void SayCallback(", CommandPrefix: "say " },
+	{ Signature: "void SayToTeamCallback(", CommandPrefix: "say_team " },
+];
 const g_vecCounterStrikePlayerSignatures = ["void PlayersCounterStrikeHasC4MethodCallback(", "void PlayersCounterStrikeSpawnMethodCallback("];
 
 let g_unRejectedRegressionCount = 0;
@@ -54,6 +58,12 @@ function AssertNativeArgumentGuards(strSource) {
 	for (const strSignature of g_vecPlayerArgumentSignatures) {
 		const strCallback = ExtractFunction(strSource, strSignature);
 		g_Assert.match(strCallback, /if \(!ReadEntityIndex\(pIsolate, LocalContext, LocalPlayerValue, nPlayerIndex\)\) \{\s*return;\s*}/);
+	}
+
+	for (const ChatCommand of g_vecPlayerChatCommands) {
+		const strCallback = ExtractFunction(strSource, ChatCommand.Signature);
+		g_Assert(strCallback.includes(`constexpr char kCommandPrefix[] = "${ChatCommand.CommandPrefix}";`));
+		g_Assert(strCallback.includes("DispatchPlayerChatCommand(CallbackInformation, kCommandPrefix, kOperationName, kInvalidArgumentsErrorMessage);"));
 	}
 
 	const strPlayerInformation = ExtractFunction(strSource, "IPlayerInfo* RequirePlayerInformationArgument(");
@@ -108,6 +118,10 @@ for (const strSignature of g_vecPlayerReceiverSignatures) {
 
 for (const strSignature of g_vecPlayerArgumentSignatures) {
 	AssertRegression(strSignature, "!ReadEntityIndex(pIsolate, LocalContext, LocalPlayerValue, nPlayerIndex)", "false");
+}
+
+for (const ChatCommand of g_vecPlayerChatCommands) {
+	AssertRegression(ChatCommand.Signature, "DispatchPlayerChatCommand(", "OtherPlayerChatCommand(");
 }
 
 AssertRegression("IPlayerInfo* RequirePlayerInformationArgument(", "!ReadEntityIndex(pIsolate, LocalContext, CallbackInformation[kPlayerArgumentIndex], nEntityIndex)", "false");

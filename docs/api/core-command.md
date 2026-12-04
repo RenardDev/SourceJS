@@ -84,12 +84,12 @@ const { CORE_COMMAND, CoreCommandManager, NormalizeCommandPath } = require("core
 | `Name` | Writable root command name, initially set from `Options.Name` or `"sjs"`. |
 | `Commands` | Writable property containing the live `Map` keyed by normalized command paths. |
 | `Logger` | Writable property containing the logger used by message and warning methods. |
-| `GetCommandPathKey` | `GetCommandPathKey(CommandPath)` |
-| `RegisterCommand` | `RegisterCommand(CommandPath, Callback, Options = {})` |
-| `UnregisterCommand` | `UnregisterCommand(CommandPath)` |
-| `RunCommand` | `RunCommand(CommandLine, Context = {})`; accepts a command-line string or an array of string tokens. |
-| `GetCommandList` | `GetCommandList(CommandPath = [])` |
-| `GetCommandHelp` | `GetCommandHelp(CommandPath = [])` |
+| `GetCommandPathKey` | `GetCommandPathKey(CommandPath)` returns the normalized path tokens joined by spaces. |
+| `RegisterCommand` | `RegisterCommand(CommandPath, Callback, Options = {})` stores or replaces the normalized path and returns `Callback`. |
+| `UnregisterCommand` | `UnregisterCommand(CommandPath)` returns `true` if the normalized path was removed, or `false` if it was absent. |
+| `RunCommand` | `RunCommand(CommandLine, Context = {})` accepts a command-line string or string-token array. It returns `true` after invoking a matching callback and `false` if none matches. A thrown callback error propagates. |
+| `GetCommandList` | `GetCommandList(CommandPath = [])` returns matching list rows sorted by signature. |
+| `GetCommandHelp` | `GetCommandHelp(CommandPath = [])` returns formatted help or a no-match message as a string. |
 | `LogCommandMessage` | `LogCommandMessage(Message)`; converts `Message` with `String()` before calling the configured logger. |
 | `LogCommandWarning` | `LogCommandWarning(Message)`; converts `Message` with `String()` before calling the configured logger. |
 | `PrintSourceJSCredits` | `PrintSourceJSCredits()` |
@@ -138,10 +138,10 @@ function ShowMatchStatus(CommandContext) {
 	console.log(`Match status requested for ${strMatchID}.`);
 }
 
-const g_MatchCommandManager = new CoreCommandManager({ Name: "sjs_match" });
-g_MatchCommandManager.RegisterCommand(["status"], ShowMatchStatus, { Description: "Show one match." });
+const MatchCommandManager = new CoreCommandManager({ Name: "sjs_match" });
+MatchCommandManager.RegisterCommand(["status"], ShowMatchStatus, { Description: "Show one match." });
 
-if (!g_MatchCommandManager.RunCommand("sjs_match status \"finals-1\"")) {
+if (!MatchCommandManager.RunCommand("sjs_match status \"finals-1\"")) {
 	throw new Error("Unable to dispatch the match status command.");
 }
 ```
@@ -159,8 +159,8 @@ console.log(`Command tree implementation: ${MODULE_NAME}`);
 ```js
 const { NormalizeCommandPath } = require("core/command");
 
-const g_vecCommandPath = NormalizeCommandPath("plugins load \"match stats\"");
-console.log(g_vecCommandPath);
+const vecCommandPath = NormalizeCommandPath("plugins load \"match stats\"");
+console.log(vecCommandPath);
 // ["plugins", "load", "match stats"]
 ```
 
@@ -176,11 +176,11 @@ function ReloadAllPlugins() {
 }
 
 // These no-op callbacks demonstrate help formatting, not plugin lifecycle operations.
-const g_PluginCommandManager = new CoreCommandManager();
-g_PluginCommandManager.RegisterCommand(["plugins", "reload"], ReloadPlugin, { Description: "Reload one plugin." });
-g_PluginCommandManager.RegisterCommand(["plugins", "reload_all"], ReloadAllPlugins, { Description: "Reload every loaded plugin." });
+const PluginCommandManager = new CoreCommandManager();
+PluginCommandManager.RegisterCommand(["plugins", "reload"], ReloadPlugin, { Description: "Reload one plugin." });
+PluginCommandManager.RegisterCommand(["plugins", "reload_all"], ReloadAllPlugins, { Description: "Reload every loaded plugin." });
 
-console.log(g_PluginCommandManager.GetCommandHelp(["plugins"]));
+console.log(PluginCommandManager.GetCommandHelp(["plugins"]));
 ```
 
 ### `CoreCommandManager.GetCommandList`
@@ -195,11 +195,11 @@ function UnloadExtension() {
 }
 
 // These callbacks are placeholders for listing commands; they do not change extensions.
-const g_ExtensionCommandManager = new CoreCommandManager();
-g_ExtensionCommandManager.RegisterCommand(["extensions", "load"], LoadExtension, { Description: "Load an extension by name." });
-g_ExtensionCommandManager.RegisterCommand(["extensions", "unload"], UnloadExtension, { Description: "Unload an extension by name or index." });
+const ExtensionCommandManager = new CoreCommandManager();
+ExtensionCommandManager.RegisterCommand(["extensions", "load"], LoadExtension, { Description: "Load an extension by name." });
+ExtensionCommandManager.RegisterCommand(["extensions", "unload"], UnloadExtension, { Description: "Unload an extension by name or index." });
 
-for (const CommandListRow of g_ExtensionCommandManager.GetCommandList(["extensions"])) {
+for (const CommandListRow of ExtensionCommandManager.GetCommandList(["extensions"])) {
 	console.log(`${CommandListRow.Signature}: ${CommandListRow.Description}`);
 }
 ```
@@ -209,8 +209,8 @@ for (const CommandListRow of g_ExtensionCommandManager.GetCommandList(["extensio
 ```js
 const { CoreCommandManager } = require("core/command");
 
-const g_CommandManager = new CoreCommandManager();
-g_CommandManager.LogCommandMessage("Core command logging example.");
+const CommandManager = new CoreCommandManager();
+CommandManager.LogCommandMessage("Core command logging example.");
 ```
 
 ### `CoreCommandManager.LogCommandWarning`
@@ -218,8 +218,8 @@ g_CommandManager.LogCommandMessage("Core command logging example.");
 ```js
 const { CoreCommandManager } = require("core/command");
 
-const g_CommandManager = new CoreCommandManager();
-g_CommandManager.LogCommandWarning("Demonstration warning; no plugin state was checked.");
+const CommandManager = new CoreCommandManager();
+CommandManager.LogCommandWarning("Demonstration warning from the core command manager.");
 ```
 
 ### `CoreCommandManager.GetCommandPathKey`
@@ -227,9 +227,9 @@ g_CommandManager.LogCommandWarning("Demonstration warning; no plugin state was c
 ```js
 const { CoreCommandManager } = require("core/command");
 
-const g_CommandManager = new CoreCommandManager();
-const g_strCommandPathKey = g_CommandManager.GetCommandPathKey(["plugins", "reload"]);
-console.log(g_strCommandPathKey);
+const CommandManager = new CoreCommandManager();
+const strCommandPathKey = CommandManager.GetCommandPathKey(["plugins", "reload"]);
+console.log(strCommandPathKey);
 // plugins reload
 ```
 
@@ -238,9 +238,9 @@ console.log(g_strCommandPathKey);
 ```js
 const { CoreCommandManager } = require("core/command");
 
-const g_CommandManager = new CoreCommandManager();
-const g_strCredits = g_CommandManager.PrintSourceJSCredits();
-console.log(`Printed ${g_strCredits.split("\n").length} output lines.`);
+const CommandManager = new CoreCommandManager();
+const strCredits = CommandManager.PrintSourceJSCredits();
+console.log(`Printed ${strCredits.split("\n").length} output lines.`);
 ```
 
 ### `CoreCommandManager.PrintCommandHelp`
@@ -253,20 +253,20 @@ function ListPlugins() {
 }
 
 function LoadPlugin(CommandContext) {
-	const strPluginPath = CommandContext.CommandArguments[0];
-	if (!strPluginPath) {
-		throw new Error("Usage: sjs plugins load <strPluginPath>");
+	const strPluginName = CommandContext.CommandArguments[0];
+	if (!strPluginName) {
+		throw new Error("Usage: sjs plugins load <strPluginName>");
 	}
 
-	console.log(`Demonstration path: ${strPluginPath}; no plugin is loaded.`);
+	console.log(`Demonstration load requested for ${strPluginName}.`);
 }
 
 // These local demonstration commands only illustrate help output.
-const g_PluginCommandManager = new CoreCommandManager();
-g_PluginCommandManager.RegisterCommand(["plugins", "list"], ListPlugins, { Description: "Demonstrate a plugin-list command." });
-g_PluginCommandManager.RegisterCommand(["plugins", "load"], LoadPlugin, { Description: "Demonstrate a path argument without loading a plugin." });
+const PluginCommandManager = new CoreCommandManager();
+PluginCommandManager.RegisterCommand(["plugins", "list"], ListPlugins, { Description: "Demonstrate a plugin-list command." });
+PluginCommandManager.RegisterCommand(["plugins", "load"], LoadPlugin, { Description: "Report the requested plugin name." });
 
-g_PluginCommandManager.PrintCommandHelp(["plugins"]);
+PluginCommandManager.PrintCommandHelp(["plugins"]);
 ```
 
 ### `CoreCommandManager.PrintSourceJSInfo`
@@ -274,9 +274,9 @@ g_PluginCommandManager.PrintCommandHelp(["plugins"]);
 ```js
 const { CoreCommandManager } = require("core/command");
 
-const g_CommandManager = new CoreCommandManager();
-const g_strRuntimeInformation = g_CommandManager.PrintSourceJSInfo();
-console.log(`Printed runtime information (${g_strRuntimeInformation.length} UTF-16 code units).`);
+const CommandManager = new CoreCommandManager();
+const strRuntimeInformation = CommandManager.PrintSourceJSInfo();
+console.log(`Printed runtime information (${strRuntimeInformation.length} UTF-16 code units).`);
 ```
 
 ### `CoreCommandManager.RegisterCommand`
@@ -290,7 +290,7 @@ function StartMatch(CommandContext) {
 		throw new Error("Usage: sjs match start <strMapName>");
 	}
 
-	console.log(`Demonstration map: ${strMapName}; no match is started.`);
+	console.log(`Demonstration start requested for ${strMapName}.`);
 }
 
 const g_vecCommandPath = ["match", "start"];
@@ -299,7 +299,7 @@ if (CORE_COMMAND.Commands.has(g_strCommandPathKey)) {
 	throw new Error("The match start command is already registered; choose another path.");
 }
 
-const g_RegisteredCallback = CORE_COMMAND.RegisterCommand(g_vecCommandPath, StartMatch, { Description: "Demonstrate a map argument without starting a match." });
+const g_RegisteredCallback = CORE_COMMAND.RegisterCommand(g_vecCommandPath, StartMatch, { Description: "Report the requested map name." });
 console.log(`Registered callback: ${g_RegisteredCallback.name || "anonymous"}`);
 
 function UnloadPlugin() {
@@ -328,11 +328,11 @@ function ReportPlayerScore(CommandContext) {
 	console.log(`${CommandContext.RequestedBy} used ${CommandContext.CommandManager.Name} to request the score for player ${unPlayerIndex}.`);
 }
 
-const g_CommandManager = new CoreCommandManager({ Name: "sjs_match" });
-g_CommandManager.RegisterCommand(["player", "score"], ReportPlayerScore);
+const CommandManager = new CoreCommandManager({ Name: "sjs_match" });
+CommandManager.RegisterCommand(["player", "score"], ReportPlayerScore);
 
-const g_bCommandHandled = g_CommandManager.RunCommand("sjs_match player score 3", { RequestedBy: "server console" });
-console.log(`Command handled: ${g_bCommandHandled}`);
+const bCommandHandled = CommandManager.RunCommand("sjs_match player score 3", { RequestedBy: "server console" });
+console.log(`Command handled: ${bCommandHandled}`);
 ```
 
 ### `CoreCommandManager.UnregisterCommand`
@@ -344,12 +344,12 @@ function CancelMatch() {
 	console.log("Demonstration callback invoked; no match is cancelled.");
 }
 
-const g_CommandManager = new CoreCommandManager();
-const g_vecCommandPath = ["match", "cancel"];
-g_CommandManager.RegisterCommand(g_vecCommandPath, CancelMatch);
+const CommandManager = new CoreCommandManager();
+const vecCommandPath = ["match", "cancel"];
+CommandManager.RegisterCommand(vecCommandPath, CancelMatch);
 
-const g_bCommandRemoved = g_CommandManager.UnregisterCommand(g_vecCommandPath);
-console.log(`Command removed: ${g_bCommandRemoved}`);
+const bCommandRemoved = CommandManager.UnregisterCommand(vecCommandPath);
+console.log(`Command removed: ${bCommandRemoved}`);
 ```
 
 ### `CoreCommandManager` state
@@ -357,64 +357,60 @@ console.log(`Command removed: ${g_bCommandRemoved}`);
 ```js
 const { CoreCommandManager } = require("core/command");
 
-const g_vecLogMessages = [];
-const g_CommandLogger = {
+const vecLogMessages = [];
+const CommandLogger = {
 	LogInfo(strMessage) {
-		g_vecLogMessages.push({ Level: "INFO", Message: strMessage });
+		vecLogMessages.push({ Level: "INFO", Message: strMessage });
 	},
 	LogWarning(strMessage) {
-		g_vecLogMessages.push({ Level: "WARNING", Message: strMessage });
+		vecLogMessages.push({ Level: "WARNING", Message: strMessage });
 	},
 };
-const g_CommandManager = new CoreCommandManager({ Name: "sjs_match", Logger: g_CommandLogger });
+const CommandManager = new CoreCommandManager({ Name: "sjs_match", Logger: CommandLogger });
 
 function ShowMatchStatus() {
 	console.log("Current match status requested.");
 }
 
-g_CommandManager.RegisterCommand(["match", "status"], ShowMatchStatus, { Description: "Show the current match status." });
+CommandManager.RegisterCommand(["match", "status"], ShowMatchStatus, { Description: "Show the current match status." });
 
-const g_StatusCommandRecord = g_CommandManager.Commands.get("match status");
-if (!g_StatusCommandRecord) {
+const StatusCommandRecord = CommandManager.Commands.get("match status");
+if (!StatusCommandRecord) {
 	throw new Error("The match status command was not registered.");
 }
 
-g_CommandManager.LogCommandMessage(`Registered commands: ${g_CommandManager.Commands.size}`);
+CommandManager.LogCommandMessage(`Registered commands: ${CommandManager.Commands.size}`);
 
-const g_CommandRecordState = {
-	CallbackName: g_StatusCommandRecord.Callback.name,
-	Description: g_StatusCommandRecord.Description,
-	Path: g_StatusCommandRecord.Path,
+const CommandRecordState = {
+	CallbackName: StatusCommandRecord.Callback.name,
+	Description: StatusCommandRecord.Description,
+	Path: StatusCommandRecord.Path,
 };
-const g_CommandManagerState = {
-	Name: g_CommandManager.Name,
-	CommandRecord: g_CommandRecordState,
-	LogMessages: g_vecLogMessages,
+const CommandManagerState = {
+	Name: CommandManager.Name,
+	CommandRecord: CommandRecordState,
+	LogMessages: vecLogMessages,
 };
-console.log(g_CommandManagerState);
+console.log(CommandManagerState);
 ```
 
 ## Safe use
 
 - Pair each shared `CORE_COMMAND.RegisterCommand()` call with `UnregisterCommand()` during the plugin's `Unload` lifecycle.
 - Treat `Commands` and its command records as live state. Prefer the manager methods instead of mutating the map directly.
-- `RegisterCommand()` replaces an existing record with the same normalized path, performs no cleanup for the replaced callback,
-  and returns the newly registered callback.
+- Replacing a registration performs no cleanup for the previous callback.
 - Registration keys join tokens with a single space; token boundaries are not escaped. For example, `["a b"]` and `["a", "b"]`
   share a key. Use unambiguous registration tokens and check for an occupied key before registering shared commands. During
   cleanup, verify that the record still belongs to your callback before removing it.
-- `UnregisterCommand()` returns `true` only when it removes an existing normalized path.
-- `RunCommand()` normalizes a command-line string or an array of string tokens through `NormalizeCommandPath()`. It removes
-  an optional leading root name,
-  dispatches the longest matching path, and returns `false` after logging when no path matches. After a callback returns,
-  `RunCommand()` returns `true` regardless of the callback's return value; callback exceptions propagate to the caller.
+- `RunCommand()` removes an optional leading root name and dispatches the longest matching path. It logs a diagnostic when no
+  path matches and discards a callback's return value.
 - Dispatch is synchronous and does not await a returned promise. Handle asynchronous failures within the callback; the returned
   boolean does not report asynchronous completion. Logging and context getters can also throw, so failure paths need not return
   a boolean.
 - Required callback-context fields replace colliding custom context fields. Do not use `Arguments`,
   `CommandArguments`, or `CommandManager` for unrelated context data.
-- `NormalizeCommandPath()` returns a fresh array. String inputs are tokenized, while array inputs must contain only strings;
-  empty array elements are discarded.
+- `NormalizeCommandPath()` returns a fresh array. String inputs are tokenized. Array inputs must contain only strings, and
+  empty strings are discarded.
 - A custom logger must expose callable `LogInfo()` and `LogWarning()` members.
 - `PrintSourceJSInfo()` reads [`core.GetGlobalInfo()`](core.md) and logs its own enumerable string-keyed runtime-information fields before returning the formatted text. Review whether
   those values are suitable for the configured log destination; printing only a summary afterward does not hide that output.

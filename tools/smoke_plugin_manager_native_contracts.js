@@ -127,6 +127,7 @@ try {
 	g_FileSystem.writeFileSync(g_Path.join(g_strDirectory, "SourceJSListenClientMethods.h"), vecMethodsHeader.join("\n") + "\n");
 
 	const strNoCommandClientSlot = ExtractDefinition(/^\tconstexpr int kNoCommandClientSlot = [^\r\n]*;$/gm, "command client slot sentinel");
+	const strEdictCallbackRegistration = ExtractDefinition(/^#ifndef SOURCEJS_OLD_CONSOLE_API\r?\n\/\/ VSP 003 requires[^\r\n]*\r?\nnamespace \{[\s\S]*?^\} \/\/ namespace\r?\n#endif/gm, "edict callback interface registration");
 	const strPluginConstructor = ExtractDefinition(/^CSourceJSPlugin::CSourceJSPlugin\(\) \{[\s\S]*?^\}/gm, "plugin constructor");
 	const strRegisterVariables = ExtractDefinition(/^bool CSourceJSPlugin::RegisterConsoleVariables\([^\r\n]*\) \{[\s\S]*?^\}/gm, "RegisterConsoleVariables");
 	const strUnregisterVariables = ExtractDefinition(/^void CSourceJSPlugin::UnregisterConsoleVariables\([^\r\n]*\) \{[\s\S]*?^\}/gm, "UnregisterConsoleVariables");
@@ -141,6 +142,8 @@ try {
 		"#define _SOURCEJSTESTSOURCEJSPLUGINLIFECYCLEMETHODS_H_",
 		"",
 		"// Generated included-only fragment; preceding fixture doubles are required.",
+		strEdictCallbackRegistration,
+		"",
 		"namespace {",
 		"",
 		strNoCommandClientSlot,
@@ -253,9 +256,13 @@ try {
 	g_FileSystem.writeFileSync(g_Path.join(g_strDirectory, "V8RuntimeExportMethods.h"), vecExportHeader.join("\n") + "\n");
 
 	const strRuntimeHeader = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "src/sourcejs/V8Runtime.h"), "utf8");
-	const vecCallbackRecordMatches = [...strRuntimeHeader.matchAll(/^\tstruct ScriptCallbackRecord \{[\s\S]*?^\t\};/gm)];
+	const vecCallbackRecords = ["ScriptCallbackProfile", "ScriptEventBridge", "ScriptCallbackRecord"].map((strName) => {
+		const vecMatches = [...strRuntimeHeader.matchAll(new RegExp(String.raw`^\tstruct ${strName} \{[\s\S]*?^\t\};`, "gm"))];
+		g_Assert.equal(vecMatches.length, 1, "Expected exactly one callback type: " + strName);
+
+		return vecMatches[0][0] + "\n";
+	});
 	const vecSnapshotRecordMatches = [...strRuntimeSource.matchAll(/^\t\tstruct ScriptCallbackSnapshotRecord \{[\s\S]*?^\t\t\};/gm)];
-	g_Assert.equal(vecCallbackRecordMatches.length, 1, "Expected exactly one stored callback record");
 	g_Assert.equal(vecSnapshotRecordMatches.length, 1, "Expected exactly one local callback snapshot record");
 
 	const vecEventStateRecords = [
@@ -267,8 +274,7 @@ try {
 		"// Generated included-only fragment; preceding V8 API doubles are required.",
 		"namespace SourceJS {",
 		"",
-		vecCallbackRecordMatches[0][0],
-		"",
+		...vecCallbackRecords,
 		vecSnapshotRecordMatches[0][0].replace(/^\t/gm, ""),
 		"} // namespace SourceJS",
 		"",
@@ -279,6 +285,8 @@ try {
 	const vecRegistrationMatches = [...strRuntimeSource.matchAll(/^\tbool V8Runtime::AddGameEventCallback\([^\r\n]*\) \{[\s\S]*?^\t\}/gm)];
 	g_Assert.equal(vecRegistrationMatches.length, 1, "Expected exactly one game-event registration definition");
 
+	const strSnapshotStoredFunction = ExtractRuntimeDefinition(/^\t\tScriptCallbackSnapshotRecord SnapshotStoredFunction\([^\r\n]*\) \{[\s\S]*?^\t\t\}/gm, "single callback snapshot");
+
 	const vecEventStateMethods = [
 		"#pragma once",
 		"",
@@ -287,6 +295,8 @@ try {
 		"",
 		"// Generated included-only fragment; preceding V8/SDK doubles and records are required.",
 		"namespace SourceJS {",
+		"",
+		strSnapshotStoredFunction,
 		"",
 		ExtractRuntimeDefinition(/^\t\tstd::vector<ScriptCallbackSnapshotRecord> SnapshotStoredFunctions\([^\r\n]*\) \{[\s\S]*?^\t\t\}/gm, "callback snapshot"),
 		"",
@@ -321,7 +331,11 @@ try {
 		"// Generated included-only fragment; preceding V8/SDK doubles and records are required.",
 		"namespace SourceJS {",
 		"",
+		strSnapshotStoredFunction,
+		"",
 		ExtractRuntimeDefinition(/^\t\tstd::vector<ScriptCallbackSnapshotRecord> SnapshotStoredFunctions\([^\r\n]*\) \{[\s\S]*?^\t\t\}/gm, "command callback snapshot"),
+		"",
+		ExtractRuntimeDefinition(/^\t\tstd::vector<std::string> SplitCommandText\([^\r\n]*\) \{[\s\S]*?^\t\t\}/gm, "chat argument splitting"),
 		"",
 		...[
 			"RegisterCommand",
@@ -404,8 +418,8 @@ try {
 	];
 	g_FileSystem.writeFileSync(g_Path.join(g_strDirectory, "ApplicationRollbackMethods.h"), vecRollbackHeader.join("\n") + "\n");
 
-	const vecAsyncRecordDeclarations = ["AsyncRequestResult", "AsyncRequestRecord", "AsyncRequestCallbackRecord"].map((strName) => {
-		const vecMatches = [...strRuntimeHeader.matchAll(new RegExp(String.raw`^\tstruct ${strName} \{[\s\S]*?^\t\};`, "gm"))];
+	const vecAsyncRecordDeclarations = ["AsyncRequestResult", "AsyncRequestSignal", "AsyncRequestThread", "AsyncRequestRecord", "AsyncRequestCallbackRecord"].map((strName) => {
+		const vecMatches = [...strRuntimeHeader.matchAll(new RegExp(String.raw`^\t(?:class|struct) ${strName} \{[\s\S]*?^\t\};`, "gm"))];
 		g_Assert.equal(vecMatches.length, 1, "Expected exactly one async record: " + strName);
 
 		return vecMatches[0][0] + "\n";
@@ -423,7 +437,17 @@ try {
 		"// Generated included-only fragment; preceding V8 doubles are required.",
 		"namespace SourceJS {",
 		"",
+		"\tclass V8Runtime;",
+		"",
 		...vecAsyncRecordDeclarations,
+		ExtractRuntimeDefinition(/^\tAsyncRequestSignal::AsyncRequestSignal\(\) \{[\s\S]*?^\t\}/gm, "async request signal initialization"),
+		ExtractRuntimeDefinition(/^\tvoid AsyncRequestSignal::Set\(\) \{[\s\S]*?^\t\}/gm, "async request signal publication"),
+		ExtractRuntimeDefinition(/^\tvoid AsyncRequestSignal::Wait\(\) \{[\s\S]*?^\t\}/gm, "async request signal wait"),
+		ExtractRuntimeDefinition(/^\tAsyncRequestThread::AsyncRequestThread\(\) \{[\s\S]*?^\t\}/gm, "async thread initialization"),
+		ExtractRuntimeDefinition(/^\tAsyncRequestThread::~AsyncRequestThread\(\) \{[\s\S]*?^\t\}/gm, "async thread destruction"),
+		ExtractRuntimeDefinition(/^\tvoid AsyncRequestThread::Start\([^\r\n]*\) \{[\s\S]*?^\t\}/gm, "async thread startup"),
+		ExtractRuntimeDefinition(/^\tvoid AsyncRequestThread::Join\(\) \{[\s\S]*?^\t\}/gm, "async thread shutdown wait"),
+		ExtractRuntimeDefinition(/^\tbool AsyncRequestThread::TryJoin\(\) \{[\s\S]*?^\t\}/gm, "async thread nonblocking reap"),
 		ExtractRuntimeDefinition(/^\tAsyncRequestRecord::AsyncRequestRecord\(\) \{[\s\S]*?^\t\}/gm, "async request initialization"),
 		"",
 		vecAsyncLimitMatches[0][0].replace(/^\t/, ""),
@@ -438,6 +462,7 @@ try {
 		"RunRequestOnDedicatedThread",
 		"ConsumeAsyncRequestResult",
 		"RunBlockingAsyncRequest",
+		"RunAsyncRequestThread",
 		"RetireAsyncRequest",
 		"ReapAsyncRequests",
 		"RunBlockingRequest",
@@ -449,7 +474,7 @@ try {
 		"StopAsyncRequests",
 		"RemoveAsyncRequestsForContext",
 	].map((strName) => {
-		const vecMatches = [...strRuntimeSource.matchAll(new RegExp(String.raw`^\t(?:bool|void) V8Runtime::${strName}\([^\r\n]*\) \{[\s\S]*?^\t\}`, "gm"))];
+		const vecMatches = [...strRuntimeSource.matchAll(new RegExp(String.raw`^\t(?:bool|void\*?) V8Runtime::${strName}\([^\r\n]*\)(?: noexcept)? \{[\s\S]*?^\t\}`, "gm"))];
 		g_Assert.equal(vecMatches.length, 1, "Expected exactly one async method: " + strName);
 
 		return vecMatches[0][0] + "\n";
@@ -516,7 +541,10 @@ try {
 		"if(NOT CMAKE_SIZEOF_VOID_P EQUAL SOURCEJS_TEST_ADDRESS_SIZE)",
 		'\tmessage(FATAL_ERROR "Requested test bitness was not selected")',
 		"endif()",
-		'add_executable(Contracts "' + g_strRoot + '/tools/fixtures/PluginManagerContracts.cpp" "' + g_strRoot + '/src/sourcejs/PluginManager.cpp" "' + g_strRoot + '/src/sourcejs/ListenerPayload.cpp")',
+		'include("' + g_strRoot + '/cmake/SourceJSRapidJSON.cmake")',
+		'add_executable(Contracts "' + g_strRoot + '/tools/fixtures/PluginManagerContracts.cpp" "' + g_strRoot + '/src/sourcejs/PluginManager.cpp" "' + g_strRoot + '/src/sourcejs/ListenerPayload.cpp" "' + g_strRoot + '/src/sourcejs/LoadPath.cpp" "' + g_strRoot + '/src/sourcejs/ManagerManifest.cpp" "' + g_strRoot + '/src/sourcejs/ManagerState.cpp")',
+		"target_link_libraries(Contracts PRIVATE RapidJSON)",
+		"target_compile_definitions(Contracts PRIVATE SOURCEJS_PLUGIN_MANAGER_TEST_NO_MCP)",
 		'target_include_directories(Contracts PRIVATE "' + g_strRoot + '/tools/fixtures/plugin_manager" "' + g_strRoot + '/src")',
 		'add_executable(PathsContracts "' + g_strRoot + '/tools/fixtures/RuntimePathsContracts.cpp" "' + g_strRoot + '/src/sourcejs/RuntimePaths.cpp")',
 		'target_include_directories(PathsContracts PRIVATE "' + g_strRoot + '/src")',
@@ -529,6 +557,9 @@ try {
 		'add_executable(LifecycleLegacyContracts "' + g_strRoot + '/tools/fixtures/SourceJSPluginLifecycleContracts.cpp")',
 		'target_include_directories(LifecycleLegacyContracts PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")',
 		"target_compile_definitions(LifecycleLegacyContracts PRIVATE SOURCEJS_OLD_CONSOLE_API)",
+		'add_executable(LifecycleVSPThreeContracts "' + g_strRoot + '/tools/fixtures/SourceJSPluginLifecycleContracts.cpp")',
+		'target_include_directories(LifecycleVSPThreeContracts PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")',
+		"target_compile_definitions(LifecycleVSPThreeContracts PRIVATE SOURCEJS_LIFECYCLE_FIXTURE_VSP003)",
 		'add_executable(V8InitializationContracts "' + g_strRoot + '/tools/fixtures/V8InitializationContracts.cpp")',
 		'target_include_directories(V8InitializationContracts PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")',
 		"target_link_libraries(V8InitializationContracts PRIVATE Threads::Threads)",
@@ -550,9 +581,12 @@ try {
 		'add_executable(AsyncRequestContracts "' + g_strRoot + '/tools/fixtures/V8AsyncRequestContracts.cpp")',
 		'target_include_directories(AsyncRequestContracts PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")',
 		"target_link_libraries(AsyncRequestContracts PRIVATE Threads::Threads)",
+		"if(WIN32)",
+		"\ttarget_compile_definitions(AsyncRequestContracts PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)",
+		"endif()",
 		'add_executable(RuntimeReadFileContracts "' + g_strRoot + '/tools/fixtures/V8RuntimeReadFileContracts.cpp")',
 		'target_include_directories(RuntimeReadFileContracts PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")',
-		"foreach(TestTarget IN ITEMS Contracts PathsContracts ListenClientContracts EngineSoundEmitContracts LifecycleContracts LifecycleLegacyContracts V8InitializationContracts ApplicationRollbackContracts RuntimeCallbackContracts RuntimeCallbackLegacyContracts RuntimeExportContracts EventStateContracts GameEventArgumentContracts CommandStateContracts AsyncRequestContracts RuntimeReadFileContracts)",
+		"foreach(TestTarget IN ITEMS Contracts PathsContracts ListenClientContracts EngineSoundEmitContracts LifecycleContracts LifecycleLegacyContracts LifecycleVSPThreeContracts V8InitializationContracts ApplicationRollbackContracts RuntimeCallbackContracts RuntimeCallbackLegacyContracts RuntimeExportContracts EventStateContracts GameEventArgumentContracts CommandStateContracts AsyncRequestContracts RuntimeReadFileContracts)",
 		"\tif(MSVC)",
 		"\t\ttarget_compile_options(${TestTarget} PRIVATE /W4 /WX /EHsc /permissive-)",
 		"\telseif(CMAKE_CXX_COMPILER_ID MATCHES \"GNU|Clang\")",
@@ -592,7 +626,7 @@ try {
 		g_Assert.match(SoundResult.stdout, /Engine sound emission contracts passed/);
 		console.log(Profile.Name + ": extracted sound emission contracts passed (four SDK signature doubles; not live audio).");
 
-		for (const strTarget of ["LifecycleContracts", "LifecycleLegacyContracts"]) {
+		for (const strTarget of ["LifecycleContracts", "LifecycleLegacyContracts", "LifecycleVSPThreeContracts"]) {
 			const strLifecycleProgram = (process.platform === "win32") ? g_Path.join(strBuildDirectory, "Release", strTarget + ".exe") : g_Path.join(strBuildDirectory, strTarget);
 			const LifecycleResult = Run(strLifecycleProgram, []);
 			g_Assert.match(LifecycleResult.stdout, /SourceJS plugin lifecycle contracts passed/);

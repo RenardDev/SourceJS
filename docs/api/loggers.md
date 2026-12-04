@@ -1,8 +1,8 @@
 # `require("loggers")`
 
-> AI agents: use the contents to locate the current logger contract, then check the package and native sink separately. Logging is synchronous on the server thread, including formatting, user-provided integer sources, and Source filesystem writes.
+> AI navigation: the contents link to severity and area settings, logger sources, formatting, and file ownership.
 
-`loggers` provides formatted JavaScript severity helpers and a logger hierarchy with live level/area sources, printf-style formatting, and optional appends to a configured log file. The implementation lives in `packages/sourcejs/loggers.js`; `src/sourcejs/modules/ModuleBindings.cpp` installs the underlying native `LogInfo`, `LogWarning`, and `LogError` sinks. Public package helpers are not direct native-function exports.
+`loggers` provides severity helpers and a logger hierarchy with live level and area sources, printf-style formatting, and optional file appends. Formatting, source functions, and Source filesystem writes run synchronously on the server thread. The package routes formatted records to native sinks. [Package entry point](../../packages/sourcejs/loggers.js)
 
 ## Contents
 
@@ -13,6 +13,7 @@
 - [`LogManager`](#logmanager)
 - [`ROOT_LOGGER`](#root_logger)
 - [Formatting](#formatting)
+- [Daily SourceJS logs](#daily-sourcejs-logs)
 - [File ownership](#file-ownership)
 - [Errors and common mistakes](#errors-and-common-mistakes)
 - [Related modules](#related-modules)
@@ -49,9 +50,9 @@ const {
 | `LogDebug` | function | Logs at `LogLevel.DEBUG`. |
 | `LogError` | function | Logs at `LogLevel.ERROR`. |
 | `LogException` | function | Logs an error message plus an optional `Error` stack or message. |
-| `LogInfo` | function | Logs a formatted root record at `LogLevel.INFO`; the package routes it through native `LogInfo`. |
-| `LogMessage` | function | Logs an unfiltered ordinary message. |
-| `LogWarning` | function | Logs a formatted root record at `LogLevel.WARNING`; the package routes it through native `LogWarning`. |
+| `LogInfo` | function | Logs a formatted root record at `LogLevel.INFO` through the native info sink. |
+| `LogMessage` | function | Logs an ordinary message through the configured areas, bypassing severity filtering. |
+| `LogWarning` | function | Logs a formatted root record at `LogLevel.WARNING` through the native warning sink. |
 
 ## Levels and areas
 
@@ -64,9 +65,9 @@ const {
 | `LogLevel.WARNING` | `30` | `LogWarning` |
 | `LogLevel.ERROR` | `40` | `LogError` |
 | `LogLevel.CRITICAL` | `50` | `LogError` |
-| `LogLevel.MESSAGE` | `60` | `LogInfo`; bypasses the configured minimum level |
+| `LogLevel.MESSAGE` | `60` | `LogInfo`, bypassing the minimum-level comparison |
 
-A record is filtered when its numeric level is lower than `Logger.LogLevel`. `LogLevel.MESSAGE` is the only value that bypasses this comparison, but the configured minimum-level source is still resolved first. Any safe integer is accepted, not just an enum member: other values at least `LogLevel.ERROR` route to native `LogError`, values at least `LogLevel.WARNING` to `LogWarning`, and lower values to `LogInfo`.
+The logger resolves its configured minimum level before comparing it with the record level. Levels below the minimum are filtered, with `LogLevel.MESSAGE` as the exception. A safe integer outside the enum uses its decimal text as the level name. Those custom levels route to native `LogError` at or above `LogLevel.ERROR`, `LogWarning` at or above `LogLevel.WARNING`, and `LogInfo` below both thresholds.
 
 ### `LogArea`
 
@@ -75,69 +76,73 @@ A record is filtered when its numeric level is lower than `Logger.LogLevel`. `Lo
 | `LogArea.CONSOLE` | `1` | Sends the record to native SourceJS output. |
 | `LogArea.MAIN` | `2` | Sends the record to native SourceJS output. |
 | `LogArea.SOURCEJS` | `4` | Sends the record to native SourceJS output. |
-| `LogArea.SCRIPT` | `8` | Appends the formatted record to `FilePath`. |
+| `LogArea.SCRIPT` | `8` | Appends the formatted record when `FilePath` is configured. |
 | `LogArea.ALL` | `15` | Enables every bit above. |
 
-The current native binding has one severity-routed output path. Combining `LogArea.CONSOLE`, `LogArea.MAIN`, and `LogArea.SOURCEJS` still produces one native line, not three duplicate lines. `LogArea.SCRIPT` is independent and can be combined with any native-output bit. Masks are safe integers interpreted with JavaScript's signed 32-bit bitwise operations; unknown bits are ignored, and a zero mask can return `true` without selecting any destination.
+Any combination of `LogArea.CONSOLE`, `LogArea.MAIN`, and `LogArea.SOURCEJS` produces one native line. `LogArea.SCRIPT` can add a separate file destination. Masks are safe integers interpreted with JavaScript's signed 32-bit bitwise operations. Unknown bits are ignored. A zero mask can return `true` with no destination selected.
 
-The underlying native `LogInfo`, `LogWarning`, and `LogError` bindings convert their first argument to a native string; an omitted argument produces an empty message. A JavaScript conversion exception propagates unchanged and prevents native output. A nonthrowing conversion/encoding failure reports `The log message could not be converted to a native string.` The conversion catch ends before the output call. JavaScript logger formatting is a separate, earlier step.
+The native `LogInfo`, `LogWarning`, and `LogError` bindings convert their first argument to a native string after package formatting. Omission produces an empty message. A JavaScript conversion exception propagates unchanged before output. A conversion or encoding failure without a pending exception reports `The log message could not be converted to a native string.`
 
-Native formatting grows its message storage for larger records rather than treating the stack buffer as a maximum; client and server sinks receive the same complete formatted record. External engine sinks may impose their own limits. Embedded NUL in a JavaScript message is rejected before output with `The log message must not contain embedded NUL characters.` Native printf formatting, embedded-NUL output, or message-storage failures produce an `[ERROR]` diagnostic beginning `FormatLogMessage failed`, not a truncated success. If only engine-line allocation fails, the complete message falls back to standard output/error and may not reach the engine or client. Native output is best effort; a JavaScript logger's routing result is not acknowledgement of sink delivery.
+Native formatting allocates larger message storage when needed. It passes the same complete formatted record to the client and server sinks, subject to their own limits. Embedded NUL in a JavaScript message throws `The log message must not contain embedded NUL characters.` before output. A native printf formatting failure, embedded-NUL result, or message-storage failure produces an `[ERROR]` record beginning `FormatLogMessage failed`. If engine-line allocation fails after formatting, the complete message falls back to standard output or error. The JavaScript result reports routing. Native delivery is best effort.
 
-C++ exceptions from these native callbacks are translated to JavaScript errors identifying the callback, without exposing the original exception text. This is not recovery from fatal V8 out-of-memory termination or invalid native memory access.
+Caught C++ exceptions become JavaScript errors identifying the native callback.
 
 When a log call runs synchronously inside a registered client-console or say-command callback's active reply scope, its native line is also mirrored to the issuing client's console. Synchronously nested calls inherit that scope; after it ends, output returns to the previous scope. Outside an active client reply scope, logs remain server-only. The server console receives the same record in either case.
 
-Build area masks with bitwise operators:
+Combine areas with bitwise operators. This example writes to native output and a disposable script log.
 
 ```js
 const { DoesFileExist, RemoveFile } = require("filesystem");
 const { LogArea, LogLevel, LogManager } = require("loggers");
 
-const g_AuditLogManager = new LogManager("audit", { LogLevel: LogLevel.INFO, LogAreas: LogArea.CONSOLE | LogArea.SCRIPT, FilePath: "examples/audit" });
-const g_strAuditFilePath = g_AuditLogManager.FilePath;
-const g_vecAuditErrors = [];
-let g_bOwnAuditFile = false;
+const AuditLogManager = new LogManager("audit", {
+	LogLevel: LogLevel.INFO,
+	LogAreas: LogArea.CONSOLE | LogArea.SCRIPT,
+	FilePath: "examples/audit",
+});
+const strAuditFilePath = AuditLogManager.FilePath;
+const vecAuditErrors = [];
+let bOwnAuditFile = false;
 
 try {
-	if (DoesFileExist(g_strAuditFilePath)) {
-		throw new Error(`Refusing to append to existing file: ${g_strAuditFilePath}.`);
+	if (DoesFileExist(strAuditFilePath)) {
+		throw new Error(`Refusing to append to existing file: ${strAuditFilePath}.`);
 	}
 
-	g_bOwnAuditFile = true;
-	if (!g_AuditLogManager.LogInfo("Plugin audit started.")) {
+	bOwnAuditFile = true;
+	if (!AuditLogManager.LogInfo("Plugin audit started.")) {
 		throw new Error("Audit record was unexpectedly filtered.");
 	}
 } catch (CaughtError) {
-	g_vecAuditErrors.push(CaughtError);
+	vecAuditErrors.push(CaughtError);
 } finally {
 	try {
-		if (!g_AuditLogManager.UnloadLogManager()) {
+		if (!AuditLogManager.UnloadLogManager()) {
 			throw new Error("Audit logger cleanup failed.");
 		}
 	} catch (CaughtError) {
-		g_vecAuditErrors.push(CaughtError);
+		vecAuditErrors.push(CaughtError);
 	}
 
 	try {
-		if (g_bOwnAuditFile && DoesFileExist(g_strAuditFilePath) && !RemoveFile(g_strAuditFilePath)) {
-			throw new Error(`Failed to remove ${g_strAuditFilePath}.`);
+		if (bOwnAuditFile && DoesFileExist(strAuditFilePath) && !RemoveFile(strAuditFilePath)) {
+			throw new Error(`Failed to remove ${strAuditFilePath}.`);
 		}
 	} catch (CaughtError) {
-		g_vecAuditErrors.push(CaughtError);
+		vecAuditErrors.push(CaughtError);
 	}
 }
 
-if (g_vecAuditErrors.length === 1) {
-	throw g_vecAuditErrors[0];
+if (vecAuditErrors.length === 1) {
+	throw vecAuditErrors[0];
 }
 
-if (g_vecAuditErrors.length > 1) {
-	throw new AggregateError(g_vecAuditErrors, "Audit logging or cleanup failed.");
+if (vecAuditErrors.length > 1) {
+	throw new AggregateError(vecAuditErrors, "Audit logging or cleanup failed.");
 }
 ```
 
-The relative path becomes `<paths.LOG_ROOT>/examples/audit.log`, and the example removes it after the routing check. All file examples require exclusive control of their temporary path for the entire operation: the existence check is not an atomic reservation. They refuse existing files, attempt manager cleanup and owned-file removal independently, and retain the original failure before cleanup failures. Cleanup removes the file, not parent directories; it cannot undo output already delivered.
+The relative path resolves to `<paths.LOG_ROOT>/examples/audit.log`. Reserve each file example's temporary path for that run, since checking existence is separate from writing the file. The examples refuse an existing file, attempt manager cleanup and file removal independently, and preserve the original failure before cleanup failures. File cleanup removes only the owned file. Created directories and output already delivered can persist.
 
 ## Top-level functions
 
@@ -152,11 +157,15 @@ LogCritical(strMessage, ...vecFormatArguments)
 LogMessage(strMessage, ...vecFormatArguments)
 ```
 
-Every message must be a string when it passes through the JavaScript formatter. `LogAtLevel()` filters before message formatting or output-area resolution and returns `false` when filtered. `LogException()` first validates its message/error arguments and reads the error details before delegating, even when the eventual record will be filtered. `LogLevel` must be a safe integer, or an object/function with `GetInteger()` returning one; it is a level source, not necessarily a numeric argument. Integer sources are called synchronously with their own receiver and may throw or have side effects.
+All helpers return `false` when severity filtering skips the record or `true` after processing its configured routes. Validation and file errors can throw. The formatter requires a string message. `LogAtLevel()` filters before formatting or area resolution. `LogException()` first validates the message and its `Error` or `null` argument, then reads error details even when the eventual record will be filtered.
+
+The `LogLevel` argument accepts a safe integer or an object or function with `GetInteger()` returning one. The logger calls an integer source synchronously with that source as receiver. Any exception from the source propagates.
 
 All top-level helpers use `ROOT_LOGGER`, including its live level, areas, prefix, and optional file configuration.
 
 ### Operational severity logging
+
+These calls use current engine data for ordinary diagnostics and deliberately exercise a failed lookup and parse to show error records.
 
 ```js
 const {
@@ -175,26 +184,26 @@ const { GetAllPlayers } = require("filters/players");
 const { GetGlobalVariables } = require("globals");
 const { GetAllInterfaceNames, GetInterfaceRecord } = require("interfaces");
 
-const g_GlobalVariables = GetGlobalVariables();
-const g_vecInterfaceNames = GetAllInterfaceNames();
-const g_strEngineServerInterfaceName = g_vecInterfaceNames.find((strInterfaceName) => strInterfaceName.startsWith("VEngineServer"));
+const GlobalVariables = GetGlobalVariables();
+const vecInterfaceNames = GetAllInterfaceNames();
+const strEngineServerInterfaceName = vecInterfaceNames.find((strInterfaceName) => /^VEngineServer[0-9]+$/.test(strInterfaceName));
 
 LogDebug("Scanned %d current entities.", GetAllEntities().length);
-LogInfo("Current map: %s.", g_GlobalVariables.MapName);
+LogInfo("Current map: %s.", GlobalVariables.MapName);
 
-if (g_GlobalVariables.AbsoluteFrameTime > (g_GlobalVariables.IntervalPerTick * 1.5)) {
-	LogWarning("Frame time is %f ms.", g_GlobalVariables.AbsoluteFrameTime * 1000);
+if (GlobalVariables.AbsoluteFrameTime > (GlobalVariables.IntervalPerTick * 1.5)) {
+	LogWarning("Frame time is %f ms.", GlobalVariables.AbsoluteFrameTime * 1000);
 }
 
 if (GetInterfaceRecord("SourceJSMissingDiagnosticInterface") === null) {
-	LogError("Diagnostic interface lookup returned null as expected.");
+	LogError("Diagnostic interface could not be resolved.");
 }
 
-if (g_strEngineServerInterfaceName === undefined) {
+if (strEngineServerInterfaceName === undefined) {
 	LogCritical("Required VEngineServer interface is unavailable.");
 }
 
-LogMessage("Administrator cache refreshed.");
+LogMessage("Current server state inspected.");
 LogAtLevel(LogLevel.INFO, "Active players: %d.", GetAllPlayers().length);
 
 try {
@@ -204,7 +213,7 @@ try {
 }
 ```
 
-`LogException()` appends the supplied error's `stack`, or its `message` when no stack is available, before applying the ordinary formatter. Format tokens inside those details can therefore consume remaining format arguments. The second argument must be an `Error` or `null`; another value raises `TypeError`.
+`LogException()` appends the error's `stack`, or its `message` when no stack is available, before formatting. Tokens inside those details can consume remaining format arguments. The second argument accepts an `Error` or `null`. Other values throw `TypeError`.
 
 ## `LogInstance`
 
@@ -212,7 +221,7 @@ try {
 
 Signature: `new LogInstance(ParentLogger = null, strLoggerName = "", LoggerOptions = {})`.
 
-A direct `LogInstance` requires a parent `LogInstance` or `LogManager`; use `LogManager` for a root. `strLoggerName` must be a string. An own `LoggerOptions.Prefix` property must be a string; when absent, the child copies its parent's prefix. Inherited option properties are ignored.
+A direct `LogInstance` requires a parent logger. Use `LogManager` for a root. Pass a string name and a non-null, non-array options object. An own `Prefix` property must be a string. Without an own `Prefix`, the child copies the parent's current prefix.
 
 | Use | Example |
 | --- | --- |
@@ -222,16 +231,16 @@ Children are normally created through `ParentLogger.GetOrCreateChildLogger(strLo
 
 ### Fields and getters
 
-These are read-only getters on `LogInstance`; assigning them in strict mode throws. Logger backing state is private: no public `m_*` storage fields or aliases are exposed. `LogManager` overrides only its routing/file/format getters with the writable properties documented below. A read-only getter does not make its returned object immutable.
+These `LogInstance` getters are read-only. Assigning to them in strict mode throws. Backing storage is private. `LogManager` overrides the routing, file, and format properties with setters. `ChildLoggers` exposes the live map.
 
 | Member | Type | Behavior |
 | --- | --- | --- |
 | `ParentLogger` | `LogInstance \| null` | Parent hierarchy node. The built-in `LogManager` root has `null`. |
 | `LocalLoggerName` | `string` | Local hierarchy segment. |
 | `ChildLoggers` | `Map<string, LogInstance>` | Read-only access to a mutable exact-name child registry. Use hierarchy methods to preserve a tree of valid logger instances. |
-| `Prefix` | `string` | Read-only text prepended to runtime output. A child copies its parent's prefix when created; supply the prefix through constructor options, not assignment. |
+| `Prefix` | `string` | Text prepended to runtime output. Supply a custom prefix through constructor options. |
 | `LoggerName` | `string` | Dot-joined hierarchy name. |
-| `RootLogManager` | `LogManager` | Computed highest parent: walks the chain and allocates a temporary `Set` to detect cycles; throws on a cycle or invalid parent. Not a constant-time raw field getter. |
+| `RootLogManager` | `LogInstance` | Highest node in the parent chain, normally a `LogManager`. The lookup allocates a temporary `Set` to detect cycles and throws on a cycle or invalid parent. |
 | `LogAreas` | safe integer | Live value delegated to the root. |
 | [`LogLevel`](#loglevel) | safe integer | Live value delegated to the root. |
 | `FilePath` | `string \| null` | Normalized root file path. |
@@ -242,15 +251,15 @@ These are read-only getters on `LogInstance`; assigning them in strict mode thro
 
 | Method | Result | Behavior |
 | --- | --- | --- |
-| `GetOrCreateChildLogger(strChildLoggerName)` | `LogInstance` | Returns the cached child for a non-empty exact name. |
-| `DeleteChildLogger(strChildLoggerName)` | `boolean` | Recursively clears and removes one child; returns `false` when the name is absent. |
+| `GetOrCreateChildLogger(strChildLoggerName)` | `LogInstance` | Returns the cached child for a non-empty exact name, creating and caching it on the first call. |
+| `DeleteChildLogger(strChildLoggerName)` | `boolean` | Clears the child's descendants and removes the child. Returns `false` when the name is absent. |
 | `ClearChildLoggers()` | `undefined` | Validates the reachable child tree, then clears all descendant registries. Invalid entries, repeated nodes, or cycles throw before clearing. |
 
 ### Logging methods
 
 | Method | Result | Behavior |
 | --- | --- | --- |
-| `LogAtLevel(LogLevel, strLogMessage, ...vecFormatArguments)` | `boolean` | Resolves the supplied level source; returns `false` when filtered, otherwise processes the selected areas and returns `true`. |
+| `LogAtLevel(LogLevel, strLogMessage, ...vecFormatArguments)` | `boolean` | Resolves the supplied level source. Returns `false` when filtered or `true` after processing the selected areas. |
 | `LogDebug(strMessage, ...vecFormatArguments)` | `boolean` | Uses `LogLevel.DEBUG`. |
 | `LogInfo(strMessage, ...vecFormatArguments)` | `boolean` | Uses `LogLevel.INFO`. |
 | `LogWarning(strMessage, ...vecFormatArguments)` | `boolean` | Uses `LogLevel.WARNING`. |
@@ -265,10 +274,15 @@ These are read-only getters on `LogInstance`; assigning them in strict mode thro
 const { LogArea, LogInfo, LogLevel, LogManager } = require("loggers");
 const { GetAllPlayers } = require("filters/players");
 
-const g_InventoryLogManager = new LogManager("inventory", { Prefix: "[Inventory] ", LogLevel: LogLevel.DEBUG, LogAreas: LogArea.CONSOLE });
-const g_vecInventoryErrors = [];
+const InventoryLogManager = new LogManager("inventory", {
+	Prefix: "[Inventory] ",
+	LogLevel: LogLevel.DEBUG,
+	LogAreas: LogArea.CONSOLE,
+});
+const vecInventoryErrors = [];
+
 try {
-	const DatabaseLogInstance = g_InventoryLogManager.GetOrCreateChildLogger("database");
+	const DatabaseLogInstance = InventoryLogManager.GetOrCreateChildLogger("database");
 	const QueryLogInstance = DatabaseLogInstance.GetOrCreateChildLogger("query");
 	const unCurrentPlayerCount = GetAllPlayers().length;
 	if (!QueryLogInstance.LogDebug("Preparing item query for %d current players.", unCurrentPlayerCount)) {
@@ -281,35 +295,35 @@ try {
 
 	LogInfo(`LoggerName=${QueryLogInstance.LoggerName}.`);
 
-	if (QueryLogInstance.RootLogManager !== g_InventoryLogManager) {
+	if (QueryLogInstance.RootLogManager !== InventoryLogManager) {
 		throw new Error("Query logger resolved the wrong root.");
 	}
 
-	if (!g_InventoryLogManager.DeleteChildLogger("database")) {
+	if (!InventoryLogManager.DeleteChildLogger("database")) {
 		throw new Error("Database logger deletion failed.");
 	}
 } catch (CaughtError) {
-	g_vecInventoryErrors.push(CaughtError);
+	vecInventoryErrors.push(CaughtError);
 } finally {
 	try {
-		if (!g_InventoryLogManager.UnloadLogManager()) {
+		if (!InventoryLogManager.UnloadLogManager()) {
 			throw new Error("Inventory logger cleanup failed.");
 		}
 	} catch (CaughtError) {
-		g_vecInventoryErrors.push(CaughtError);
+		vecInventoryErrors.push(CaughtError);
 	}
 }
 
-if (g_vecInventoryErrors.length === 1) {
-	throw g_vecInventoryErrors[0];
+if (vecInventoryErrors.length === 1) {
+	throw vecInventoryErrors[0];
 }
 
-if (g_vecInventoryErrors.length > 1) {
-	throw new AggregateError(g_vecInventoryErrors, "Inventory logging or cleanup failed.");
+if (vecInventoryErrors.length > 1) {
+	throw new AggregateError(vecInventoryErrors, "Inventory logging or cleanup failed.");
 }
 ```
 
-The full query name is `inventory.database.query`. Deleting `database` clears `query` first. Removing cached children does not detach already retained child objects or change their parent links; callers holding them can still log through the original root.
+The query logger's full name is `inventory.database.query`. Deleting `database` clears its descendant registries before removing it from the parent registry. Existing references keep their parent links and can still log through the original root.
 
 ## `LogManager`
 
@@ -317,16 +331,16 @@ The full query name is `inventory.database.query`. Deleting `database` clears `q
 
 Signature: `new LogManager(strLoggerName = "sourcejs", LoggerOptions = {})`.
 
-`LoggerOptions` must be a non-null, non-array object and reads only the following own PascalCase properties. Inherited properties and unknown keys are ignored; `m_*` backing-field names are not option aliases and are never read from this object. An absent, `undefined`, or `null` level/area option selects its default. An own `Prefix` must be a string, including when its value is `undefined`.
+`LoggerOptions` must be a non-null, non-array object. The constructor reads the own properties listed below. An absent, `undefined`, or `null` level or area option selects its default. File and format options default on omission or `undefined`. A supplied own `Prefix` must be a string.
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `Prefix` | `string` | `""` | Runtime-output prefix. |
 | [`LogLevel`](#loglevel) | safe integer or object/function with `GetInteger()` | `LogLevel.INFO` | Live minimum-level source. |
 | `LogAreas` | safe integer or object/function with `GetInteger()` | `LogArea.CONSOLE` | Live area-mask source. |
-| `FilePath` | `string \| null` | `null` | Absolute or log-root-relative file path. `.log` is appended when absent. |
-| `LogRecordFormat` | `string \| null` | `null` | Record format; `null` selects the default. |
-| `LogDateFormat` | `string \| null` | `null` | Timestamp format; `null` selects the default. |
+| `FilePath` | `string \| null` | `null` | Non-empty absolute or log-root-relative path. `.log` is appended when absent. |
+| `LogRecordFormat` | `string \| null` | `null` | Record format. Use `null` for the default. |
+| `LogDateFormat` | `string \| null` | `null` | Timestamp format. Use `null` for the default. |
 
 ### Writable properties and sources
 
@@ -334,57 +348,61 @@ Signature: `new LogManager(strLoggerName = "sourcejs", LoggerOptions = {})`.
 | --- | --- | --- |
 | `ValueLogLevelSource` | safe integer or object/function with `GetInteger()` | Gets or sets the unresolved live level source. |
 | `ValueLogAreasSource` | safe integer or object/function with `GetInteger()` | Gets or sets the unresolved live area source. |
-| [`LogLevel`](#loglevel) | safe integer when read; integer/source when assigned | Stores the assigned source and resolves it on every read. |
-| `LogAreas` | safe integer when read; integer/source when assigned | Stores the assigned source and resolves it on every read. |
+| [`LogLevel`](#loglevel) | safe integer on read, integer or source on assignment | Stores the source and resolves it on every read. |
+| `LogAreas` | safe integer on read, integer or source on assignment | Stores the source and resolves it on every read. |
 | `FilePath` | writable `string \| null` | Normalizes extension and root on every write. |
-| `LogRecordFormat` | writable `string \| null` | Stores the record format; `null` selects the default. |
-| `LogDateFormat` | writable `string \| null` | Stores the timestamp format; `null` selects the default. |
+| `LogRecordFormat` | writable `string \| null` | Stores the format or selects the default with `null`. |
+| `LogDateFormat` | writable `string \| null` | Stores the format or selects the default with `null`. |
 
-Level/area sources are stored without eagerly resolving their integer values: invalid sources can fail on a later read or log call, not necessarily construction/assignment. File and format setters validate immediately. File-path normalization appends `.log` case-insensitively and roots relative paths at `LOG_ROOT`; it does not canonicalize `..` or provide a filesystem sandbox.
+Level and area sources are stored as supplied. Validation happens when a read or log call resolves the integer value. File and format setters validate immediately. The logger prefixes relative paths with `LOG_ROOT`, leaving any `..` segments in the path. An existing `.log` suffix is matched case-insensitively.
 
-`UnloadLogManager()` validates and clears the child tree and returns `true`. It does not delete an existing log file, close the logger, or prevent later logging. Its cleanup can throw for a corrupted child tree.
+`UnloadLogManager()` validates and clears the child tree and returns `true`. It can throw for a corrupted tree. The manager remains usable for logging with its existing settings and file path.
 
 ### Live ConVar-backed threshold
 
-A safe integer provides a fixed level or area mask. Any object or function with `GetInteger()` provides a live value. A native ConVar exposes the live `Value` property, so use an explicit adapter:
+A safe integer provides a fixed threshold. For a live threshold, supply a source with `GetInteger()`. This adapter reads the engine's integer value of `developer` and selects `DEBUG` when it is positive or `INFO` otherwise.
 
 ```js
-const { RequireConVar } = require("cvars");
+const { GetConVarInteger } = require("cvars");
 const { LogArea, LogLevel, LogManager } = require("loggers");
 
-const g_DeveloperConVar = RequireConVar("developer");
-const g_DeveloperLogLevelSource = { GetInteger: () => g_DeveloperConVar.Value };
-const g_DiagnosticLogManager = new LogManager("diagnostics", { LogLevel: g_DeveloperLogLevelSource, LogAreas: LogArea.CONSOLE });
-const g_vecDiagnosticErrors = [];
+const DeveloperLogLevelSource = {
+	GetInteger() {
+		return (GetConVarInteger("developer") > 0) ? LogLevel.DEBUG : LogLevel.INFO;
+	},
+};
+const DiagnosticLogManager = new LogManager("diagnostics", { LogLevel: DeveloperLogLevelSource, LogAreas: LogArea.CONSOLE });
+const vecDiagnosticErrors = [];
+
 try {
-	const nDeveloperThreshold = g_DeveloperConVar.Value;
-	const bDiagnosticRecordLogged = g_DiagnosticLogManager.LogDebug("Developer threshold is %d.", nDeveloperThreshold);
-	const bExpectedDiagnosticRecordLogged = LogLevel.DEBUG >= nDeveloperThreshold;
+	const nDeveloperLogLevel = DeveloperLogLevelSource.GetInteger();
+	const bDiagnosticRecordLogged = DiagnosticLogManager.LogDebug("Developer log level is %d.", nDeveloperLogLevel);
+	const bExpectedDiagnosticRecordLogged = LogLevel.DEBUG >= nDeveloperLogLevel;
 	if (bDiagnosticRecordLogged !== bExpectedDiagnosticRecordLogged) {
-		throw new Error(`Debug routing disagrees with live threshold ${nDeveloperThreshold}.`);
+		throw new Error(`Debug routing disagrees with live threshold ${nDeveloperLogLevel}.`);
 	}
 } catch (CaughtError) {
-	g_vecDiagnosticErrors.push(CaughtError);
+	vecDiagnosticErrors.push(CaughtError);
 } finally {
 	try {
-		if (!g_DiagnosticLogManager.UnloadLogManager()) {
+		if (!DiagnosticLogManager.UnloadLogManager()) {
 			throw new Error("Diagnostic logger cleanup failed.");
 		}
 	} catch (CaughtError) {
-		g_vecDiagnosticErrors.push(CaughtError);
+		vecDiagnosticErrors.push(CaughtError);
 	}
 }
 
-if (g_vecDiagnosticErrors.length === 1) {
-	throw g_vecDiagnosticErrors[0];
+if (vecDiagnosticErrors.length === 1) {
+	throw vecDiagnosticErrors[0];
 }
 
-if (g_vecDiagnosticErrors.length > 1) {
-	throw new AggregateError(g_vecDiagnosticErrors, "Diagnostic logging or cleanup failed.");
+if (vecDiagnosticErrors.length > 1) {
+	throw new AggregateError(vecDiagnosticErrors, "Diagnostic logging or cleanup failed.");
 }
 ```
 
-The logger calls `g_DeveloperLogLevelSource.GetInteger()` for each level check, so the adapter reads the current ConVar value instead of copying it. Keep adapters short and return a numeric safe integer, not `bigint`; the synchronous logger does not await promises.
+Each level check calls `GetInteger()` again, so a change to `developer` affects subsequent records. Keep adapters short and return a safe integer synchronously.
 
 ### Reconfigure a manager safely
 
@@ -393,179 +411,198 @@ const { DoesFileExist, RemoveFile } = require("filesystem");
 const { GetGlobalVariables } = require("globals");
 const { LogArea, LogLevel, LogManager } = require("loggers");
 
-const g_GlobalVariables = GetGlobalVariables();
-const g_RotatingLogManager = new LogManager("rounds");
-const g_vecRotatingErrors = [];
-let g_strRotatingFilePath = null;
-let g_bOwnRotatingFile = false;
+const GlobalVariables = GetGlobalVariables();
+const RotatingLogManager = new LogManager("rounds");
+const vecRotatingErrors = [];
+let strRotatingFilePath = null;
+let bOwnRotatingFile = false;
+
 try {
-	g_RotatingLogManager.LogLevel = LogLevel.WARNING;
-	g_RotatingLogManager.LogAreas = LogArea.CONSOLE | LogArea.SCRIPT;
-	g_RotatingLogManager.FilePath = "examples/rounds/current";
-	g_RotatingLogManager.LogRecordFormat = "{Timestamp}|{LoggerName}|{LevelName}|{Message}";
-	g_RotatingLogManager.LogDateFormat = "yyyy-MM-dd HH:mm:ss.SSS";
-	g_strRotatingFilePath = g_RotatingLogManager.FilePath;
-	if (DoesFileExist(g_strRotatingFilePath)) {
-		throw new Error(`Refusing to append to existing file: ${g_strRotatingFilePath}.`);
+	RotatingLogManager.LogLevel = LogLevel.WARNING;
+	RotatingLogManager.LogAreas = LogArea.CONSOLE | LogArea.SCRIPT;
+	RotatingLogManager.FilePath = "examples/rounds/current";
+	RotatingLogManager.LogRecordFormat = "{Timestamp}|{LoggerName}|{LevelName}|{Message}";
+	RotatingLogManager.LogDateFormat = "yyyy-MM-dd HH:mm:ss.SSS";
+
+	strRotatingFilePath = RotatingLogManager.FilePath;
+	if (DoesFileExist(strRotatingFilePath)) {
+		throw new Error(`Refusing to append to existing file: ${strRotatingFilePath}.`);
 	}
 
-	g_bOwnRotatingFile = true;
-	if (!g_RotatingLogManager.LogWarning("Map %s reached tick %d.", g_GlobalVariables.MapName, g_GlobalVariables.TickCount)) {
+	bOwnRotatingFile = true;
+	if (!RotatingLogManager.LogWarning("Map %s reached tick %d.", GlobalVariables.MapName, GlobalVariables.TickCount)) {
 		throw new Error("Rotating warning was unexpectedly filtered.");
 	}
 } catch (CaughtError) {
-	g_vecRotatingErrors.push(CaughtError);
+	vecRotatingErrors.push(CaughtError);
 } finally {
 	try {
-		if (!g_RotatingLogManager.UnloadLogManager()) {
+		if (!RotatingLogManager.UnloadLogManager()) {
 			throw new Error("Rotating logger cleanup failed.");
 		}
 	} catch (CaughtError) {
-		g_vecRotatingErrors.push(CaughtError);
+		vecRotatingErrors.push(CaughtError);
 	}
 
 	try {
-		if (g_bOwnRotatingFile && DoesFileExist(g_strRotatingFilePath) && !RemoveFile(g_strRotatingFilePath)) {
-			throw new Error(`Failed to remove ${g_strRotatingFilePath}.`);
+		if (bOwnRotatingFile && DoesFileExist(strRotatingFilePath) && !RemoveFile(strRotatingFilePath)) {
+			throw new Error(`Failed to remove ${strRotatingFilePath}.`);
 		}
 	} catch (CaughtError) {
-		g_vecRotatingErrors.push(CaughtError);
+		vecRotatingErrors.push(CaughtError);
 	}
 }
 
-if (g_vecRotatingErrors.length === 1) {
-	throw g_vecRotatingErrors[0];
+if (vecRotatingErrors.length === 1) {
+	throw vecRotatingErrors[0];
 }
 
-if (g_vecRotatingErrors.length > 1) {
-	throw new AggregateError(g_vecRotatingErrors, "Rotating logging or cleanup failed.");
+if (vecRotatingErrors.length > 1) {
+	throw new AggregateError(vecRotatingErrors, "Rotating logging or cleanup failed.");
 }
 ```
 
 ## `ROOT_LOGGER`
 
-`ROOT_LOGGER` is a live `LogManager` named `sourcejs` with `LogLevel.DEBUG` and `LogArea.CONSOLE`. Formatted top-level helpers use this same object.
+`ROOT_LOGGER` is the live `LogManager` used by the top-level helpers. It starts with the name `sourcejs`, level `LogLevel.DEBUG`, and area `LogArea.CONSOLE`.
 
-Temporary mutations must be restored because every plugin module in the same isolated context observes the same root object:
+Modules in the same plugin context share the root. Capture and restore its source objects when temporarily overriding the level or areas, so live configuration keeps working afterward.
 
 ```js
 const { LogArea, LogDebug, LogLevel, ROOT_LOGGER } = require("loggers");
 
-const g_ValuePreviousLogLevelSource = ROOT_LOGGER.ValueLogLevelSource;
-const g_ValuePreviousLogAreasSource = ROOT_LOGGER.ValueLogAreasSource;
-const g_vecRootErrors = [];
+const ValuePreviousLogLevelSource = ROOT_LOGGER.ValueLogLevelSource;
+const ValuePreviousLogAreasSource = ROOT_LOGGER.ValueLogAreasSource;
+const vecRootErrors = [];
 
 try {
 	ROOT_LOGGER.LogLevel = LogLevel.DEBUG;
 	ROOT_LOGGER.LogAreas = LogArea.CONSOLE;
+
 	if ((ROOT_LOGGER.LogLevel !== LogLevel.DEBUG) || (ROOT_LOGGER.LogAreas !== LogArea.CONSOLE) || !LogDebug("Temporary diagnostic mode enabled.")) {
 		throw new Error("Temporary root logger configuration failed.");
 	}
 } catch (CaughtError) {
-	g_vecRootErrors.push(CaughtError);
+	vecRootErrors.push(CaughtError);
 } finally {
 	try {
-		ROOT_LOGGER.LogLevel = g_ValuePreviousLogLevelSource;
-		if (ROOT_LOGGER.ValueLogLevelSource !== g_ValuePreviousLogLevelSource) {
+		ROOT_LOGGER.LogLevel = ValuePreviousLogLevelSource;
+		if (ROOT_LOGGER.ValueLogLevelSource !== ValuePreviousLogLevelSource) {
 			throw new Error("Root logger level restoration failed.");
 		}
 	} catch (CaughtError) {
-		g_vecRootErrors.push(CaughtError);
+		vecRootErrors.push(CaughtError);
 	}
 
 	try {
-		ROOT_LOGGER.LogAreas = g_ValuePreviousLogAreasSource;
-		if (ROOT_LOGGER.ValueLogAreasSource !== g_ValuePreviousLogAreasSource) {
+		ROOT_LOGGER.LogAreas = ValuePreviousLogAreasSource;
+		if (ROOT_LOGGER.ValueLogAreasSource !== ValuePreviousLogAreasSource) {
 			throw new Error("Root logger area restoration failed.");
 		}
 	} catch (CaughtError) {
-		g_vecRootErrors.push(CaughtError);
+		vecRootErrors.push(CaughtError);
 	}
 }
 
-if (g_vecRootErrors.length === 1) {
-	throw g_vecRootErrors[0];
+if (vecRootErrors.length === 1) {
+	throw vecRootErrors[0];
 }
 
-if (g_vecRootErrors.length > 1) {
-	throw new AggregateError(g_vecRootErrors, "Root logging or restoration failed.");
+if (vecRootErrors.length > 1) {
+	throw new AggregateError(vecRootErrors, "Root logging or restoration failed.");
 }
 ```
 
-Do not call `ROOT_LOGGER.UnloadLogManager()` from ordinary plugin code; it clears the shared child hierarchy for that plugin context.
+Use child deletion for a feature's own logger. `ROOT_LOGGER.UnloadLogManager()` clears the entire child hierarchy for the plugin context.
 
 ## Formatting
 
-Formatted calls support these tokens:
+Formatted calls support the following tokens.
 
 | Token | Conversion |
 | --- | --- |
 | `%s` | JavaScript string conversion. |
 | `%d`, `%i` | Finite number truncated toward zero. |
 | `%f` | Finite number without truncation. |
-| `%j`, `%o`, `%O` | Strings remain unquoted; other values normally use `JSON.stringify()`, with the `Error` and `bigint` exceptions below. |
+| `%j`, `%o`, `%O` | Strings remain unquoted. Other values use the JSON-like conversion below. |
 | `%%` | Literal percent sign without consuming an argument. |
 
-Unmatched tokens remain in the text. Extra arguments use the same JSON-like conversion and are appended with spaces. For JSON-like tokens and extra arguments, an `Error` becomes its stack or message, and a primitive `bigint` becomes decimal text. If `JSON.stringify()` returns `undefined`, normal string conversion is used instead. Circular objects and objects containing `bigint` can raise a serialization error. `%s` instead applies normal JavaScript string conversion.
+Unknown tokens and tokens missing an argument remain literal. `%%` produces one percent sign even without format arguments. Extra arguments use the same conversion as the JSON-like tokens and are appended with spaces. That conversion uses an `Error` stack or message, decimal text for a primitive `bigint`, and `JSON.stringify()` for other non-string values. If serialization returns `undefined`, it falls back to `String()`. Cyclic objects and objects containing `bigint` can raise a serialization error.
 
 ```js
 const { GetAllPlayers } = require("filters/players");
 const { GetGlobalVariables } = require("globals");
 const { LogArea, LogLevel, LogManager } = require("loggers");
 
-const g_vecCurrentPlayers = GetAllPlayers();
-if (g_vecCurrentPlayers.length === 0) {
+const vecCurrentPlayers = GetAllPlayers();
+if (vecCurrentPlayers.length === 0) {
 	throw new Error("Formatting example requires a connected player.");
 }
 
-const g_CurrentPlayer = g_vecCurrentPlayers[0];
-const g_GlobalVariables = GetGlobalVariables();
-const g_FormatLogManager = new LogManager("format", { LogLevel: LogLevel.DEBUG, LogAreas: LogArea.CONSOLE });
-const g_vecFormatErrors = [];
+const CurrentPlayer = vecCurrentPlayers[0];
+const GlobalVariables = GetGlobalVariables();
+const FormatLogManager = new LogManager("format", { LogLevel: LogLevel.DEBUG, LogAreas: LogArea.CONSOLE });
+const vecFormatErrors = [];
+
 try {
-	if (!g_FormatLogManager.LogInfo("Player %s has %d health at %f ms frame time, state %j, progress 100%%.", g_CurrentPlayer.Name, g_CurrentPlayer.Health, g_GlobalVariables.AbsoluteFrameTime * 1000, { Dead: g_CurrentPlayer.Dead, FakeClient: g_CurrentPlayer.FakeClient })) {
+	if (!FormatLogManager.LogInfo(
+		"Player %s has %d health at %f ms frame time, state %j, progress 100%%.",
+		CurrentPlayer.Name, CurrentPlayer.Health, GlobalVariables.AbsoluteFrameTime * 1000,
+		{ Dead: CurrentPlayer.Dead, FakeClient: CurrentPlayer.FakeClient })) {
 		throw new Error("Format logger record was unexpectedly filtered.");
 	}
 } catch (CaughtError) {
-	g_vecFormatErrors.push(CaughtError);
+	vecFormatErrors.push(CaughtError);
 } finally {
 	try {
-		if (!g_FormatLogManager.UnloadLogManager()) {
+		if (!FormatLogManager.UnloadLogManager()) {
 			throw new Error("Format logger cleanup failed.");
 		}
 	} catch (CaughtError) {
-		g_vecFormatErrors.push(CaughtError);
+		vecFormatErrors.push(CaughtError);
 	}
 }
 
-if (g_vecFormatErrors.length === 1) {
-	throw g_vecFormatErrors[0];
+if (vecFormatErrors.length === 1) {
+	throw vecFormatErrors[0];
 }
 
-if (g_vecFormatErrors.length > 1) {
-	throw new AggregateError(g_vecFormatErrors, "Formatting or cleanup failed.");
+if (vecFormatErrors.length > 1) {
+	throw new AggregateError(vecFormatErrors, "Formatting or cleanup failed.");
 }
 ```
 
-The default file record format is `{Timestamp} - {LoggerName}\t-\t{LevelName}\t{Message}`. Record formats accept `{Name}` and Python-style `%(Name)s` forms for `Timestamp`, `LoggerName`, `LevelName`, and `Message`. Token names are case-sensitive; lowercase and lower-camel spellings are not aliases. Only tokens in the format template are expanded: token-like text and `$` sequences inside a timestamp, logger name, level, or formatted message remain literal field data.
+The default file record format is `{Timestamp} - {LoggerName}\t-\t{LevelName}\t{Message}`. Record templates support `{Name}` and Python-style `%(Name)s` forms for the case-sensitive names `Timestamp`, `LoggerName`, `LevelName`, and `Message`. The formatter expands tokens in the template. Substituted values preserve any token-like text and `$` sequences literally.
 
 Date formats accept `yyyy`, `MM`, `dd`, `HH`, `mm`, `ss`, and `SSS`, plus `%Y`, `%m`, `%d`, `%H`, `%M`, and `%S`.
 
+## Daily SourceJS logs
+
+SourceJS mirrors native information, warning, and error records to the console and `addons/sourcejs/logs/SourceJS-YYYY-MM-DD.log`. Filenames and timestamps use UTC. A restart or reload on the same day appends to the existing file. The first record after midnight opens the next day's file, and earlier files are kept.
+
+If opening or writing a daily file fails, SourceJS reports the error and continues logging to the console. It tries the next daily file when the UTC date changes. Reloading retries immediately.
+
+File logging starts once SourceJS resolves its add-on directory. Earlier startup diagnostics go to the console. The `sjs` help text goes to the server console and RCON, while an unknown-command warning also reaches the daily log. SourceJS owns this daily routing independently of `-condebug` and `LogArea.SCRIPT`.
+
+JavaScript exceptions reported by the runtime go to the server console and main daily log. SourceJS also appends a copy to `addons/sourcejs/logs/SourceJS-JavaScriptExceptions-YYYY-MM-DD.log`, created on the day's first reported exception. A load-time `SyntaxError` reports where parsing stopped. An execution-time `ReferenceError` includes the script, line, column, and stack where available. Detailed exception records stay on the server.
+
+The dedicated file records exceptions caught by the runtime during loading or execution. V8's syntax error location is where detection occurred, which can follow the missing delimiter. Keep credentials out of exception messages and check logs before sharing them.
+
 ## File ownership
 
-`LogArea.SCRIPT` writes through [`filesystem.SourceFile`](filesystem.md). Each record performs this lifecycle synchronously:
+`LogArea.SCRIPT` appends each record synchronously through `SourceFile`. [Filesystem API](filesystem.md)
 
-1. ensure the parent directory;
-2. open the file in append-text mode;
-3. write the UTF-8 record plus a final newline, require the returned count to equal the complete input byte count, and flush only after a complete write; retain any write or flush error;
-4. independently attempt to close the handle;
-5. report an operation error, close error, or both as an `AggregateError`.
+1. Ensure the parent directory.
+2. Open the file in append-text mode.
+3. Write the UTF-8 record with a final newline and require the complete byte count. Flush only after a complete write.
+4. Close the opened handle even when writing or flushing fails.
+5. Propagate a single failure unchanged. If both the operation and close fail, throw `AggregateError` with the operation error first.
 
-A positive short write is an error, not success. Closing is still attempted, and a separate close failure is preserved alongside the write error. Already appended bytes are not rolled back. The byte-count check includes UTF-8 multibyte characters, embedded NUL characters, and the final newline; it measures the input to the filesystem API, not JavaScript UTF-16 code units or platform text-mode newline translation.
+A short write throws and may leave bytes in the file. The byte count covers the UTF-8 input to the filesystem API, including multibyte characters, embedded NUL characters, and the final newline.
 
-The runtime-output prefix is not included in the file record; the record uses the unprefixed formatted message. Relative paths are rooted at [`paths.LOG_ROOT`](paths.md). A `null` `FilePath` silently disables only the script-file destination.
+The file record uses the formatted message before the runtime-output prefix is added. A `null` `FilePath` disables the script file destination. Relative paths resolve from `LOG_ROOT`. [Paths API](paths.md)
 
-An unfiltered call formats its record before either destination is invoked, even when file output is disabled. Native output runs before the file append: a thrown native call prevents the append, while a later file error cannot roll back a native record already emitted. Routing across destinations is not atomic, and `true` does not acknowledge delivery. Use example file paths only as caller-owned temporary files, never shared production logs.
+A call that passes severity filtering formats the record before routing, even with no file destination. The native output runs first. If it throws, the append is skipped. A later file error can leave the native record already delivered. Use disposable files you control for the examples.
 
 ```js
 const { DoesFileExist, RemoveFile } = require("filesystem");
@@ -574,74 +611,76 @@ const { LogArea, LogLevel, LogManager } = require("loggers");
 const { GetActiveWeapon } = require("players");
 const { GetWeaponName } = require("weapons");
 
-const g_vecCurrentPlayers = GetAllPlayers();
-if (g_vecCurrentPlayers.length === 0) {
+const vecCurrentPlayers = GetAllPlayers();
+if (vecCurrentPlayers.length === 0) {
 	throw new Error("Transaction logging example requires a connected player.");
 }
 
-const g_CurrentPlayer = g_vecCurrentPlayers[0];
-const g_ActiveWeapon = GetActiveWeapon(g_CurrentPlayer);
-const g_strWeaponName = (g_ActiveWeapon === null) ? "" : GetWeaponName(g_ActiveWeapon);
-const g_strActiveWeaponName = (g_strWeaponName.length === 0) ? "none" : g_strWeaponName;
-const g_TransactionLogManager = new LogManager("economy.transactions", { LogLevel: LogLevel.INFO, LogAreas: LogArea.SCRIPT, FilePath: "examples/economy/transactions.log", LogRecordFormat: "%(Timestamp)s|%(LevelName)s|%(Message)s", LogDateFormat: "%Y-%m-%d %H:%M:%S" });
-const g_strTransactionFilePath = g_TransactionLogManager.FilePath;
-const g_vecTransactionErrors = [];
-let g_bOwnTransactionFile = false;
+const CurrentPlayer = vecCurrentPlayers[0];
+const ActiveWeapon = GetActiveWeapon(CurrentPlayer);
+const strWeaponName = (ActiveWeapon === null) ? "" : GetWeaponName(ActiveWeapon);
+const strActiveWeaponName = (strWeaponName.length === 0) ? "none" : strWeaponName;
+const TransactionLogManager = new LogManager("economy.transactions", {
+	LogLevel: LogLevel.INFO,
+	LogAreas: LogArea.SCRIPT,
+	FilePath: "examples/economy/transactions.log",
+	LogRecordFormat: "%(Timestamp)s|%(LevelName)s|%(Message)s",
+	LogDateFormat: "%Y-%m-%d %H:%M:%S",
+});
+const strTransactionFilePath = TransactionLogManager.FilePath;
+const vecTransactionErrors = [];
+let bOwnTransactionFile = false;
 
 try {
-	if (DoesFileExist(g_strTransactionFilePath)) {
-		throw new Error(`Refusing to append to existing file: ${g_strTransactionFilePath}.`);
+	if (DoesFileExist(strTransactionFilePath)) {
+		throw new Error(`Refusing to append to existing file: ${strTransactionFilePath}.`);
 	}
 
-	g_bOwnTransactionFile = true;
-	if (!g_TransactionLogManager.LogInfo("Current weapon %s belongs to account %s.", g_strActiveWeaponName, g_CurrentPlayer.NetworkID)) {
+	bOwnTransactionFile = true;
+	if (!TransactionLogManager.LogInfo("Current weapon %s belongs to account %s.", strActiveWeaponName, CurrentPlayer.NetworkID)) {
 		throw new Error("Transaction record was unexpectedly filtered.");
 	}
 } catch (CaughtError) {
-	g_vecTransactionErrors.push(CaughtError);
+	vecTransactionErrors.push(CaughtError);
 } finally {
 	try {
-		if (!g_TransactionLogManager.UnloadLogManager()) {
+		if (!TransactionLogManager.UnloadLogManager()) {
 			throw new Error("Transaction logger cleanup failed.");
 		}
 	} catch (CaughtError) {
-		g_vecTransactionErrors.push(CaughtError);
+		vecTransactionErrors.push(CaughtError);
 	}
 
 	try {
-		if (g_bOwnTransactionFile && DoesFileExist(g_strTransactionFilePath) && !RemoveFile(g_strTransactionFilePath)) {
-			throw new Error(`Failed to remove ${g_strTransactionFilePath}.`);
+		if (bOwnTransactionFile && DoesFileExist(strTransactionFilePath) && !RemoveFile(strTransactionFilePath)) {
+			throw new Error(`Failed to remove ${strTransactionFilePath}.`);
 		}
 	} catch (CaughtError) {
-		g_vecTransactionErrors.push(CaughtError);
+		vecTransactionErrors.push(CaughtError);
 	}
 }
 
-if (g_vecTransactionErrors.length === 1) {
-	throw g_vecTransactionErrors[0];
+if (vecTransactionErrors.length === 1) {
+	throw vecTransactionErrors[0];
 }
 
-if (g_vecTransactionErrors.length > 1) {
-	throw new AggregateError(g_vecTransactionErrors, "Transaction logging or cleanup failed.");
+if (vecTransactionErrors.length > 1) {
+	throw new AggregateError(vecTransactionErrors, "Transaction logging or cleanup failed.");
 }
 ```
 
 ## Errors and common mistakes
 
-- Do not instantiate `LogInstance` without a parent; use `LogManager` for roots.
-- Do not pass string level names such as `"Info"`; pass `LogLevel.INFO`, another safe integer, or an object/function with `GetInteger()` returning one.
-- Do not use `+` to combine areas; use bitwise `|` so intent remains clear.
-- Do not expect `LogArea.MAIN` or `LogArea.SOURCEJS` to duplicate one record across separate native files; all three runtime-area bits feed the same native severity call.
-- Do not pass numeric strings to `%d`, `%i`, or `%f`; numeric tokens require finite numbers.
-- Do not omit `FilePath` when `LogArea.SCRIPT` output is required.
-- Do not expect `UnloadLogManager()` to remove a log file; it clears child logger ownership only.
-- Do not permanently mutate `ROOT_LOGGER` from a reusable module without restoring its state.
-- Do not assign `Prefix` or other getter-only hierarchy members; configure a prefix at construction and change root routing through its documented setters.
-- Do not mutate `ChildLoggers` into a cyclic/shared graph or insert non-logger values; hierarchy operations validate these cases and throw.
-- Do not add a severity header to the message; the native sink owns its severity prefix. Context prefixes such as `[Inventory]` are separate.
+- Construct a root with `LogManager` and supply a parent for `LogInstance`.
+- Use a safe integer or a source with `GetInteger()` for a level. Pass finite numbers to `%d`, `%i`, and `%f`.
+- Combine areas with bitwise `|`. Any native-output bit selects the same severity sink. Set `FilePath` to enable `LogArea.SCRIPT` output.
+- Use `UnloadLogManager()` to clear the child registry. File cleanup is the file owner's responsibility.
+- Restore the original sources after a temporary `ROOT_LOGGER` override. Configure the prefix at construction and change root routing through its setters.
+- Use hierarchy methods to keep `ChildLoggers` a tree of logger instances. Validation rejects cycles, repeated nodes, and invalid entries.
+- Let the native sink supply the severity prefix. A context prefix such as `[Inventory]` identifies the logger.
 
 ## Related modules
 
-- [`filesystem`](filesystem.md) owns the `SourceFile` handles used for script logs.
-- [`paths`](paths.md) provides the live `LOG_ROOT` path.
-- [`cvars`](cvars.md) provides native ConVar objects whose live `Value` can be exposed through an explicit `GetInteger()` source.
+- Script logs use `SourceFile` handles. [Filesystem API](filesystem.md)
+- Relative log paths use `LOG_ROOT`. [Paths API](paths.md)
+- `GetConVarInteger()` supplies the native integer value for a live level source. [CVar API](cvars.md)

@@ -310,7 +310,7 @@ try {
 	g_mapInterfaceAddresses.delete("MDLCache003");
 }
 
-const g_strEngineServerExample = g_vecExamples.find((strExampleSource) => strExampleSource.includes("const g_ReportEngineServerInterface ="));
+const g_strEngineServerExample = g_vecExamples.find((strExampleSource) => strExampleSource.includes("const ReportEngineServerInterface ="));
 g_Assert.equal(typeof g_strEngineServerExample, "string");
 
 try {

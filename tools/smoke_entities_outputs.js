@@ -519,8 +519,8 @@ function VerifyDocumentationPartialHookInstallation(vecDocumentationBlocks) {
 	let unVerifiedFailureCases = 0;
 	for (const InstallerBlock of vecInstallerBlocks) {
 		const strSource = InstallerBlock.Source.replaceAll("\r\n", "\n");
-		const vecInstallerName = strSource.match(/const g_([A-Za-z0-9_]+) = function \1\(\) \{\n\tlet EntityFireOutputHook = null;/);
-		const vecGuardMatch = strSource.match(/\tlet EntityFireOutputHook = null;\n(?:\tlet SameEntityFireOutputHook = null;\n)?\n\ttry \{\n((?:\t\t(?:Same)?EntityFireOutputHook = CreateEntityFireOutputHook\(g_[A-Za-z0-9_]+\);\n)+)\t\} catch \(InstallationFailure\) \{[\s\S]*?\n\t\}\n\n/);
+		const vecInstallerName = strSource.match(/^(?:const (?:g_)?[A-Z][A-Za-z0-9_]* = )?function ([A-Z][A-Za-z0-9_]*)\(\) \{\n\tlet EntityFireOutputHook = null;/m);
+		const vecGuardMatch = strSource.match(/\tlet EntityFireOutputHook = null;\n(?:\tlet SameEntityFireOutputHook = null;\n)?\n\ttry \{\n((?:\t\t(?:Same)?EntityFireOutputHook = CreateEntityFireOutputHook\((?:g_)?[A-Z][A-Za-z0-9_]*\);\n)+)\t\} catch \(InstallationFailure\) \{[\s\S]*?\n\t\}\n\n/);
 		g_Assert.ok(vecInstallerName && vecGuardMatch, "Every installer must guard all callback registrations.");
 		const strInstallerName = vecInstallerName[1];
 		const unCreationCallCount = vecGuardMatch[1].trimEnd().split("\n").length;
@@ -808,7 +808,7 @@ const g_EntityHelpers = {
 		RequireAddress(unAddress, "entities/helpers.GetEntityIndexFromEntityAddress");
 
 		if (!g_mapEntityIndexes.has(unAddress)) {
-			throw new ReferenceError("Unknown entity address.");
+			throw new Error("entities/helpers conversion from address to index could not resolve a live entity.");
 		}
 
 		return g_mapEntityIndexes.get(unAddress);
@@ -919,7 +919,7 @@ VerifyCanonicalEntityOutputProfile(g_EntityOutputs, "blade/CBaseEntityOutput.ini
 
 VerifyCanonicalEntityOutputProfile(g_EntityOutputs, "bms/CBaseEntityOutput.ini", true, {
 	IdentifierLinux: "_ZN17CBaseEntityOutput10FireOutputE9variant_tP11CBaseEntityS2_f",
-	IdentifierWindows: "55 8B EC 81 EC 2A 2A 2A 2A A1 2A 2A 2A 2A 33 C5 89 45 FC 53 8B 5D 20 8B C1 8B 4D 1C 56 57 8B",
+	IdentifierWindows: "55 8B EC 81 EC ? ? ? ? A1 ? ? ? ? 33 C5 89 45 FC 53 8B 5D 20 8B C1 8B 4D 1C 56 57 8B",
 	ArgumentsLinux: ["address", "address", "address", "float"],
 	ArgumentsWindows: ["uint", "uint", "uint", "uint", "uint", "address", "address", "float"],
 	ArgumentsWindowsX64: ["address", "address", "address", "float"],
@@ -927,7 +927,7 @@ VerifyCanonicalEntityOutputProfile(g_EntityOutputs, "bms/CBaseEntityOutput.ini",
 
 VerifyCanonicalEntityOutputProfile(g_EntityOutputs, "csgo/CBaseEntityOutput.ini", false, {
 	IdentifierLinux: "55 89 E5 57 56 53 81 EC 4C 01 00 00 8B 45 08 65 8B 1D 14 00 00 00",
-	IdentifierWindows: "55 8B EC 83 2A 2A 81 EC 2A 2A 2A 2A 8B C1 53 56 57 8B 2A 2A 89 2A 2A 2A 33",
+	IdentifierWindows: "55 8B EC 83 ? ? 81 EC ? ? ? ? 8B C1 53 56 57 8B ? ? 89 ? ? ? 33",
 	ArgumentsLinux: ["address", "address", "address", "float"],
 	ArgumentsWindows: ["uint", "uint", "uint", "uint", "uint", "address", "address", "float"],
 	ArgumentsWindowsX64: ["address", "address", "address", "float"],
@@ -943,7 +943,7 @@ VerifyCanonicalEntityOutputProfile(g_EntityOutputs, "gmod/CBaseEntityOutput.ini"
 
 VerifyCanonicalEntityOutputProfile(g_EntityOutputs, "l4d2/CBaseEntityOutput.ini", true, {
 	IdentifierLinux: "_ZN17CBaseEntityOutput10FireOutputE9variant_tP11CBaseEntityS2_f",
-	IdentifierWindows: "55 8B EC 81 EC 2A 2A 2A 2A A1 2A 2A 2A 2A 33 C5 89 2A 2A 8B 2A 2A 53 56 8B 2A 2A 57 8B 2A 2A 89 2A 2A 2A 2A 2A 89 2A 2A 2A 2A 2A 89 2A 2A 2A 2A 2A C7",
+	IdentifierWindows: "55 8B EC 81 EC ? ? ? ? A1 ? ? ? ? 33 C5 89 ? ? 8B ? ? 53 56 8B ? ? 57 8B ? ? 89 ? ? ? ? ? 89 ? ? ? ? ? 89 ? ? ? ? ? C7",
 	ArgumentsLinux: ["address", "address", "address", "float"],
 	ArgumentsWindows: ["uint", "uint", "uint", "uint", "uint", "address", "address", "float"],
 	ArgumentsWindowsX64: ["address", "address", "address", "float"],
@@ -1015,6 +1015,19 @@ g_Assert.deepEqual(g_EntityOutputs.GetEntityFireOutputArguments("l4d2"), ["addre
 g_Assert.equal(g_EntityOutputs.GetEntityFireOutputAddress("l4d2"), g_unFunctionAddress);
 g_Assert.equal(typeof g_EntityOutputs.GetEntityFireOutputAddress("l4d2"), "bigint");
 g_Assert.equal(g_vecResolveCalls.at(-1)[0], "server");
+
+{
+	const ResolveBinaryIdentifier = g_MemoryManager.ResolveBinaryIdentifier;
+	try {
+		for (const MissingAddress of [null, undefined, 0n]) {
+			g_MemoryManager.ResolveBinaryIdentifier = () => MissingAddress;
+			g_Assert.throws(() => g_EntityOutputs.GetEntityFireOutputAddress("l4d2"), /Unable to resolve FireOutput/);
+		}
+	} finally {
+		g_MemoryManager.ResolveBinaryIdentifier = ResolveBinaryIdentifier;
+	}
+}
+
 g_Assert.equal(g_EntityOutputs.GetEntityFireOutputHookOptions("l4d2").Convention, "thiscall");
 g_Assert.equal(g_EntityOutputs.GetEntityFireOutputHookOptions("l4d2").ReturnType, "void");
 g_Assert.equal(g_EntityOutputs.GetEntityFireOutputHookOptions("l4d2", { CallerCleanup: true }).CallerCleanup, true);
@@ -1090,7 +1103,13 @@ g_Assert.throws(() => g_EntityHelpers.FindEntityOutputNameByAddress(0x740000n, 0
 g_Assert.throws(() => g_EntityOutputs.GetEntityFireOutputContext({ Arguments: [0n, g_unValueAddress, 0x730000n, 0x740000n, 0.5] }), /non-zero BigInt output address/);
 g_Assert.throws(() => g_EntityOutputs.GetEntityFireOutputContext({ Arguments: [0x710000n, g_unValueAddress, 0x730000n, 0x740000n, "0.5"] }), /finite number/);
 g_Assert.throws(() => g_EntityOutputs.GetEntityFireOutputContext({ Arguments: [0x710000n, null, 0x730000n, 0x740000n, 0.5] }), /ValueAddress/);
-g_Assert.throws(() => g_EntityOutputs.GetEntityFireOutputContext({ Arguments: [0x710000n, g_unValueAddress, 0x730000n, 0x750000n, 0.5] }), /Unknown entity address/);
+
+const g_UnrepresentedEntityContext = g_EntityOutputs.GetEntityFireOutputContext({ Arguments: [0x710000n, g_unValueAddress, 0x730000n, 0x750000n, 0.5] });
+g_Assert.equal(g_UnrepresentedEntityContext.CallerAddress, 0x750000n);
+g_Assert.equal(g_UnrepresentedEntityContext.Caller, null);
+g_Assert.equal(g_UnrepresentedEntityContext.OutputName, null);
+g_Assert.equal(g_UnrepresentedEntityContext.Activator.Index, 1);
+g_Assert.equal(g_UnrepresentedEntityContext.Value.Value, "payload-value");
 
 const g_NullCallerContext = g_EntityOutputs.GetEntityFireOutputContext({ Arguments: [0x710000n, 0n, 0n, 0n, 0.5] });
 g_Assert.equal(g_NullCallerContext.Caller, null);
@@ -1098,6 +1117,12 @@ g_Assert.equal(g_NullCallerContext.Activator, null);
 g_Assert.equal(g_NullCallerContext.Value, null);
 g_Assert.equal(g_NullCallerContext.OutputName, null);
 g_Assert.equal(g_LastOutputNameCaller, g_Context.Caller);
+
+const g_UnrepresentedActivatorContext = g_EntityOutputs.GetEntityFireOutputContext({ Arguments: [0x710000n, g_unValueAddress, 0x750000n, 0x740000n, 0.5] });
+g_Assert.equal(g_UnrepresentedActivatorContext.ActivatorAddress, 0x750000n);
+g_Assert.equal(g_UnrepresentedActivatorContext.Activator, null);
+g_Assert.equal(g_UnrepresentedActivatorContext.Caller.Index, 2);
+g_Assert.equal(g_UnrepresentedActivatorContext.OutputName, "OnUser1");
 
 {
 	const strOriginalPlatform = g_MemoryManager.PLATFORM;
@@ -1325,7 +1350,7 @@ g_Assert.match(g_strDocumentation, /\| Linux \| x86 \|/);
 g_Assert.match(g_strDocumentation, /Returning a value other than .* from the pre-hook/);
 g_Assert.match(g_strDocumentation, /CallHookTrampoline\(\{ Arguments, Registers, CallerCleanup \}\)/);
 g_Assert.match(g_strDocumentation, /Listener return values do not suppress the engine output/);
-g_Assert.ok(/world index \x600\x60 is valid, not the null sentinel/.test(g_strDocumentation), "The documentation must preserve the world entity at index zero.");
+g_Assert.ok(g_strDocumentation.includes("world index `0` is valid for `Entity()`"), "The documentation must preserve the world entity at index zero.");
 
 for (const strRelatedPath of [
 	"entities-entity.md",
@@ -1400,13 +1425,10 @@ g_Assert.doesNotMatch(g_strOutputsSource, /const delay = Number\(/);
 g_Assert.doesNotMatch(g_strOutputsSource, /if \(value === null \|\| value === undefined\)/);
 
 const g_strListenersSource = g_FileSystem.readFileSync(g_strListenersPath, "utf8");
-const g_nNotifyStart = g_strListenersSource.indexOf("class EntityOutputListenerManager");
-g_Assert.ok(g_nNotifyStart >= 0, "Entity-output listener source section start must exist.");
+const g_NotifySection = g_strListenersSource.match(/^class EntityOutputListenerManager extends ListenerManager \{[\s\S]*?^\}\r?$/m);
+g_Assert.ok(g_NotifySection, "EntityOutputListenerManager source must contain the complete class.");
 
-const g_nNotifyEnd = g_strListenersSource.indexOf("function CreateListenerDecoratorFactory", g_nNotifyStart);
-g_Assert.ok(g_nNotifyEnd > g_nNotifyStart, "Entity-output listener source section end must follow its start.");
-
-const g_strNotifySource = g_strListenersSource.slice(g_nNotifyStart, g_nNotifyEnd);
+const g_strNotifySource = g_NotifySection[0];
 g_Assert.match(g_strNotifySource, /this\.NotifyListeners\(/);
 g_Assert.doesNotMatch(g_strNotifySource, /return this\.NotifyListeners/);
 

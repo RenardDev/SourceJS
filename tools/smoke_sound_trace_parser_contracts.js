@@ -84,10 +84,10 @@ const g_vecMutations = [
 	["Trace ignored index error boundary", "GetTraceIgnoredEntityIndexFromValue", "GetEntityIndexFromValue(pIsolate, LocalContext, LocalValue, nEntityIndex)", "GetIntegerFromValue(LocalContext, LocalValue, nEntityIndex)"],
 	["Trace ignored index failed output", "GetTraceIgnoredEntityIndexFromValue", "int nEntityIndex = -1;", "nEntityIndexOut = -1;\n\t\t\tint nEntityIndex = -1;"],
 	["Trace ray range gate", "RequireTraceRayFromValue", "if (!IsRayGeometrySafe(StartVector, EndVector, MinimumBounds, MaximumBounds, bHasMinimums))", "if (false)"],
-	["Trace ray delta range", "RequireTraceRayFromValue", "!IsFiniteFloatValue(dblDelta)", "false"],
-	["Trace ray extent range", "RequireTraceRayFromValue", "!IsFiniteFloatValue(dblExtent)", "false"],
-	["Trace ray bounds-sum range", "RequireTraceRayFromValue", "!IsFiniteFloatValue(dblBoundsSum)", "false"],
-	["Trace ray centered-start range", "RequireTraceRayFromValue", "!IsFiniteFloatValue(dblStart + dblStartOffset)", "false"],
+	["Trace ray delta range", "IsRayGeometrySafe", "!IsFiniteFloatValue(dblDelta)", "false"],
+	["Trace ray extent range", "IsRayGeometrySafe", "!IsFiniteFloatValue(dblExtent)", "false"],
+	["Trace ray bounds-sum range", "IsRayGeometrySafe", "!IsFiniteFloatValue(dblBoundsSum)", "false"],
+	["Trace ray centered-start range", "IsRayGeometrySafe", "!IsFiniteFloatValue(dblStart + dblStartOffset)", "false"],
 	["Trace mask default", "GetTraceMaskFromValue", "if (IsValueNullish(LocalValue))", "if (true)"],
 	["Trace vector failed output", "GetTraceRayVectorPropertyFromObject", "v8::Local<v8::Value> const LocalPropertyValue =", "bHasVectorOut = false;\n\t\t\tv8::Local<v8::Value> const LocalPropertyValue ="],
 	["Sound origins failed output", "CollectSoundOrigins", "if (IsValueNullish(LocalValue))", "if (true)"],
@@ -328,13 +328,15 @@ function VerifyContracts(strSource) {
 	const strRay = GetFunctionBody(strSource, "RequireTraceRayFromValue");
 	const strRayGate = "if (!IsRayGeometrySafe(StartVector, EndVector, MinimumBounds, MaximumBounds, bHasMinimums))";
 	g_Assert((strRay.indexOf(strRayGate) >= 0) && (strRay.indexOf(strRayGate) < strRay.indexOf("RayOut.Init(")), "Reject unsafe coordinate construction before mutating the SDK ray.");
+
+	const strRayGeometry = GetFunctionBody(strSource, "IsRayGeometrySafe");
 	for (const strCheck of ["!IsFiniteFloatValue(dblDelta)", "!IsFiniteFloatValue(dblExtent)", "!IsFiniteFloatValue(dblBoundsSum)", "!IsFiniteFloatValue(dblStart + dblStartOffset)"]) {
-		g_Assert(strRay.includes(strCheck), "Keep each derived coordinate range check.");
+		g_Assert(strRayGeometry.includes(strCheck), "Keep each derived coordinate range check.");
 	}
 
-	g_Assert(strRay.includes("std::isfinite(dblValue) && (std::fabs(dblValue) <= kMaximumFloat)"), "Coordinate range checks must reject nonfinite and out-of-range values.");
-	g_Assert(strRay.indexOf("!IsFiniteFloatValue(dblBoundsSum)") < strRay.indexOf("static_cast<float>(dblBoundsSum)"), "Validate the wider sum before narrowing.");
-	g_Assert(strRay.includes("static_cast<double>(static_cast<float>(dblBoundsSum)) * kCenterScale"), "Preserve the SDK's rounded float sum before centering.");
+	g_Assert(strRayGeometry.includes("std::isfinite(dblValue) && (std::fabs(dblValue) <= kMaximumFloat)"), "Coordinate range checks must reject nonfinite and out-of-range values.");
+	g_Assert(strRayGeometry.indexOf("!IsFiniteFloatValue(dblBoundsSum)") < strRayGeometry.indexOf("static_cast<float>(dblBoundsSum)"), "Validate the wider sum before narrowing.");
+	g_Assert(strRayGeometry.includes("static_cast<double>(static_cast<float>(dblBoundsSum)) * kCenterScale"), "Preserve the SDK's rounded float sum before centering.");
 
 	const strTraceMask = GetFunctionBody(strSource, "GetTraceMaskFromValue");
 	g_Assert(/if \(IsValueNullish\(LocalValue\)\) \{\n(\t+)unTraceMaskOut = unDefaultTraceMask;\n\1return true;/.test(strTraceMask), "Trace mask default must commit only for a valid nullish input.");
@@ -348,7 +350,9 @@ function VerifyContracts(strSource) {
 	g_Assert(/if \(IsValueNullish\(LocalValue\)\) \{\n(\t+)vecOriginsOut.RemoveAll\(\);\n\1return true;/.test(strOrigins), "Sound origins must clear output only on successful nullish input.");
 	g_Assert(strOrigins.indexOf("vecOriginsOut = vecOrigins;") > strOrigins.indexOf("vecOrigins.AddToTail("), "Sound origins must parse into temporary storage before committing.");
 	g_Assert(strOrigins.includes("kMaximumSDKGrowthFactor = 2;"), "Sound origins must reserve one SDK capacity doubling.");
-	g_Assert(strOrigins.includes("std::min(static_cast<std::size_t>(std::numeric_limits<int>::max()) / kMaximumSDKGrowthFactor, std::numeric_limits<std::size_t>::max() / sizeof(Vector) / kMaximumSDKGrowthFactor)"), "Sound origins must bound both signed element count and address-sized bytes.");
+	g_Assert(strOrigins.includes("kMaximumOriginCountBySDKIndex = static_cast<std::size_t>(std::numeric_limits<int>::max()) / kMaximumSDKGrowthFactor;"), "Sound origins must respect the signed SDK element count.");
+	g_Assert(strOrigins.includes("kMaximumOriginCountByStorage = std::numeric_limits<std::size_t>::max() / sizeof(Vector) / kMaximumSDKGrowthFactor;"), "Sound origins must respect address-sized storage.");
+	g_Assert(strOrigins.includes("kMaximumOriginCount = std::min(kMaximumOriginCountBySDKIndex, kMaximumOriginCountByStorage);"), "Sound origins must apply the tighter capacity limit.");
 
 	const nCapacityCheck = strOrigins.indexOf("if (static_cast<std::size_t>(unOriginCount) > kMaximumOriginCount)");
 	g_Assert((nCapacityCheck >= 0) && (nCapacityCheck < strOrigins.indexOf("CUtlVector<Vector> vecOrigins {};")) && (nCapacityCheck < strOrigins.indexOf("LocalOriginsArray->Get(")), "Sound origins must reject unsafe capacity before storage or element access.");
@@ -369,8 +373,8 @@ function VerifyContracts(strSource) {
 	g_Assert(strRecipientEntry.includes("GetEntityIndexFromValue(pIsolate, LocalContext, LocalValue, nRecipientIndex)"), "Use the shared exception-preserving object-index boundary.");
 	g_Assert((strRecipientEntry.indexOf("if (nRecipientIndex <= 0)") >= 0) && (strRecipientEntry.indexOf("nRecipientIndexOut = nRecipientIndex;") > strRecipientEntry.indexOf("if (nRecipientIndex <= 0)")), "Commit only a successfully validated positive signed32 index.");
 	const strIndexBoundary = GetFunctionBody(strSource, "GetEntityIndexFromValue");
-	g_Assert(strIndexBoundary.includes("v8::TryCatch IndexTryCatch(pIsolate);") && /if \(IndexTryCatch.HasCaught\(\)\) \{\n(\t+)IndexTryCatch.ReThrow\(\);\n\1return false;/.test(strIndexBoundary), "Shared index lookup must preserve the original getter error.");
-	g_Assert(/catch \(\.\.\.\) \{\n\t+if \(IndexTryCatch.HasCaught\(\)\) \{\n\t+IndexTryCatch.ReThrow\(\);/.test(strIndexBoundary), "Preserve pending JavaScript errors during C++ unwinding.");
+	g_Assert(strIndexBoundary.includes("v8::TryCatch IndexConversionFailure(pIsolate);") && /if \(IndexConversionFailure.HasCaught\(\)\) \{\n(\t+)IndexConversionFailure.ReThrow\(\);\n\1return false;/.test(strIndexBoundary), "Shared index lookup must preserve the original getter error.");
+	g_Assert(/catch \(\.\.\.\) \{\n\t+if \(IndexConversionFailure.HasCaught\(\)\) \{\n\t+IndexConversionFailure.ReThrow\(\);/.test(strIndexBoundary), "Preserve pending JavaScript errors during C++ unwinding.");
 
 	const strSnapshot = GetFunctionBody(strSource, "CollectSoundRecipientIndicesFromValue");
 	g_Assert.equal(strSnapshot.split("GetSoundObjectPropertyValue(").length, 2, "Read a recipient filter property exactly once.");

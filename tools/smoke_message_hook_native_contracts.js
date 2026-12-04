@@ -619,10 +619,14 @@ RejectMutation("SendMessagesUserMessageCallback", "strUserMessageName.find('\\0'
 RejectMutation("GetUserMessageInformation", "std::memchr(szUserMessageName, 0, sizeof(szUserMessageName))", "true");
 
 const g_strReader = GetNativeFunction(g_strBindings, "ReadSDKMethodInstruction");
+const g_vecMemberAddressMatches = /^#if [^\n]+\n\t\t\/\/ [^\n]+\n\t\ttypedef struct _SOURCEJS_GCC_MEMBER_ADDRESS \{[\s\S]*?^\t\t\} SOURCEJS_GCC_MEMBER_ADDRESS, \*PSOURCEJS_GCC_MEMBER_ADDRESS;\n#endif$/m.exec(g_strBindings);
+g_Assert(g_vecMemberAddressMatches, "Missing GNU member-address layout declaration.");
+
+const g_strMemberAddress = g_vecMemberAddressMatches[0].replace(/^\t/gm, "");
 const g_strDecoder = GetNativeFunction(g_strBindings, "GetSDKVirtualMethodIndex");
 const g_strMessageBeginSignature = GetNativeFunction(g_strBindings, "UserMessageBeginHasName");
 const g_strBeginMessage = GetNativeFunction(g_strBindings, "BeginUserMessage");
-const g_strDefinitionSHA256 = g_Crypto.createHash("sha256").update(g_strReader + g_strDecoder + g_strMessageBeginSignature + g_strBeginMessage).digest("hex").toUpperCase();
+const g_strDefinitionSHA256 = g_Crypto.createHash("sha256").update(g_strReader + g_strMemberAddress + g_strDecoder + g_strMessageBeginSignature + g_strBeginMessage).digest("hex").toUpperCase();
 const g_strSDKKey = g_strSDKRootPath ? ("-sdk-" + g_Crypto.createHash("sha256").update(g_strSDKRootPath).digest("hex").slice(0, 12).toUpperCase()) : "";
 const g_strBuildDirectory = g_Path.join(g_strFixtureDirectory, process.platform + "-" + g_strArchitecture + g_strSDKKey);
 const g_vecHeaderLines = [
@@ -653,6 +657,8 @@ const g_vecHeaderLines = [
 	"\ttemplate <std::size_t unByteCount>",
 	g_strReader,
 	"#endif",
+	"",
+	g_strMemberAddress,
 	"",
 	"\ttemplate <typename TMethod>",
 	g_strDecoder,
@@ -712,12 +718,12 @@ g_Assert(!g_FileSystem.lstatSync(g_strFixtureDirectory).isSymbolicLink(), "Refus
 WriteGeneratedFile("MessageMethodIndex.h", g_vecHeaderLines.join("\n"));
 WriteGeneratedFile("CMakeLists.txt", g_vecCMakeLines.join("\n"));
 
-const g_vecConfigureArguments = ["-S", g_strFixtureDirectory, "-B", g_strBuildDirectory, "-DCMAKE_BUILD_TYPE=Release", "-DSOURCEJS_FIXTURE_SOURCE=" + g_Path.join(g_strRootPath, "tools", "fixtures", "MessageMethodIndex.cpp"), "-DSOURCEJS_SDK_ROOT=" + g_strSDKRootPath];
+const g_vecConfigureArguments = ["-S", g_strFixtureDirectory, "-B", g_strBuildDirectory, "-DSOURCEJS_FIXTURE_SOURCE=" + g_Path.join(g_strRootPath, "tools", "fixtures", "MessageMethodIndex.cpp"), "-DSOURCEJS_SDK_ROOT=" + g_strSDKRootPath];
 if (process.platform === "win32") {
 	g_vecConfigureArguments.push("-G", "Visual Studio 17 2022", "-A", (g_strArchitecture === "x86") ? "Win32" : "x64");
 
 } else {
-	g_vecConfigureArguments.push((g_strArchitecture === "x86") ? "-DCMAKE_CXX_FLAGS=-m32" : "-DCMAKE_CXX_FLAGS=-m64");
+	g_vecConfigureArguments.push("-DCMAKE_BUILD_TYPE=Release", (g_strArchitecture === "x86") ? "-DCMAKE_CXX_FLAGS=-m32" : "-DCMAKE_CXX_FLAGS=-m64");
 }
 
 Run("cmake", g_vecConfigureArguments);

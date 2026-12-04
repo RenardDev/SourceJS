@@ -1,12 +1,14 @@
 # `require("filters/weapons")`
 
-> AI navigation: use the contents to locate native scans, live fields, iterators, metadata, ownership, and errors. This hand-maintained reference follows the package and selected native bindings; navigation does not replace a full review when required.
+> AI navigation: start with Native scans for entity selection, Class metadata for profile lookups, and Realtime and ownership for live-handle lifetime.
 
-Module index: [SourceJS API Reference](README.md)
+`filters/weapons` selects weapon entities from the current edict list.
+Use its JavaScript iterators to apply reusable predicates and join live
+weapons to profile-backed class metadata.
 
-`filters/weapons` combines direct native scans of the current edict list with lazy JavaScript iterators over live weapons and profile-backed weapon classes. Use it when a plugin needs to select current weapon entities, join them to weapon metadata, or define reusable weapon predicates.
-
-Native scans, live entity access, and mutations run synchronously on the server/game thread. The iterator helpers do not enqueue backend IO requests or accept `Blocking` options.
+Native scans, live access, and mutations run synchronously on the game
+thread. [SourceJS API Reference](README.md) ·
+[`filters/weapons` package](../../packages/sourcejs/filters/weapons.js)
 
 ## Contents
 
@@ -25,13 +27,15 @@ Native scans, live entity access, and mutations run synchronously on the server/
 
 ## Import and capabilities
 
-The module has eight public names: six native functions and two JavaScript iterator classes. The native module itself is required; SourceJS does not install a fallback object when the selected SDK cannot scan entities.
+The package adds two JavaScript iterator classes to the native module.
+Import requires the native weapon and weapon-filter bindings. The
+example checks the module's eight exports, then inspects a live weapon.
 
 ```js
 const { LogInfo } = require("loggers");
+const g_WeaponFilterModule = require("filters/weapons");
 
-const g_InspectWeaponCapabilities = () => {
-	const WeaponFilterModule = require("filters/weapons");
+function InspectWeaponCapabilities() {
 	const vecExpectedExportNames = [
 		"GetAllWeapons",
 		"GetCurrentWeapon",
@@ -42,13 +46,12 @@ const g_InspectWeaponCapabilities = () => {
 		"WeaponClassIterator",
 		"WeaponIterator",
 	];
-	const vecExportedNames = Object.keys(WeaponFilterModule).sort();
-	const vecWeaponEntities = WeaponFilterModule.GetAllWeapons();
-
+	const vecExportedNames = Object.keys(g_WeaponFilterModule).sort();
 	if (JSON.stringify(vecExportedNames) !== JSON.stringify(vecExpectedExportNames)) {
 		throw new Error(`Unexpected filters/weapons exports: ${vecExportedNames.join(", ")}.`);
 	}
 
+	const vecWeaponEntities = g_WeaponFilterModule.GetAllWeapons();
 	if (vecWeaponEntities.length === 0) {
 		throw new Error("Weapon capability example requires a current weapon entity.");
 	}
@@ -60,31 +63,38 @@ const g_InspectWeaponCapabilities = () => {
 		HasEntityInputs: typeof FirstWeapon.CallEntityInput === "function",
 		HasSendProperties: typeof FirstWeapon.GetEntityProperty === "function",
 	}));
-};
+}
 
-g_InspectWeaponCapabilities();
+InspectWeaponCapabilities();
 ```
 
-Entity input, send-property, and datamap methods are installed only when the selected SDK exposes the corresponding native capability. Check a method before using it in a cross-game plugin.
+When supporting multiple games, check the selected weapon object's
+methods before using entity inputs, send properties, or DataMaps.
+SourceJS installs these method families when the corresponding native
+capability is available.
 
 ## Exports
 
 | Export and signature | Result |
 | --- | --- |
-| `GetAllWeapons()` | Fresh array of every occupied `weapon_*` edict as native Weapon objects. |
-| `GetWeaponsByClassName(strWeaponClassName)` | Fresh array whose current class name exactly matches a non-empty string such as `"weapon_rifle"`. |
-| `GetWeaponsByName(strWeaponName)` | Fresh array for a non-empty short or prefixed name, such as `"rifle"` or `"weapon_rifle"`. |
-| `GetWeapon(WeaponReference)` | Native Weapon for the current index, or `null` when the current edict is absent, free, or not a weapon. |
-| `GetCurrentWeapon(PlayerReference)` | Current native Weapon object, or `null` when the player has no resolvable active weapon. |
-| `GetWeaponCount()` | Current number of occupied `weapon_*` edicts. |
+| `GetAllWeapons()` | Fresh array of native `Weapon` objects for occupied `weapon_*` edicts. |
+| `GetWeaponsByClassName(strWeaponClassName)` | Fresh array of weapons with the exact class name, such as `"weapon_rifle"`. |
+| `GetWeaponsByName(strWeaponName)` | Fresh array of weapons for a short or prefixed name, such as `"rifle"` or `"weapon_rifle"`. |
+| `GetWeapon(WeaponReference)` | Native `Weapon` at the resolved index, or `null` when that index has no live weapon. |
+| `GetCurrentWeapon(PlayerReference)` | Player's current native `Weapon`, or `null` when the active weapon cannot be resolved. |
+| `GetWeaponCount()` | Number of occupied `weapon_*` edicts in the current scan. |
 | [`new WeaponIterator(RequiredFilters = null, ExcludedFilters = null)`](#weaponiterator) | Lazy iterator over current native Weapon objects. |
 | [`new WeaponClassIterator(RequiredFilters = null, ExcludedFilters = null)`](#weaponclassiterator) | Lazy iterator over composed weapon-class metadata. |
 
 ## Native scans
 
-`GetAllWeapons()`/`GetWeaponsByClassName()`/`GetWeaponsByName()`/`GetWeaponCount()` scan the current edict list when called. Their arrays are point-in-time containers; call again after entity creation, removal, or a map change.
+`GetAllWeapons()`, `GetWeaponsByClassName()`, `GetWeaponsByName()`, and
+`GetWeaponCount()` each scan the current edict list. Scan again after
+entity creation, removal, or a map change.
 
-Separate calls, including a scan followed by `GetWeaponCount()`, are not one atomic world snapshot. A wrapper retains an index, not the entity lifetime or generation represented by an earlier scan.
+Each returned array captures membership at the time of its scan. Its
+wrappers hold indices for live lookups. A later `GetWeaponCount()` makes
+its own scan.
 
 ```js
 const {
@@ -96,8 +106,11 @@ const {
 } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_InspectNativeWeapons = () => {
-	const GetWeaponIndex = (Weapon) => Weapon.Index;
+function GetWeaponIndex(Weapon) {
+	return Weapon.Index;
+}
+
+function InspectNativeWeapons() {
 	const vecWeaponEntities = GetAllWeapons();
 	if (vecWeaponEntities.length === 0) {
 		throw new Error("Native weapon-scan example requires a current weapon entity.");
@@ -119,41 +132,50 @@ const g_InspectNativeWeapons = () => {
 		ResolvedWeaponIndex: ResolvedWeapon.Index,
 		ShortWeaponNameIndexes: vecShortWeaponNameMatches.map(GetWeaponIndex),
 	}));
-};
+}
 
-g_InspectNativeWeapons();
+InspectNativeWeapons();
 ```
 
-`GetCurrentWeapon(PlayerReference)` accepts a non-negative player index or an object with an integer `Index`. It returns the player's current native Weapon object, or `null` when the active weapon cannot be resolved.
+`GetCurrentWeapon(PlayerReference)` takes a live player index or object
+with an integer `Index`. It returns a native `Weapon` or `null` when the
+active handle resolves to no weapon. An invalid player or a missing
+active-weapon property raises an error.
 
 ```js
 const { GetCurrentWeapon } = require("filters/weapons");
 const { GetAllPlayers } = require("filters/players");
 const { LogInfo } = require("loggers");
 
-const g_InspectCurrentWeapon = () => {
-	const vecPlayers = GetAllPlayers();
-	if (vecPlayers.length === 0) {
-		throw new Error("Current-weapon example requires a connected player.");
+function InspectCurrentWeapon() {
+	for (const Player of GetAllPlayers()) {
+		const CurrentWeapon = GetCurrentWeapon(Player);
+		if (CurrentWeapon === null) {
+			continue;
+		}
+
+		if ((typeof CurrentWeapon !== "object") || !Number.isInteger(CurrentWeapon.Index)) {
+			throw new Error("GetCurrentWeapon() returned an invalid Weapon object.");
+		}
+
+		LogInfo("WeaponCurrent WeaponIndex=%d PlayerIndex=%d", CurrentWeapon.Index, Player.Index);
+
+		return;
 	}
 
-	const Player = vecPlayers[0];
-	const CurrentWeapon = GetCurrentWeapon(Player);
-	if ((CurrentWeapon === null) || (typeof CurrentWeapon !== "object") || !Number.isInteger(CurrentWeapon.Index)) {
-		throw new Error("Current-weapon example requires a resolvable native Weapon object.");
-	}
+	throw new Error("Current-weapon example requires a connected player with an active weapon.");
+}
 
-	LogInfo("WeaponCurrent WeaponIndex=%d PlayerIndex=%d", CurrentWeapon.Index, Player.Index);
-};
-
-g_InspectCurrentWeapon();
+InspectCurrentWeapon();
 ```
 
-Several dropped weapons may share one name. `GetWeaponsByName()` therefore always returns an array.
+`GetWeaponsByName()` returns all matching entities, including dropped
+weapons that share a name.
 
 ## Weapon objects
 
-Each native scan and `GetWeapon()` returns a native Weapon object. It contains the eleven live Entity fields plus two live weapon fields.
+SourceJS builds each native `Weapon` from an `Entity` wrapper and adds the
+live `IsWeapon` and `Weapon` fields.
 
 ### Fields
 
@@ -161,10 +183,10 @@ Each native scan and `GetWeapon()` returns a native Weapon object. It contains t
 | --- | --- | --- |
 | `Index` | read-only integer | Edict index represented by this wrapper. |
 | `Valid` | read-only boolean | Whether that index currently contains an occupied edict. |
-| `Free` | writable boolean | Current edict free flag. Normal plugins should not write it. |
+| `Free` | writable boolean | Engine-managed edict free flag. |
 | `ClassName` | read-only string | Current engine class name, or `""` after invalidation. |
 | `StateFlags` | writable integer | Current `edict_t::m_fStateFlags`. |
-| `NetworkSerialNumber` | writable integer | Current edict serial number. Normally engine-owned. |
+| `NetworkSerialNumber` | writable integer | Engine-managed edict serial number. |
 | `Edict` | read-only object or `null` | Opaque current edict value. |
 | `BaseEntity` | read-only object or `null` | Opaque current `CBaseEntity` value. |
 | `Address` | read-only `bigint` | Current `CBaseEntity` address, or `0n` when unavailable. |
@@ -173,13 +195,14 @@ Each native scan and `GetWeapon()` returns a native Weapon object. It contains t
 | `IsWeapon` | read-only boolean | Realtime test that the current class begins with `weapon_`. |
 | `Weapon` | read-only string | Realtime class name without `weapon_`, or `""` after invalidation. |
 
-Read live fields at the point of use. Although setters are exposed for low-level integration, `Free`, `StateFlags`, and `NetworkSerialNumber` are engine-managed state. A read-only inspection example avoids changing entity/network lifecycle invariants:
+Read these fields at the point of use. The example inspects the engine
+state and converts the `bigint` address to a string for JSON logging.
 
 ```js
 const { GetAllWeapons } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_InspectLiveWeaponFields = () => {
+function InspectLiveWeaponFields() {
 	const vecWeaponEntities = GetAllWeapons();
 	if (vecWeaponEntities.length === 0) {
 		throw new Error("Live weapon-field example requires a current weapon entity.");
@@ -201,28 +224,31 @@ const g_InspectLiveWeaponFields = () => {
 		NetworkSerialNumber: CurrentWeapon.NetworkSerialNumber,
 		StateFlags: CurrentWeapon.StateFlags,
 	}));
-};
+}
 
-g_InspectLiveWeaponFields();
+InspectLiveWeaponFields();
 ```
 
 ### Lifecycle methods
 
 | Method | Capability and behavior |
 | --- | --- |
-| `RemoveEntity()` | Always present. Removes the currently indexed occupied entity and returns the native result. |
-| `SlayEntity()` | Present with `CBaseEntity::AcceptInput`. Attempts `SetHealth 0`; only if that call returns `false`, attempts `Kill`. |
-| `CallEntityInput(strInputName, InputValue = undefined, flInputDelay = 0)` | Present with `CBaseEntity::AcceptInput`. Sends or queues a native entity input. |
+| `RemoveEntity()` | Returns the native boolean result of removing the currently indexed entity. |
+| `SlayEntity()` | Requires `CBaseEntity::AcceptInput`. Attempts `SetHealth` with `"0"`, then attempts `Kill` if the first input returns `false`. |
+| `CallEntityInput(strInputName, InputValue = undefined, flInputDelay = 0)` | Requires `CBaseEntity::AcceptInput`. Sends the input immediately or queues it with a positive delay. |
 
-Create a disposable entity before demonstrating destructive methods. This example derives the class from current metadata instead of hardcoding one game's weapon name:
+The example creates a disposable entity using a class from the current SDK
+profile. Run the lifecycle operations and cleanup in one game-thread call.
 
-The creating entity record remains the cleanup owner even if weapon lookup throws or returns `null`. A sole failure is rethrown unchanged; simultaneous operation and cleanup failures are reported in that order through `AggregateError`. Failed cleanup does not establish that the engine removed the entity.
+Use the factory's entity record for cleanup even if weapon lookup throws or
+returns `null`. If both the operation and cleanup fail, `AggregateError`
+lists the operation failure first.
 
 ```js
 const { CreateAndSpawnEntityByClassName } = require("entities/factories");
 const { GetWeapon, WeaponClassIterator } = require("filters/weapons");
 
-const g_InspectWeaponLifecycle = () => {
+const InspectWeaponLifecycle = () => {
 	const vecFailures = [];
 
 	if (typeof CreateAndSpawnEntityByClassName !== "function") {
@@ -261,7 +287,7 @@ const g_InspectWeaponLifecycle = () => {
 	} finally {
 		try {
 			if (TemporaryEntity.Valid && !TemporaryEntity.RemoveEntity()) {
-					throw new Error("Temporary entity cleanup failed.");
+				throw new Error("Temporary entity cleanup failed.");
 			}
 		} catch (CleanupFailure) {
 			vecFailures.push(CleanupFailure);
@@ -277,29 +303,33 @@ const g_InspectWeaponLifecycle = () => {
 	}
 };
 
-g_InspectWeaponLifecycle();
+InspectWeaponLifecycle();
 ```
 
 ### Send-property methods
 
-With send-property support, every `Weapon` has the complete direct `Entity` family:
+With send-property support, `Weapon` exposes the direct `Entity` methods.
 
-- `GetEntityProperty(strPropertyName, strPropertyType?)` and `SetEntityProperty(strPropertyName, PropertyValue, strPropertyType?)`;
-- `GetEntityPropertyInteger(strPropertyName)` and `SetEntityPropertyInteger(strPropertyName, nPropertyValue)`;
-- `GetEntityPropertyFloat(strPropertyName)` and `SetEntityPropertyFloat(strPropertyName, flPropertyValue)`;
-- `GetEntityPropertyString(strPropertyName)` and `SetEntityPropertyString(strPropertyName, strPropertyValue)`;
-- `GetEntityPropertyVector(strPropertyName)` and `SetEntityPropertyVector(strPropertyName, PropertyVector)`;
-- `GetEntityPropertyEntity(strPropertyName)` and `SetEntityPropertyEntity(strPropertyName, EntityReference)`.
+| Read | Write |
+| --- | --- |
+| `GetEntityProperty(PropertyReference, strPropertyType?)` | `SetEntityProperty(PropertyReference, PropertyValue, strPropertyType?)` |
+| `GetEntityPropertyInteger(PropertyReference)` | `SetEntityPropertyInteger(PropertyReference, nPropertyValue)` |
+| `GetEntityPropertyFloat(PropertyReference)` | `SetEntityPropertyFloat(PropertyReference, flPropertyValue)` |
+| `GetEntityPropertyString(PropertyReference)` | `SetEntityPropertyString(PropertyReference, strPropertyValue)` |
+| `GetEntityPropertyVector(PropertyReference)` | `SetEntityPropertyVector(PropertyReference, VectorValue)` |
+| `GetEntityPropertyEntity(PropertyReference)` | `SetEntityPropertyEntity(PropertyReference, EntityReference)` |
 
-Property paths differ by class and SDK. `m_iClip1` is common to many `CBaseCombatWeapon` branches; inspect the current server class before relying on it:
+The example resolves the `m_iClip1` property path against the current
+server class. Check the descriptor before using a path across SDKs.
 
 ```js
 const { GetEntitySendProperty } = require("entities/props");
 const { GetAllWeapons } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_InspectWeaponClipProperty = () => {
-	const HasWeaponClipProperty = (Weapon) => GetEntitySendProperty(Weapon, "m_iClip1") !== null;
+const InspectWeaponClipProperty = () => {
+	const strClipPropertyName = "m_iClip1";
+	const HasWeaponClipProperty = (Weapon) => GetEntitySendProperty(Weapon, strClipPropertyName) !== null;
 	const CurrentWeapon = GetAllWeapons().find(HasWeaponClipProperty);
 	if (CurrentWeapon === undefined) {
 		throw new Error("No current weapon exposes m_iClip1.");
@@ -316,21 +346,23 @@ const g_InspectWeaponClipProperty = () => {
 		throw new Error("The selected SDK does not expose send-property access.");
 	}
 
-	const ClipProperty = GetEntitySendProperty(CurrentWeapon, "m_iClip1");
+	const ClipProperty = GetEntitySendProperty(CurrentWeapon, strClipPropertyName);
 	if (ClipProperty === null) {
 		throw new Error("m_iClip1 disappeared before access.");
 	}
 
-	const nPreviousClipValue = CurrentWeapon.GetEntityPropertyInteger(ClipProperty.Path);
+	const strClipPropertyPath = ClipProperty.Path;
+	const nPreviousClipValue = CurrentWeapon.GetEntityPropertyInteger(strClipPropertyPath);
 	const vecFailures = [];
 
 	try {
-		if (!CurrentWeapon.SetEntityPropertyInteger(ClipProperty.Path, nPreviousClipValue) || !CurrentWeapon.SetEntityProperty(ClipProperty.Path, nPreviousClipValue, "int")) {
+		if (!CurrentWeapon.SetEntityPropertyInteger(strClipPropertyPath, nPreviousClipValue)
+			|| !CurrentWeapon.SetEntityProperty(strClipPropertyPath, nPreviousClipValue, "int")) {
 			throw new Error("m_iClip1 write failed.");
 		}
 
-		const nGenericClipValue = CurrentWeapon.GetEntityProperty(ClipProperty.Path, "int");
-		const nTypedClipValue = CurrentWeapon.GetEntityPropertyInteger(ClipProperty.Path);
+		const nGenericClipValue = CurrentWeapon.GetEntityProperty(strClipPropertyPath, "int");
+		const nTypedClipValue = CurrentWeapon.GetEntityPropertyInteger(strClipPropertyPath);
 		if ((nGenericClipValue !== nPreviousClipValue) || (nTypedClipValue !== nPreviousClipValue)) {
 			throw new Error("m_iClip1 readback failed.");
 		}
@@ -340,7 +372,7 @@ const g_InspectWeaponClipProperty = () => {
 		vecFailures.push(Failure);
 	} finally {
 		try {
-			if (!CurrentWeapon.SetEntityPropertyInteger(ClipProperty.Path, nPreviousClipValue)) {
+			if (!CurrentWeapon.SetEntityPropertyInteger(strClipPropertyPath, nPreviousClipValue)) {
 				throw new Error("m_iClip1 restoration failed.");
 			}
 		} catch (CleanupFailure) {
@@ -357,31 +389,36 @@ const g_InspectWeaponClipProperty = () => {
 	}
 };
 
-g_InspectWeaponClipProperty();
+InspectWeaponClipProperty();
 ```
 
-Use [`entities/props`](entities-props.md) to inspect send tables and [`entities/entity`](entities-entity.md) for a reversible example of every typed method, including live vector and entity-handle values.
+See the entity references for send-table inspection, the accepted
+`PropertyReference` forms, and reversible typed writes.
+[`entities/props`](entities-props.md) · [`entities/entity`](entities-entity.md#send-property-methods)
 
 ### DataMap methods
 
-With datamap support, every `Weapon` has:
+With DataMap support, `GetEntityDataMap()` returns the current descriptor
+or `null`. The following methods access its fields.
 
-- `GetEntityDataMap()`;
-- `GetEntityDataMapProperty(strPropertyName, strPropertyType?)` and `SetEntityDataMapProperty(strPropertyName, PropertyValue, strPropertyType?)`;
-- `GetEntityDataMapPropertyInteger(strPropertyName)` and `SetEntityDataMapPropertyInteger(strPropertyName, nPropertyValue)`;
-- `GetEntityDataMapPropertyFloat(strPropertyName)` and `SetEntityDataMapPropertyFloat(strPropertyName, flPropertyValue)`;
-- `GetEntityDataMapPropertyString(strPropertyName)` and `SetEntityDataMapPropertyString(strPropertyName, strPropertyValue)`;
-- `GetEntityDataMapPropertyVector(strPropertyName)` and `SetEntityDataMapPropertyVector(strPropertyName, PropertyVector)`;
-- `GetEntityDataMapPropertyEntity(strPropertyName)` and `SetEntityDataMapPropertyEntity(strPropertyName, EntityReference)`.
+| Read | Write |
+| --- | --- |
+| `GetEntityDataMapProperty(PropertyReference, strPropertyType?)` | `SetEntityDataMapProperty(PropertyReference, PropertyValue, strPropertyType?)` |
+| `GetEntityDataMapPropertyInteger(PropertyReference)` | `SetEntityDataMapPropertyInteger(PropertyReference, nPropertyValue)` |
+| `GetEntityDataMapPropertyFloat(PropertyReference)` | `SetEntityDataMapPropertyFloat(PropertyReference, flPropertyValue)` |
+| `GetEntityDataMapPropertyString(PropertyReference)` | `SetEntityDataMapPropertyString(PropertyReference, strPropertyValue)` |
+| `GetEntityDataMapPropertyVector(PropertyReference)` | `SetEntityDataMapPropertyVector(PropertyReference, VectorValue)` |
+| `GetEntityDataMapPropertyEntity(PropertyReference)` | `SetEntityDataMapPropertyEntity(PropertyReference, EntityReference)` |
 
-Discover the current field before writing it. The following workflow uses the common `m_spawnflags` integer and restores it:
+The example resolves the integer `m_spawnflags` field before accessing it
+and restores its value during cleanup.
 
 ```js
 const { FindEntityDataMapField } = require("entities/datamaps");
 const { GetAllWeapons } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_InspectWeaponDataMap = () => {
+const InspectWeaponDataMap = () => {
 	const vecRequiredDataMapMethodNames = [
 		"GetEntityDataMap",
 		"GetEntityDataMapProperty",
@@ -411,16 +448,18 @@ const g_InspectWeaponDataMap = () => {
 		throw new Error(`${EntityDataMap.ClassName} does not expose integer m_spawnflags.`);
 	}
 
-	const nPreviousSpawnFlags = CurrentWeapon.GetEntityDataMapPropertyInteger(SpawnFlagsField.Path);
+	const strSpawnFlagsPath = SpawnFlagsField.Path;
+	const nPreviousSpawnFlags = CurrentWeapon.GetEntityDataMapPropertyInteger(strSpawnFlagsPath);
 	const vecFailures = [];
 
 	try {
-		if (!CurrentWeapon.SetEntityDataMapPropertyInteger(SpawnFlagsField.Path, nPreviousSpawnFlags) || !CurrentWeapon.SetEntityDataMapProperty(SpawnFlagsField.Path, nPreviousSpawnFlags, "int")) {
+		if (!CurrentWeapon.SetEntityDataMapPropertyInteger(strSpawnFlagsPath, nPreviousSpawnFlags)
+			|| !CurrentWeapon.SetEntityDataMapProperty(strSpawnFlagsPath, nPreviousSpawnFlags, "int")) {
 			throw new Error("m_spawnflags write failed.");
 		}
 
-		const nGenericSpawnFlagsValue = CurrentWeapon.GetEntityDataMapProperty(SpawnFlagsField.Path, "int");
-		const nTypedSpawnFlagsValue = CurrentWeapon.GetEntityDataMapPropertyInteger(SpawnFlagsField.Path);
+		const nGenericSpawnFlagsValue = CurrentWeapon.GetEntityDataMapProperty(strSpawnFlagsPath, "int");
+		const nTypedSpawnFlagsValue = CurrentWeapon.GetEntityDataMapPropertyInteger(strSpawnFlagsPath);
 		if ((nGenericSpawnFlagsValue !== nPreviousSpawnFlags) || (nTypedSpawnFlagsValue !== nPreviousSpawnFlags)) {
 			throw new Error("m_spawnflags readback failed.");
 		}
@@ -430,7 +469,7 @@ const g_InspectWeaponDataMap = () => {
 		vecFailures.push(Failure);
 	} finally {
 		try {
-			if (!CurrentWeapon.SetEntityDataMapPropertyInteger(SpawnFlagsField.Path, nPreviousSpawnFlags)) {
+			if (!CurrentWeapon.SetEntityDataMapPropertyInteger(strSpawnFlagsPath, nPreviousSpawnFlags)) {
 				throw new Error("m_spawnflags restoration failed.");
 			}
 		} catch (CleanupFailure) {
@@ -447,39 +486,48 @@ const g_InspectWeaponDataMap = () => {
 	}
 };
 
-g_InspectWeaponDataMap();
+InspectWeaponDataMap();
 ```
 
-See [`entities/datamaps`](entities-datamaps.md) for field discovery, variants, address ownership, and examples of every typed method.
+See the entity references for field discovery, accepted property
+references, and ownership of live views.
+[`entities/datamaps`](entities-datamaps.md) · [`entities/entity`](entities-entity.md#datamap-methods)
 
 ## `WeaponIterator`
 
-`WeaponIterator` rescans native weapons whenever it resolves. Its built-in filters are:
+`WeaponIterator` rescans native weapons each time it resolves.
 
 | Filter | Predicate |
 | --- | --- |
 | `All` | Accepts every current weapon. |
 | `Valid` | Requires `IsWeapon === true`, `Valid === true`, and `Free === false`. |
-| current profile tags | Matches the live class metadata tag list. No game-specific tags are fabricated. |
+| Profile tag names | Matches tags from the current class metadata. |
 
-Required filters all have to pass. Any matching excluded filter rejects the item. With no supplied names, neither `All` nor `Valid` is implicitly required; the current raw source is accepted.
+Every required filter must pass. Any matching excluded filter rejects the
+item. With empty filter lists, the iterator accepts its current source
+without applying a named predicate.
 
-Profile tag names retain their exact configured spelling. A tag named `all` is separate from the built-in `All`; filter names are not case-normalized. Metadata refresh runs during either iterator's construction and static source resolution. It removes obsolete callbacks installed by this module, but preserves callbacks replaced by the plugin and tolerates callbacks already unregistered by the plugin. Registry-only queries such as `HasFilter()` do not themselves refresh metadata.
+Filter names are case-sensitive, so a profile tag named `all` and the
+built-in `All` are distinct. Constructing either iterator or resolving its
+source refreshes metadata. Refresh removes obsolete callbacks that the
+module installed and keeps callbacks the plugin replaced. Use
+`HasFilter()` to inspect the current registry between refreshes.
 
 ```js
 const { WeaponIterator } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_InspectWeaponIterator = () => {
+function InspectWeaponIterator() {
 	const GetWeaponIndex = (Weapon) => Weapon.Index;
 	const GetWeaponName = (Weapon) => Weapon.Weapon;
 	const HasWeaponAddress = (Weapon) => Weapon.Address !== 0n;
-	const WeaponIteratorValue = new WeaponIterator(["All", "Valid"], []);
 	const vecVisitedWeaponIndexes = [];
-	const FilteredWeaponIterator = WeaponIteratorValue.Filter(HasWeaponAddress);
 	const AppendVisitedWeaponIndex = (Weapon) => {
 		vecVisitedWeaponIndexes.push(Weapon.Index);
 	};
+
+	const WeaponIteratorValue = new WeaponIterator(["All", "Valid"], []);
+	const FilteredWeaponIterator = WeaponIteratorValue.Filter(HasWeaponAddress);
 
 	if (WeaponIteratorValue.ForEach(AppendVisitedWeaponIndex) !== WeaponIteratorValue) {
 		throw new Error("WeaponIterator.ForEach() did not return the source iterator.");
@@ -488,7 +536,7 @@ const g_InspectWeaponIterator = () => {
 	const FirstWeapon = WeaponIteratorValue.First();
 	const nFirstWeaponIndex = (FirstWeapon === null) ? null : FirstWeapon.Index;
 	const ValidWeaponFilterCallback = WeaponIteratorValue.GetIteratorFilterCallback("Valid");
-	const bFirstWeaponValid = (FirstWeapon === null) ? false : (WeaponIteratorValue.IsValid(FirstWeapon) && ValidWeaponFilterCallback(FirstWeapon));
+	const bFirstWeaponValid = (FirstWeapon !== null) && WeaponIteratorValue.IsValid(FirstWeapon) && ValidWeaponFilterCallback(FirstWeapon);
 	LogInfo("WeaponIterator %s", JSON.stringify({
 		WeaponIndexes: WeaponIteratorValue.ToArray().map(GetWeaponIndex),
 		ExcludedFilterNames: WeaponIteratorValue.ExcludedFilterNames,
@@ -507,41 +555,48 @@ const g_InspectWeaponIterator = () => {
 		FirstWeaponIndex: nFirstWeaponIndex,
 		IterationWeaponCount: Array.from(WeaponIteratorValue).length,
 	}));
-};
+}
 
-g_InspectWeaponIterator();
+InspectWeaponIterator();
 ```
 
-`Filter()` returns a general `IteratorFilter`; it still resolves its source lazily. `Map()` resolves immediately and returns an array. `ForEach()` resolves immediately and returns the original iterator.
+`Filter()` returns a lazy `IteratorFilter`. `Map()` resolves immediately and
+returns an array. `ForEach()` resolves immediately and returns the original
+iterator.
 
 ## `WeaponClassIterator`
 
-`WeaponClassIterator` composes class records from three current sources in this order:
+`WeaponClassIterator` composes one record per exact class name.
 
-1. [`weapons/data`](weapons-data.md) profile records;
-2. native class names currently present in the edict list;
-3. [`weapons/scripts`](weapons-scripts.md) records attached as `WeaponScript`.
+1. Profile records supply metadata. A later record for the same class
+   replaces the earlier one. [`weapons/data`](weapons-data.md)
+2. The current native class scan adds classes absent from the profile.
+3. Script records attach as `WeaponScript` and add a minimal record when
+   neither prior source supplied the class. [`weapons/scripts`](weapons-scripts.md)
 
-Its built-in filter is `All` plus each current profile tag that does not duplicate an existing filter name. A native-only class has the four mandatory fields and an empty `WeaponTags` array. Script-only classes also enter the result with those fields plus `WeaponScript`. Repeated profile records replace earlier metadata for that class; native names add only missing classes, and script attachments augment an existing record or create a minimal one. The class-keyed map prevents duplicate class entries.
+A minimal record has `BaseWeaponName`, `ClassName`, `WeaponName`, and an
+empty `WeaponTags` array. The class iterator offers `All` plus a generated
+filter for each profile tag whose name is free in the registry.
 
 ```js
 const { WeaponClassIterator } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_InspectWeaponClassIterator = () => {
+function InspectWeaponClassIterator() {
 	const GetWeaponClassName = (WeaponClassRecord) => WeaponClassRecord.ClassName;
 	const GetWeaponClassTags = (WeaponClassRecord) => WeaponClassRecord.WeaponTags;
+	const IsDistinctTag = (strTagName) => strTagName !== "All";
 	const vecWeaponClassRecords = new WeaponClassIterator("All").ToArray();
 	if (vecWeaponClassRecords.length === 0) {
 		throw new Error("The selected SDK profile has no weapon classes.");
 	}
 
 	const vecCurrentWeaponTags = vecWeaponClassRecords.flatMap(GetWeaponClassTags);
-	if (vecCurrentWeaponTags.length === 0) {
-		throw new Error("The selected SDK profile has no weapon tags.");
+	const strDynamicWeaponTag = vecCurrentWeaponTags.find(IsDistinctTag);
+	if (strDynamicWeaponTag === undefined) {
+		throw new Error("The selected SDK profile has no weapon tag distinct from All.");
 	}
 
-	const strDynamicWeaponTag = vecCurrentWeaponTags[0];
 	const vecTaggedWeaponClasses = new WeaponClassIterator(strDynamicWeaponTag).ToArray();
 
 	LogInfo("WeaponClassIterator %s", JSON.stringify({
@@ -551,16 +606,20 @@ const g_InspectWeaponClassIterator = () => {
 		DynamicWeaponTag: strDynamicWeaponTag,
 		StaticWeaponClassCount: WeaponClassIterator.Iterator().length,
 	}));
-};
+}
 
-g_InspectWeaponClassIterator();
+InspectWeaponClassIterator();
 ```
 
 ## Inherited iterator API
 
-Both weapon iterator classes inherit the complete [`IteratorObject`](filters-iterator.md) API.
+Both weapon iterators inherit the same source, predicate, and registry
+operations. [`IteratorObject`](filters-iterator.md)
 
-Descriptions of automatic rescans and named filtering assume the installed `IteratorItems` resolver remains unchanged. Replacing that writable field replaces the pipeline and follows the replacement source's contract instead; an additional `IteratorPredicate` remains a separate post-source predicate.
+The installed `IteratorItems` resolver performs the class scan and applies
+the instance's named filters. Assigning a replacement makes it the source
+for future resolutions. The optional `IteratorPredicate` applies to the
+result of whichever source is installed.
 
 ### Static methods
 
@@ -571,14 +630,14 @@ Descriptions of automatic rescans and named filtering assume the installed `Iter
 | `UnregisterFilter(strFilterName)` | Removes an existing predicate and returns `true`. |
 | `HasFilter(strFilterName)` | Reports whether a named predicate is registered. |
 | `GetFilterNames()` | Fresh array of registered names. |
-| `DefaultFilters()` | Null-prototype object whose values are separately resolved `Set` results for registered filters; not one atomic world snapshot. |
+| `DefaultFilters()` | Null-prototype object with a separately resolved `Set` for each registered name. |
 
 ### Instance fields and methods
 
 | Member | Behavior |
 | --- | --- |
-| `IteratorItems` | Initially the resolver installed by `IteratorObject`; writable replacement can bypass the native scan and required/excluded-name pipeline. |
-| `IteratorPredicate` | Optional `IteratorFilter` predicate; `null` on a new weapon iterator. |
+| `IteratorItems` | Writable source, initially a resolver installed by `IteratorObject`. |
+| `IteratorPredicate` | Optional `IteratorFilter` predicate. Defaults to `null` on weapon iterators. |
 | `RequiredFilterNames` | Ordered array copied from the constructor input. |
 | `ExcludedFilterNames` | Ordered array copied from the constructor input. |
 | `Resolve()`, `Values()`, and `ToArray()` | Fresh materialized array from the current source. |
@@ -586,21 +645,24 @@ Descriptions of automatic rescans and named filtering assume the installed `Iter
 | `First()` | First current result or `null`. |
 | `Filter(Predicate)` | New lazy `IteratorFilter`. |
 | `Map(Callback)` | Immediate mapped array. |
-| `ForEach(Callback)` | Immediate visit; returns `this`. |
+| `ForEach(Callback)` | Visits the resolved items immediately and returns `this`. |
 | `[Symbol.iterator]()` | Iterator over a fresh resolution. |
-| `Iterate()` | Delegates to the class's static `Iterator()` and returns the raw source; it bypasses the instance's required/excluded names and extra `IteratorPredicate`. |
-| `GetIteratorFilterCallback(strFilterName)` | Registered predicate or `ReferenceError`. |
+| `Iterate()` | Returns the raw class source from static `Iterator()` before instance predicates run. |
+| `GetIteratorFilterCallback(strFilterName)` | Returns the registered predicate. An unknown name raises `ReferenceError`. |
 | `IsValid(Item)` | Applies required predicates, then excluded predicates. |
 
 ## Named filters
 
-Registries are isolated per class and per plugin V8 context. Use a plugin-specific name and always unregister it during unload. Registering a duplicate or unregistering a missing name throws.
+Each iterator class has its own registry in the plugin context. Use a
+plugin-specific name. Unregister scoped filters in `finally` and long-lived
+filters during plugin unload. Registering a duplicate or unregistering a
+missing name raises `ReferenceError`.
 
 ```js
 const { WeaponIterator } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_InspectNamedWeaponFilter = () => {
+const InspectNamedWeaponFilter = () => {
 	const strIteratorFilterName = "ExampleEvenWeaponIndex";
 	const vecFailures = [];
 	let bIteratorFilterRegistered = false;
@@ -618,10 +680,15 @@ const g_InspectNamedWeaponFilter = () => {
 
 		const vecEvenIndexWeapons = new WeaponIterator(strIteratorFilterName).ToArray();
 		const DefaultIteratorFilters = WeaponIterator.DefaultFilters();
+		const setDefaultFilteredWeapons = DefaultIteratorFilters[strIteratorFilterName];
+		if (!(setDefaultFilteredWeapons instanceof Set)) {
+			throw new Error(`${strIteratorFilterName} did not resolve to a default set.`);
+		}
+
 		LogInfo("WeaponNamedFilter %s", JSON.stringify({
 			HasIteratorFilter: WeaponIterator.HasFilter(strIteratorFilterName),
 			IteratorFilterCallbackRegistered: RegisteredEvenWeaponIndexFilter === IsEvenWeaponIndex,
-			DefaultFilteredWeaponCount: DefaultIteratorFilters[strIteratorFilterName].size,
+			DefaultFilteredWeaponCount: setDefaultFilteredWeapons.size,
 			EvenWeaponIndexes: vecEvenIndexWeapons.map(GetWeaponIndex),
 			IteratorFilterNames: WeaponIterator.GetFilterNames(),
 		}));
@@ -646,23 +713,24 @@ const g_InspectNamedWeaponFilter = () => {
 	}
 };
 
-g_InspectNamedWeaponFilter();
+InspectNamedWeaponFilter();
 ```
 
-The example preserves a sole failure unchanged and orders simultaneous operation/cleanup failures in an `AggregateError`. Duplicate-registration failure does not authorize removing another owner's filter. A cleanup failure does not prove successful removal; arrange unload-time removal for any plugin filter still registered.
+The cleanup runs only after successful registration. If the operation and
+cleanup both fail, the operation error appears first in `AggregateError`.
 
 ## Class metadata
 
-Every class record has these fields:
+Every class record includes the following fields.
 
 | Field | Meaning |
 | --- | --- |
-| `BaseWeaponName` | Profile key, or the class name without `weapon_` for a native-only record. |
+| `BaseWeaponName` | Profile key, or the class name without `weapon_` when composed without a profile record. |
 | `ClassName` | Full entity class name. |
 | `WeaponName` | Short weapon name. |
-| `WeaponTags` | Profile tag array captured by reference, or `[]` for a native-only record. |
+| `WeaponTags` | The profile's tag array by reference. An unprofiled class starts with `[]`. |
 
-Profile-backed records may also have:
+Profile records can supply these additional fields.
 
 | Field | Meaning |
 | --- | --- |
@@ -670,10 +738,10 @@ Profile-backed records may also have:
 | `WeaponClassNames` | Profile class-name array. |
 | `WeaponClip` | Profile clip value or `null`. |
 | `WeaponCost` | Profile cost or `null`. |
-| `WeaponData` | Live normalized raw profile object. |
+| `WeaponData` | Original parsed profile record held by reference. |
 | `WeaponID` | Raw profile identifier or `null`. |
 | `ItemDefinitionIndex` | Finite numeric item definition index or `null`. |
-| `PrimaryMaximumAmmo` | Primary maximum-ammo ConVar/name or `null`. |
+| `PrimaryMaximumAmmo` | Profile value for the primary ammo limit, or `null`. |
 | `WeaponLookupNames` | Profile lookup-name array. |
 | `ParentWeaponClassName` | Profile parent class or `null`. |
 | `WeaponScript` | Attached script record or `null`. |
@@ -682,17 +750,27 @@ Profile-backed records may also have:
 | `WeaponSlot` | Profile slot or `null`. |
 | `WeaponType` | Profile type or `null`. |
 
-An attached `WeaponScript` record contains `ClassName`, live `KeyValues`, short `Name`, and physical `Path`. Script attachment does not replace profile `WeaponTags` or `WeaponData`.
+An attached `WeaponScript` contains `ClassName`, live `KeyValues`, short
+`Name`, and `Path`. A loose script uses an absolute path. A mounted script,
+including VPK content, uses an engine-relative path.
 
-Composition shallow-copies enumerable own profile fields, translating known names to the fields above and retaining additional field keys. Top-level class records are new mutable objects: copied scalars are not live getters, while object/array values retain their supplied references. Re-resolve to obtain new scalar metadata; do not mutate borrowed profile arrays or cache-owned objects unintentionally. Copying invokes profile getters, including `Script`; on a script-cache miss this can synchronously load a weapon-script file and create cache-owned `KeyValues`. Getter and loader failures propagate from metadata refresh, including iterator construction and source resolution.
+Composition shallow-copies enumerable own profile fields. It maps known
+keys to the names above and copies additional keys as supplied. Each
+class record is a new mutable object. Resolve again to refresh copied
+scalars. Treat shared arrays and objects as borrowed metadata.
 
-Diagnostic examples project scalar/array metadata and report only the presence of borrowed `WeaponData` and native `KeyValues`; they do not serialize those cache-owned objects or handles.
+Copying reads profile getters, including `Script`. A cache miss can load
+a script synchronously and create cache-owned `KeyValues`. Getter and
+loader failures propagate during construction and source resolution.
+
+The examples log scalar and array metadata. They report the presence of
+borrowed `WeaponData` and `KeyValues` as booleans.
 
 ```js
 const { WeaponClassIterator } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_ReportWeaponClassMetadata = () => {
+function ReportWeaponClassMetadata() {
 	const vecOptionalWeaponClassFieldNames = [
 		"PrimaryAmmoProperty",
 		"WeaponClassNames",
@@ -710,7 +788,12 @@ const g_ReportWeaponClassMetadata = () => {
 	];
 
 	for (const WeaponClassRecord of new WeaponClassIterator()) {
-		const WeaponClassReport = { WeaponTags: WeaponClassRecord.WeaponTags, BaseWeaponName: WeaponClassRecord.BaseWeaponName, ClassName: WeaponClassRecord.ClassName, WeaponName: WeaponClassRecord.WeaponName };
+		const WeaponClassReport = {
+			WeaponTags: WeaponClassRecord.WeaponTags,
+			BaseWeaponName: WeaponClassRecord.BaseWeaponName,
+			ClassName: WeaponClassRecord.ClassName,
+			WeaponName: WeaponClassRecord.WeaponName,
+		};
 
 		for (const strWeaponClassFieldName of vecOptionalWeaponClassFieldNames) {
 			if (Object.hasOwn(WeaponClassRecord, strWeaponClassFieldName)) {
@@ -729,66 +812,81 @@ const g_ReportWeaponClassMetadata = () => {
 			}
 
 			if (WeaponScript !== null) {
-				WeaponClassReport.WeaponScript = { HasKeyValues: WeaponScript.KeyValues !== null, ClassName: WeaponScript.ClassName, Name: WeaponScript.Name, Path: WeaponScript.Path };
+				WeaponClassReport.WeaponScript = {
+					HasKeyValues: WeaponScript.KeyValues !== null,
+					ClassName: WeaponScript.ClassName,
+					Name: WeaponScript.Name,
+					Path: WeaponScript.Path,
+				};
 			}
 		}
 
 		LogInfo("WeaponClassMetadata %s", JSON.stringify(WeaponClassReport));
 	}
-};
+}
 
-g_ReportWeaponClassMetadata();
+ReportWeaponClassMetadata();
 ```
 
-Join metadata to current entities by exact class name:
+Join metadata to current entities by the exact `ClassName`.
 
 ```js
 const { GetWeaponsByClassName, WeaponClassIterator } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_ReportWeaponInventory = () => {
-	const GetWeaponIndex = (Weapon) => Weapon.Index;
+function GetWeaponIndex(Weapon) {
+	return Weapon.Index;
+}
 
-	const CreateWeaponInventoryEntry = (WeaponClassRecord) => {
-		const WeaponInventoryEntry = { WeaponTags: WeaponClassRecord.WeaponTags, ClassName: WeaponClassRecord.ClassName, WeaponEntityIndexes: GetWeaponsByClassName(WeaponClassRecord.ClassName).map(GetWeaponIndex) };
-
-		if (Object.hasOwn(WeaponClassRecord, "WeaponScript")) {
-			const WeaponScript = WeaponClassRecord.WeaponScript;
-			if ((WeaponScript !== null) && (typeof WeaponScript !== "object")) {
-				throw new TypeError(`${WeaponClassRecord.ClassName} has malformed script metadata.`);
-			}
-
-			if (WeaponScript !== null) {
-				WeaponInventoryEntry.WeaponScriptPath = WeaponScript.Path;
-			}
-		}
-
-		return WeaponInventoryEntry;
+function CreateWeaponInventoryEntry(WeaponClassRecord) {
+	const WeaponInventoryEntry = {
+		WeaponTags: WeaponClassRecord.WeaponTags,
+		ClassName: WeaponClassRecord.ClassName,
+		WeaponEntityIndexes: GetWeaponsByClassName(WeaponClassRecord.ClassName).map(GetWeaponIndex),
 	};
 
+	if (Object.hasOwn(WeaponClassRecord, "WeaponScript")) {
+		const WeaponScript = WeaponClassRecord.WeaponScript;
+		if ((WeaponScript !== null) && (typeof WeaponScript !== "object")) {
+			throw new TypeError(`${WeaponClassRecord.ClassName} has malformed script metadata.`);
+		}
+
+		if (WeaponScript !== null) {
+			WeaponInventoryEntry.WeaponScriptPath = WeaponScript.Path;
+		}
+	}
+
+	return WeaponInventoryEntry;
+}
+
+function ReportWeaponInventory() {
 	const vecWeaponInventory = new WeaponClassIterator().Map(CreateWeaponInventoryEntry);
 	LogInfo("WeaponInventory %s", JSON.stringify(vecWeaponInventory));
-};
+}
 
-g_ReportWeaponInventory();
+ReportWeaponInventory();
 ```
 
 ## Realtime and ownership
 
-- Native scan arrays are point-in-time arrays. Their `Weapon` objects expose realtime properties tied to the represented edict index.
-- A `Weapon` wrapper does not pin an entity or retain its original generation. Its getters resolve the current occupant of that index. If identity must survive deferred work, retain and compare the original serial-aware handle as well as current validity; merely rereading the current `BaseHandle` or `HandleValue` does not prove it is the original entity.
-- With the installed source unchanged, `WeaponIterator` resolves native weapons again for every materializing operation. Replacing `IteratorItems` follows that replacement's contract instead.
-- `WeaponClassIterator` composes a new top-level record array on every resolution. Retained top-level scalars can become stale; borrowed `WeaponData`, `WeaponTags`, and `WeaponScript` references follow their supplying modules' cache lifetimes.
-- Named-filter maps belong to the iterator class in the current plugin context. They are not shared across isolated plugins.
-- Script `KeyValues` handles belong to [`weapons/scripts`](weapons-scripts.md). Do not destroy them manually; `ClearCache()` owns that lifecycle.
+Each live wrapper resolves an edict by index. For deferred work within
+the current map, capture the original serial-aware `HandleValue` while
+the entity is valid. Resolve it again and compare the current value
+before using its live fields. If the original handle was unavailable
+(`-1`), use a fresh selection. Refresh all selections after a map change.
 
-This retained iterator re-resolves the current world and creates fresh wrappers without being reconstructed:
+Class records keep borrowed profile and script references under their
+supplying modules' lifetimes. Script `KeyValues` belong to the script
+cache and are released by `ClearCache()`. [`weapons/scripts`](weapons-scripts.md)
+
+The example resolves the same iterator twice and checks for fresh
+wrapper objects at a shared index.
 
 ```js
 const { WeaponIterator } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_InspectRealtimeWeaponResolution = () => {
+function InspectRealtimeWeaponResolution() {
 	const CreateWeaponIndexEntry = (Weapon) => [Weapon.Index, Weapon];
 	const GetWeaponIndex = (Weapon) => Weapon.Index;
 	const WeaponIteratorValue = new WeaponIterator("Valid");
@@ -812,14 +910,22 @@ const g_InspectRealtimeWeaponResolution = () => {
 		FirstWeaponIndexes: vecFirstWeaponScan.map(GetWeaponIndex),
 		SecondWeaponIndexes: vecSecondWeaponScan.map(GetWeaponIndex),
 	}));
-};
+}
 
-g_InspectRealtimeWeaponResolution();
+InspectRealtimeWeaponResolution();
 ```
 
 ## Errors and common mistakes
 
-`GetWeaponsByClassName()` and `GetWeaponsByName()` require non-empty strings. `GetCurrentWeapon()` and `GetWeapon()` require valid player or weapon references and reject missing, fractional, negative, or scalar-coerced references. `GetCurrentWeapon()` requires a live base entity with the native `m_hActiveWeapon` send property; invalid player resolution or a missing property throws rather than returning `null`. Native argument failures use `Error`, not a promised `TypeError` subclass; errors from user accessors may propagate. Iterator input validation uses `TypeError`, and missing registered names use `ReferenceError`. Iterator constructors accept a non-empty filter-name string, an iterable of non-empty strings, `null`, or `undefined`.
+`GetWeaponsByClassName()` and `GetWeaponsByName()` require non-empty
+strings. For index-based lookups, pass a nonnegative integer in the
+native range or an object whose `Index` has that type. Invalid native
+arguments raise an `Error`. An exception from an `Index` accessor can
+propagate unchanged.
+
+Each iterator filter argument accepts a non-empty name, an iterable of
+non-empty names, `null`, or `undefined`. Invalid inputs raise
+`TypeError`. Unknown filter names raise `ReferenceError`.
 
 ```js
 const {
@@ -831,17 +937,17 @@ const {
 } = require("filters/weapons");
 const { LogInfo } = require("loggers");
 
-const g_VerifyWeaponErrors = () => {
+function VerifyWeaponErrors() {
 	const GetWeaponsWithEmptyClassName = () => GetWeaponsByClassName("");
 	const GetWeaponsWithNumericName = () => GetWeaponsByName(42);
 	const GetCurrentWeaponWithNullPlayer = () => GetCurrentWeapon(null);
-	const GetNegativeWeaponIndex = () => GetWeapon(-1);
+	const GetWeaponWithNegativeIndex = () => GetWeapon(-1);
 	const CreateIteratorWithUnknownFilter = () => new WeaponIterator("MissingFilter");
 	const vecInvalidWeaponOperations = [
 		{ ExpectedErrorType: Error, Operation: GetWeaponsWithEmptyClassName, OperationName: "Empty class name" },
 		{ ExpectedErrorType: Error, Operation: GetWeaponsWithNumericName, OperationName: "Numeric weapon name" },
 		{ ExpectedErrorType: Error, Operation: GetCurrentWeaponWithNullPlayer, OperationName: "Null player" },
-		{ ExpectedErrorType: Error, Operation: GetNegativeWeaponIndex, OperationName: "Negative weapon index" },
+		{ ExpectedErrorType: Error, Operation: GetWeaponWithNegativeIndex, OperationName: "Negative weapon index" },
 		{ ExpectedErrorType: ReferenceError, Operation: CreateIteratorWithUnknownFilter, OperationName: "Unknown iterator filter" },
 	];
 
@@ -863,29 +969,21 @@ const g_VerifyWeaponErrors = () => {
 
 		LogInfo("WeaponExpectedError Operation=%s ErrorType=%s Message=%s", strOperationName, CaughtError.name, CaughtError.message);
 	}
-};
+}
 
-g_VerifyWeaponErrors();
+VerifyWeaponErrors();
 ```
 
-Common mistakes:
-
-- treating the `Weapon` object returned by `GetCurrentWeapon()` as a weapon-name string;
-- expecting `GetWeaponsByName()` to return only one dropped weapon;
-- retaining a scan array as a live entity list;
-- writing engine-managed `Free`, `StateFlags`, or `NetworkSerialNumber` instead of using normal engine lifecycle methods;
-- assuming one game's tags, property paths, datamaps, or class names exist on every SDK;
-- destroying a script `KeyValues` handle owned by the script cache;
-- registering a generic filter name that can collide with another component in the same plugin;
-- using a stale wrapper after its edict index was reused.
+Use the `Weapon` field of the returned object when you need the short
+name. For lifecycle changes, use the entity methods for the current SDK.
 
 ## Related modules
 
-- [`filters/iterator`](filters-iterator.md) documents the generic lazy iterator contract.
-- [`weapons/data`](weapons-data.md) owns selected-SDK profile records and tags.
-- [`weapons/scripts`](weapons-scripts.md) owns KeyValues-backed weapon-script records.
-- [`entities/entity`](entities-entity.md) documents native Entity fields and method families.
-- [`entities/props`](entities-props.md) documents send-table discovery and typed access.
-- [`entities/datamaps`](entities-datamaps.md) documents datamap discovery and typed access.
-- [`entities/factories`](entities-factories.md) documents disposable entity creation.
-- [`players/entity`](players-entity.md) provides the direct `Player` factory for constructing references accepted by `GetCurrentWeapon()`.
+- Lazy iterator methods and custom sources. [`filters/iterator`](filters-iterator.md)
+- SDK profile records and tags. [`weapons/data`](weapons-data.md)
+- KeyValues-backed weapon-script records. [`weapons/scripts`](weapons-scripts.md)
+- Native entity fields and methods. [`entities/entity`](entities-entity.md)
+- Send-table discovery and typed access. [`entities/props`](entities-props.md)
+- DataMap discovery and typed access. [`entities/datamaps`](entities-datamaps.md)
+- Entity creation and spawning. [`entities/factories`](entities-factories.md)
+- Player references for `GetCurrentWeapon()`. [`players/entity`](players-entity.md)

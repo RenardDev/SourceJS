@@ -12,9 +12,13 @@
 #include <stdexcept>
 #include <string>
 
+// Third-party
+#include <rapidjson/document.h>
+
 // Project
 #include "sourcejs/Log.h"
 #include "sourcejs/ManagerManifest.h"
+#include "sourcejs/ManagerState.h"
 #include "sourcejs/PluginManager.h"
 #include "sourcejs/RuntimePaths.h"
 #include "sourcejs/V8Runtime.h"
@@ -46,6 +50,33 @@ namespace {
 	void CreatePlugin(std::filesystem::path const& PathPlugins, std::string const& strName, std::string const& strManifest, std::string const& strEntry = "index.js") {
 		WriteFile(PathPlugins / strName / "plugin.json", strManifest);
 		WriteFile(PathPlugins / strName / strEntry, "module.exports = {};\n");
+	}
+
+	bool IsDisabled(std::filesystem::path const& PathState, std::string const& strName, bool& bDisabledOut) {
+		rapidjson::Document Document = SourceJS::ReadManagerState(PathState);
+		if (!Document.IsObject()) {
+			return false;
+		}
+
+		auto itEntry = Document.FindMember(strName.c_str());
+		if (itEntry == Document.MemberEnd()) {
+			bDisabledOut = false;
+			return true;
+		}
+
+		if (!itEntry->value.IsObject()) {
+			return false;
+		}
+
+		auto itDisabled = itEntry->value.FindMember("Disabled");
+		if ((itDisabled == itEntry->value.MemberEnd()) || !itDisabled->value.IsBool()) {
+			bDisabledOut = false;
+			return true;
+		}
+
+		bDisabledOut = itDisabled->value.GetBool();
+
+		return true;
 	}
 
 	bool HasPlugin(SourceJS::PluginManager const& Manager, std::string const& strName) {
@@ -112,9 +143,13 @@ namespace SourceJS {
 		m_unUnloadCount = 0;
 	}
 
-	bool V8Runtime::ExecutePluginFile(std::filesystem::path const& PathScript, std::string const&) {
+	bool V8Runtime::ExecutePluginFile(std::filesystem::path const& PathScript, std::string const&, std::filesystem::path const&) {
 		m_PathLastScript = PathScript;
 		++m_unExecutionCount;
+
+		if (m_ExecuteCallback) {
+			m_ExecuteCallback();
+		}
 
 		if (g_bFailPluginPublication) {
 			g_bFailPluginPublication = false;
@@ -150,6 +185,38 @@ namespace SourceJS {
 } // namespace SourceJS
 
 namespace {
+	void CheckShutdownDuringLoad(std::filesystem::path const& PathRoot, const bool bShutdownOnExecute) {
+		std::filesystem::path const PathPlugins = PathRoot / "plugins";
+		CreatePlugin(PathPlugins, "Pending", "{\"Autoload\": false}");
+		SourceJS::RuntimePaths const Paths { PathPlugins, PathRoot / "data" };
+		SourceJS::V8Runtime Runtime {};
+		SourceJS::PluginManager Manager {};
+		Manager.Initialize(&Paths, &Runtime);
+
+		if (bShutdownOnExecute) {
+			Runtime.m_ExecuteCallback = [&Manager]() {
+				Manager.Shutdown();
+			};
+		} else {
+			Runtime.m_EventCallback = [&Manager](std::string const& strEventName) {
+				if (strEventName == "PluginLoading") {
+					Manager.Shutdown();
+				}
+			};
+		}
+
+		Require(!Manager.Load("Pending"), "shutdown during loading cancels publication");
+		const std::size_t unExpectedCount = bShutdownOnExecute ? 1 : 0;
+		Require((Runtime.m_unExecutionCount == unExpectedCount) && (Runtime.m_unUnloadCount == unExpectedCount), "loading cancellation cleans up only an executed runtime");
+		Require(Manager.GetPlugins().empty(), "shutdown during loading leaves no record");
+
+		Runtime.m_ExecuteCallback = nullptr;
+		Runtime.m_EventCallback = nullptr;
+		Manager.Initialize(&Paths, &Runtime);
+		Require(Manager.Load("Pending") && HasPlugin(Manager, "Pending"), "load is retryable after reinitialization");
+		Manager.Shutdown();
+	}
+
 	void CheckLoadPublicationFailure(std::filesystem::path const& PathRoot, const bool bRollbackThrows) {
 		constexpr char const* const kPluginName = "Publication";
 
@@ -219,7 +286,6 @@ namespace {
 						Reenter();
 					}
 				};
-
 			} else {
 				Runtime.m_UnloadCallback = [Reenter](std::string const&) {
 					Reenter();
@@ -256,7 +322,6 @@ namespace {
 						throw std::runtime_error("Expected manager event failure");
 					}
 				};
-
 			} else {
 				Runtime.m_UnloadCallback = [&bThrow](std::string const&) {
 					if (bThrow) {
@@ -282,7 +347,7 @@ namespace {
 		}
 	}
 
-	void CheckUnloadShutdown(std::filesystem::path const& PathRoot) {
+	void CheckUnloadShutdown(std::filesystem::path const& PathRoot, const bool bDisable) {
 		constexpr char const* const kPluginName = "Shutdown";
 
 		std::filesystem::path const PathPlugins = PathRoot / "plugins";
@@ -301,8 +366,30 @@ namespace {
 			}
 		};
 
-		Require(Manager.Unload(kPluginName) && bRequestedShutdown && Manager.GetPlugins().empty() && (Runtime.m_unUnloadCount == 1), "manager shutdown during an event must retain the active runtime borrow until cleanup");
+		const bool bUnloaded = bDisable ? Manager.Disable(kPluginName) : Manager.Unload(kPluginName);
+		Require(bUnloaded && bRequestedShutdown && Manager.GetPlugins().empty() && (Runtime.m_unUnloadCount == 1), "manager shutdown during an event must retain the active runtime borrow until cleanup");
+		bool bDisabled = false;
+		Require(IsDisabled(Paths.GetDataPath() / "PluginsState.json", kPluginName, bDisabled) && (bDisabled == bDisable), "disable persists to the original state path after shutdown during unload");
 		Runtime.m_EventCallback = nullptr;
+		Manager.Shutdown();
+	}
+
+	void CheckStateChangesAfterDirectoryRemoval(std::filesystem::path const& PathRoot) {
+		std::filesystem::path const PathPlugins = PathRoot / "plugins";
+		std::filesystem::path const PathDisabled = PathPlugins / "disabled";
+		CreatePlugin(PathDisabled, "Pending", "{}");
+		SourceJS::RuntimePaths const Paths { PathPlugins, PathRoot / "data" };
+		SourceJS::V8Runtime Runtime {};
+		SourceJS::PluginManager Manager {};
+		Manager.Initialize(&Paths, &Runtime);
+		Require(Manager.Load("disabled/Pending"), "load active manual copy before moving its directory");
+		std::filesystem::rename(PathDisabled / "Pending", PathRoot / "MovedPlugin");
+
+		Require(Manager.Enable("1") && (Runtime.m_unExecutionCount == 1), "enable uses active plugin record without reopening its removed directory");
+		Require(Manager.Disable("disabled/Pending") && Manager.GetPlugins().empty() && (Runtime.m_unUnloadCount == 1), "disable unloads a plugin after its directory is moved");
+		bool bDisabled = false;
+		Require(IsDisabled(Paths.GetDataPath() / "PluginsState.json", "Pending", bDisabled) && bDisabled, "disable after removal persists");
+		Require(!Manager.Enable("disabled/Pending") && !Manager.Disable("disabled/Pending"), "an unloaded missing directory cannot be enabled or disabled");
 		Manager.Shutdown();
 	}
 
@@ -327,56 +414,44 @@ namespace {
 		Manager.Shutdown();
 	}
 
-	void CheckManifestStringCodec() {
-		struct ManifestStringCase {
-			char const* m_pszEncodedText;
-			char const* m_pszExpectedText;
+	void CheckManifestReader(std::filesystem::path const& PathRoot) {
+		std::filesystem::path const PathManifest = PathRoot / "Reader" / "plugin.json";
+		SourceJS::ManagerManifest Manifest {};
+		std::string strError {};
+		Require(SourceJS::ReadManagerManifest({}, SourceJS::ManagerManifestType::Plugin, Manifest, strError), "absent manifest is valid");
+		Require((Manifest.m_PathLoadFile == "index.js") && Manifest.m_bAutoLoad && Manifest.m_strVersion.empty() && Manifest.m_strAuthor.empty(), "absent plugin manifest uses defaults");
+		Require(!SourceJS::ReadManagerManifest(PathManifest, SourceJS::ManagerManifestType::Plugin, Manifest, strError), "an unreadable file is not an absent manifest");
+
+		WriteFile(PathManifest, "\xEF\xBB\xBF{\"Entr\\u0079\":\"dist\\/\\u0069ndex.js\",\"Autoload\":false,\"Version\":\"1.2\",\"Author\":\"First\\nAuthor\",\"Nested\":{\"Entry\":42,\"Autoload\":true}}");
+		Require(SourceJS::ReadManagerManifest(PathManifest, SourceJS::ManagerManifestType::Plugin, Manifest, strError), "valid UTF8 with BOM and escaped key");
+		Require((Manifest.m_PathLoadFile == "dist/index.js") && !Manifest.m_bAutoLoad, "exact root controls from the parsed JSON");
+		Require((Manifest.m_strVersion == "1.2") && (Manifest.m_strAuthor == "First Author"), "metadata read and trimmed from the same document");
+
+		constexpr char const* kInvalidManifests[] = {
+			"", "[]", "null", "{\"Autoload\":false,}", "{} trailing",
+			"{\"Entry\":false}", "{\"Entry\":\"\"}", "{\"Entry\":\"../index.js\"}", "{\"Entry\":\"index.js\\u0000\"}",
+			"{\"Entry\":\"bad\\uDC00.js\"}", "{\"Entry\":\"\xC0\xAF.js\"}",
+			"{\"Autoload\":\"false\"}", "{\"Autoload\":1}", "{\"Autoload\":true,\"Autoload\":false}",
+			"{\"Entry\":\"index.js\",\"Entr\\u0079\":\"other.js\"}"
 		};
 
-		constexpr ManifestStringCase kCases[] = {
-			{ "\"\"", "" },
-			{ "\"plain\"suffix", "plain" },
-			{ "\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\t\"", "a\"b\\c/d\b\f\n\r\t" },
-			{ "\"\\u0069ndex.js\"", "index.js" },
-			{ "\"\\u00e9\"", "\xC3\xA9" },
-			{ "\"\\u20AC\"", "\xE2\x82\xAC" },
-			{ "\"\\uD83d\\uDE00\"", "\xF0\x9F\x98\x80" },
-			{ "\"\\uDBFF\\uDFFF\"", "\xF4\x8F\xBF\xBF" },
-			{ "\"\xC3\xA9\"", "\xC3\xA9" },
-		};
-		constexpr char const* kInvalidStrings[] = { "", "plain", "\"unfinished", "\"\\", "\"\\x\"", "\"\\u12", "\"\\uZZZZ\"", "\"\\uD800\"", "\"\\uDC00\"", "\"\\uD800\\uE000\"", "\"\n\"" };
-		constexpr char kUnchangedText[] = "Sentinel";
-		constexpr std::uint32_t kOriginalHexWord = 0x1234;
-
-		std::string strDecoded {};
-		for (auto const& CodecCase : kCases) {
-			strDecoded = kUnchangedText;
-			Require(SourceJS::Detail::DecodeManifestString(CodecCase.m_pszEncodedText, 0, strDecoded), "shared manifest codec accepts a complete selected string");
-			Require(strDecoded == CodecCase.m_pszExpectedText, "shared manifest codec produces exact UTF8/control bytes");
+		for (auto const& pszInvalidManifest : kInvalidManifests) {
+			WriteFile(PathManifest, pszInvalidManifest);
+			strError.clear();
+			Require(!SourceJS::ReadManagerManifest(PathManifest, SourceJS::ManagerManifestType::Plugin, Manifest, strError) && !strError.empty(), "invalid manifest is rejected with a diagnostic");
+			Require((Manifest.m_PathLoadFile == "dist/index.js") && !Manifest.m_bAutoLoad, "invalid manifest leaves the previous output unmodified");
 		}
 
-		for (auto const& pszInvalidString : kInvalidStrings) {
-			strDecoded = kUnchangedText;
-			Require(!SourceJS::Detail::DecodeManifestString(pszInvalidString, 0, strDecoded) && (strDecoded == kUnchangedText), "invalid selected string leaves output unchanged");
-		}
-
-		Require(!SourceJS::Detail::DecodeManifestString("\"ok\"", std::string::npos, strDecoded) && (strDecoded == kUnchangedText), "invalid opening offset leaves output unchanged");
-		Require(SourceJS::Detail::DecodeManifestString("\"\\u0000\"", 0, strDecoded), "codec preserves NUL for caller-specific validation");
-		Require((strDecoded.size() == 1) && (strDecoded.front() == '\0'), "decoded NUL is an exact string byte");
-
-		std::string strAliased = "\"\\u0061\"";
-		Require(SourceJS::Detail::DecodeManifestString(strAliased, 0, strAliased) && (strAliased == "a"), "string input and successful output may alias");
-
-		std::uint32_t unWord = kOriginalHexWord;
-		Require(!SourceJS::Detail::ReadManifestHexWord("12", 0, unWord) && (unWord == kOriginalHexWord), "short hex word leaves output unchanged");
-		Require(!SourceJS::Detail::ReadManifestHexWord("0000", std::string::npos, unWord) && (unWord == kOriginalHexWord), "hex offset range check precedes subtraction");
-		Require(SourceJS::Detail::ReadManifestHexWord("aBcD", 0, unWord) && (unWord == 0xABCD), "hex words accept both letter cases");
+		constexpr char kRawNULManifest[] = "{\"Autoload\":false}\0ignored";
+		WriteFile(PathManifest, std::string(kRawNULManifest, sizeof(kRawNULManifest) - 1));
+		Require(!SourceJS::ReadManagerManifest(PathManifest, SourceJS::ManagerManifestType::Plugin, Manifest, strError), "raw NUL after valid JSON is rejected");
 	}
 
 	void CheckManifest(std::filesystem::path const& PathRoot) {
 		std::filesystem::path const PathPlugins = PathRoot / "Manifest" / "Plugins";
-		CreatePlugin(PathPlugins, "automatic", "{\"Entry\":\"dist/main.js\",\"Autoload\":true}", "dist/main.js");
-		CreatePlugin(PathPlugins, "manual", "{\"Entry\":\"main.js\",\"Autoload\":false}", "main.js");
+		CreatePlugin(PathPlugins, "automatic", "{\"Entry\":\"dist/main.js\",\"Autoload\":true,\"Version\":\"1.0.0\",\"Author\":\"First\\nAuthor\"}", "dist/main.js");
+		CreatePlugin(PathPlugins, "manual", "{\"Entry\":\"main.js\",\"Autoload\":false,\"Version\":17,\"Author\":\" \",\"Nested\":{\"Version\":\"2.0.0\",\"Author\":\"Nested\"}}", "main.js");
+		CreatePlugin(PathPlugins, "wrongsuffix", "{\"Entry\":\"main.txt\",\"Autoload\":false}", "main.txt");
 
 		SourceJS::RuntimePaths const Paths { PathPlugins, PathRoot / "Manifest" / "Data" };
 		SourceJS::V8Runtime Runtime {};
@@ -386,7 +461,14 @@ namespace {
 		Require(Runtime.m_PathLastScript == (PathPlugins / "automatic" / "dist/main.js"), "PascalCase nested Entry controls execution");
 		Require(Manager.Load("manual"), "explicit load bypasses Autoload false");
 		Require(Runtime.m_PathLastScript == (PathPlugins / "manual" / "main.js"), "explicit load uses PascalCase Entry");
-		Require(Manager.List().front() == ("1. automatic [loaded, enabled] " + (PathPlugins / "automatic" / "dist/main.js").string()), "listing bytes remain stable");
+		Require(!Manager.Load("wrongsuffix"), "manifest must select a JavaScript entry even when the file exists");
+		std::filesystem::path PathAutomaticEntry = std::filesystem::path(".") / "automatic" / "dist" / "main.js";
+		PathAutomaticEntry.make_preferred();
+		std::filesystem::path PathManualEntry = std::filesystem::path(".") / "manual" / "main.js";
+		PathManualEntry.make_preferred();
+		std::vector<std::string> const vecListedPlugins = Manager.List();
+		Require((vecListedPlugins.size() == 2) && (vecListedPlugins[0] == ("1. automatic [Version 1.0.0] [First Author] [" + PathAutomaticEntry.string() + ']')), "listing shows metadata and a relative entry path");
+		Require(vecListedPlugins[1] == ("2. manual [" + PathManualEntry.string() + ']'), "listing skips non-string, blank and nested metadata");
 		Require(!Manager.Unload("0"), "zero selector rejected");
 		Require(!Manager.Unload("184467440737095516160"), "overflow selector rejected");
 		Require(Manager.Unload("1"), "one-based selector removes first record");
@@ -396,8 +478,57 @@ namespace {
 		Manager.Shutdown();
 	}
 
+	void CheckDisabledDirectory(std::filesystem::path const& PathRoot) {
+		std::filesystem::path const PathPlugins = PathRoot / "Plugins";
+		std::filesystem::path const PathDisabled = PathPlugins / "disabled";
+		CreatePlugin(PathPlugins, "roulette", "{\"Autoload\":false}");
+		CreatePlugin(PathDisabled, "roulette", "{\"Autoload\":true,\"Version\":\"0.4.0\"}");
+		CreatePlugin(PathDisabled, "preview", "{}");
+
+		SourceJS::RuntimePaths const Paths { PathPlugins, PathRoot / "Data" };
+		SourceJS::V8Runtime Runtime {};
+		SourceJS::PluginManager Manager {};
+		Manager.Initialize(&Paths, &Runtime);
+		Require(Manager.GetPlugins().empty(), "disabled directory is never discovered, regardless of its manifests");
+		Require(!Manager.Load("preview"), "plain name does not implicitly search the disabled directory");
+		Require(!Manager.Load("disabled/../roulette"), "explicit selection cannot leave the disabled directory");
+		Require(Manager.Load("disabled/roulette"), "explicit selection opens the disabled copy");
+		Require(Runtime.m_PathLastScript == (PathDisabled / "roulette/index.js"), "entry belongs to the selected copy");
+		Require(HasPlugin(Manager, "roulette") && !Manager.GetPlugins().front().m_bAutoLoad, "manual copy keeps the leaf name and does not acquire autoload");
+		std::filesystem::path PathEntry = std::filesystem::path(".") / "disabled" / "roulette" / "index.js";
+		PathEntry.make_preferred();
+		Require(Manager.List().front().find(PathEntry.string()) != std::string::npos, "listing includes the real root-relative path");
+		Require(!Manager.Load("roulette"), "another directory cannot claim a loaded identity");
+		Require(!Manager.Unload("roulette"), "a bare name does not select a manual copy");
+		Require(Manager.Reload("1") && (Runtime.m_PathLastScript == (PathDisabled / "roulette/index.js")), "reload by index retains the loaded origin");
+		Require(Manager.Unload("disabled/roulette"), "explicit selector unloads the selected copy");
+		Require(Manager.Load("roulette"), "ordinary copy can be loaded after unload");
+		Require(!Manager.Unload("disabled/roulette"), "manual selector cannot unload the ordinary copy");
+		Require(Manager.Load("disabled/preview"), "load a manual copy alongside an ordinary plugin");
+
+		const std::size_t unPreviousUnloadCount = Runtime.m_unUnloadCount;
+		Manager.ReloadAll();
+		Require(Manager.GetPlugins().empty(), "bulk reload unloads manual copies without autoloading them");
+		Require(Runtime.m_unUnloadCount == (unPreviousUnloadCount + 2), "bulk reload runs each selected plugin's unload lifecycle");
+		Manager.Shutdown();
+
+#if defined(__linux__)
+		std::filesystem::path const PathRedirectedPlugins = PathRoot / "RedirectedPlugins";
+		std::filesystem::create_directory(PathRedirectedPlugins);
+		std::filesystem::create_directory_symlink(PathDisabled, PathRedirectedPlugins / "disabled");
+		std::filesystem::create_directory_symlink(PathPlugins / "roulette", PathDisabled / "redirected");
+		SourceJS::RuntimePaths const RedirectedPaths { PathRedirectedPlugins, PathRoot / "Data" };
+		Manager.Initialize(&RedirectedPaths, &Runtime);
+		Require(!Manager.Load("disabled/roulette"), "redirecting the disabled directory is rejected");
+		Manager.Shutdown();
+		Manager.Initialize(&Paths, &Runtime);
+		Require(!Manager.Load("disabled/redirected"), "redirecting a manual plugin directory is rejected");
+		Manager.Shutdown();
+#endif
+	}
+
 	void CheckManifestEscapes(std::filesystem::path const& PathRoot) {
-		constexpr char const* kFallbackPluginNames[] = { "invalidhex", "unpaired", "truncated", "dangling" };
+		constexpr char const* kInvalidPluginNames[] = { "invalidhex", "unpaired", "truncated", "dangling" };
 
 		std::filesystem::path const PathPlugins = PathRoot / "ManifestEscapes" / "Plugins";
 		CreatePlugin(PathPlugins, "unicode", "{\"Entry\":\"\\u0069ndex.js\",\"Autoload\":false}");
@@ -417,15 +548,15 @@ namespace {
 		SourceJS::V8Runtime Runtime {};
 		SourceJS::PluginManager Manager {};
 		Manager.Initialize(&Paths, &Runtime);
+		Require(Manager.GetPlugins().empty() && (Runtime.m_unExecutionCount == 0), "invalid manifests cannot trigger startup loading");
 		Require(Manager.Load("unicode"), "JSON Unicode escapes in Entry decode before native path validation");
 		Require(Runtime.m_PathLastScript == (PathPlugins / "unicode" / "index.js"), "escaped Entry selects the decoded script path");
 		Require(Manager.Load("slash"), "JSON escaped slashes select nested scripts");
 		Require(Runtime.m_PathLastScript == (PathPlugins / "slash" / "dist/main.js"), "escaped slash preserves the native entry path");
 		Require(!Manager.Load("nullentry"), "decoded NUL cannot truncate a native entry path");
 
-		for (auto const& pszFallbackPluginName : kFallbackPluginNames) {
-			Require(Manager.Load(pszFallbackPluginName), "invalid selected strings retain the native reader fallback");
-			Require(Runtime.m_PathLastScript == (PathPlugins / pszFallbackPluginName / "index.js"), "invalid selected strings use index.js without partial decoding");
+		for (auto const& pszInvalidPluginName : kInvalidPluginNames) {
+			Require(!Manager.Load(pszInvalidPluginName), "malformed manifest cannot fall back to index.js on explicit load");
 		}
 
 #if defined(__linux__)
@@ -442,109 +573,78 @@ namespace {
 	void CheckState(std::filesystem::path const& PathRoot, std::string const& strDisabledName) {
 		std::filesystem::path const PathPlugins = PathRoot / "State" / "Plugins";
 		std::filesystem::path const PathData = PathRoot / "State" / "Data";
-		CreatePlugin(PathPlugins, strDisabledName, "{}");
+		CreatePlugin(PathPlugins, strDisabledName, "{\"Autoload\":true}");
 		CreatePlugin(PathPlugins, "other", "{}");
-		WriteFile(PathData / "PluginsState.json", "{\"Disabled\":[\"" + strDisabledName + "\"]}");
+		std::filesystem::path const PathState = PathData / "PluginsState.json";
+		WriteFile(PathState, "{\"" + strDisabledName + "\":{\"Disabled\":true,\"Setting\":{\"Mode\":\"test\"}}}");
 
 		SourceJS::RuntimePaths const Paths { PathPlugins, PathData };
 		SourceJS::V8Runtime Runtime {};
 		SourceJS::PluginManager Manager {};
 		Manager.Initialize(&Paths, &Runtime);
-		Require(Manager.GetPlugins().size() == 1, "reserved-looking value remains disabled");
-		Require(HasPlugin(Manager, "other"), "array key does not disable unrelated plugin");
+		Require((Manager.GetPlugins().size() == 1) && HasPlugin(Manager, "other"), "state applies only to its named plugin");
+		std::string strState {};
+		Require(Manager.ReadState(strDisabledName, strState) && (strState == "{\"Disabled\":true,\"Setting\":{\"Mode\":\"test\"}}"), "native query sees all state fields without a loaded record");
+		Require(Manager.ReadState("other", strState) && (strState == "{}"), "native query treats a missing record as empty");
+		Require(Manager.Load(strDisabledName), "manual load accepts a disabled plugin");
+		Require(!Manager.GetPlugins().back().m_bEnabled, "manual load preserves disabled autoload policy");
+		Manager.ReloadAll();
+		Require(!HasPlugin(Manager, strDisabledName), "bulk reload does not autoload a disabled plugin");
+		Require(Manager.Enable(strDisabledName), "enable a plugin by name");
+		Require(Manager.ReadState(strDisabledName, strState) && (strState == "{\"Disabled\":false,\"Setting\":{\"Mode\":\"test\"}}"), "native toggle preserves other state fields");
 		Manager.Shutdown();
 		Manager.Initialize(&Paths, &Runtime);
-		Require(!HasPlugin(Manager, strDisabledName), "disabled name persists after state round trip");
-		Require(Manager.Enable(strDisabledName), "enable reserved-looking directory name");
+		Require(HasPlugin(Manager, strDisabledName), "enable survives restart");
+		Require(Manager.Disable(strDisabledName), "disable persists in shared plugin state");
 		Manager.Shutdown();
 		Manager.Initialize(&Paths, &Runtime);
-		Require(HasPlugin(Manager, strDisabledName), "enabled name persists");
+		Require(!HasPlugin(Manager, strDisabledName), "disable survives restart");
 		Manager.Shutdown();
 
-		// Negative schemas: no legacy conversion, partial commits, or arbitrary quoted values.
-		char const* const arrInvalidStates[] = {
-			"{\"disabled\":[\"other\"]}",
-			"{\"Disabled\":[\"other\",]}",
-			"{\"Disabled\":[\"other\",12]}",
-			"{\"Disabled\":[\"other\"],\"Other\":\"disabled\"}",
-			"{\"Disabled\":[\"../other\"]}",
-			"{\"Disabled\":[\"oth\\u0065r\"]}",
-			"{\"Disabled\":[\"other\"]} trailing",
-			"{\"Disabled\":[\"other\"]",
-			"{\"Disabled\":[",
-		};
-		for (auto const& pszState : arrInvalidStates) {
-			WriteFile(PathData / "PluginsState.json", pszState);
-			const std::size_t unWarningsBefore = g_unWarningCount;
-			Manager.Initialize(&Paths, &Runtime);
-			Require(g_unWarningCount == (unWarningsBefore + 1), "invalid state produces one warning");
-			Require(Manager.GetPlugins().size() == 2, "invalid state commits no disabled names");
-			Manager.Shutdown();
-		}
-
-		WriteFile(PathData / "PluginsState.json", " \r\n{\t\"Disabled\" : [ ] } \n");
+		WriteFile(PathState, "{\"" + strDisabledName + "\":{\"Disabled\":\"false\"}}");
 		Manager.Initialize(&Paths, &Runtime);
-		Require(Manager.GetPlugins().size() == 2, "empty array and JSON whitespace accepted");
+		Require(!Manager.Load(strDisabledName) && Manager.GetPlugins().empty(), "invalid shared state never permits loading");
+		strState = "unchanged";
+		Require(!Manager.ReadState(strDisabledName, strState) && (strState == "unchanged"), "native query rejects malformed state without modifying its output");
+		Require(!Manager.Enable(strDisabledName), "enable does not overwrite a malformed file");
+		WriteFile(PathState, "{\"Disabled\":[\"" + strDisabledName + "\"]}");
+		Require(Manager.Enable(strDisabledName), "enable converts a legacy list on write");
 		Manager.Shutdown();
 	}
 
 	void CheckFilesystemFailures(std::filesystem::path const& PathRoot) {
-		constexpr char const* const kLifecyclePluginName = "persistent";
+		std::filesystem::path const PathPlugins = PathRoot / "Failures" / "Plugins";
+		std::filesystem::path const PathData = PathRoot / "Failures" / "Data";
+		CreatePlugin(PathPlugins, "persistent", "{}");
+		std::filesystem::create_directories(PathData / "PluginsState.json.sourcejs-write");
 
-		std::filesystem::path const PathBlocked = PathRoot / "Failures" / "Blocked";
-		WriteFile(PathBlocked, "not a directory");
+		SourceJS::RuntimePaths const Paths { PathPlugins, PathData };
+		SourceJS::V8Runtime Runtime {};
+		SourceJS::PluginManager Manager {};
+		Manager.Initialize(&Paths, &Runtime);
+		Require(HasPlugin(Manager, "persistent"), "load fixture plugin");
+		Require(!Manager.Disable("persistent"), "disable reports that state could not be saved");
+		Require(!std::filesystem::exists(PathData / "PluginsState.json"), "failed disable did not create an incomplete state file");
+		Require(!Manager.Enable("persistent"), "enable reports that state could not be saved");
+		Require(!Manager.Enable("missing"), "enable does not create a missing plugin directory");
+		Manager.Shutdown();
+	}
 
-		SourceJS::RuntimePaths const BlockedPaths { PathBlocked, PathBlocked };
+	void CheckDiscoverySkipsNonDirectories(std::filesystem::path const& PathRoot) {
+		std::filesystem::path const PathPlugins = PathRoot / "Plugins";
+		WriteFile(PathPlugins / "PlainFile", "not a directory");
+#if !defined(_WIN32)
+		std::filesystem::create_directory_symlink(PathRoot / "Missing", PathPlugins / "Broken");
+#endif
+		CreatePlugin(PathPlugins, "Usable", "{}");
+		SourceJS::RuntimePaths const Paths { PathPlugins, PathRoot / "Data" };
 		SourceJS::V8Runtime Runtime {};
 		SourceJS::PluginManager Manager {};
 		const std::size_t unWarningsBefore = g_unWarningCount;
-		Manager.Initialize(&BlockedPaths, &Runtime);
-		Require(g_unWarningCount == (unWarningsBefore + 1), "discovery directory failure is diagnosed");
+		Manager.Initialize(&Paths, &Runtime);
+		Require((Manager.GetPlugins().size() == 1) && HasPlugin(Manager, "Usable"), "non-directories do not interrupt plugin discovery");
+		Require(g_unWarningCount == unWarningsBefore, "ordinary files and dangling links need no startup warning");
 		Manager.Shutdown();
-		Require(g_unWarningCount == (unWarningsBefore + 2), "state directory failure is diagnosed");
-
-		std::filesystem::path const PathData = PathRoot / "Failures" / "Data";
-		std::filesystem::create_directories(PathData / "PluginsState.json");
-
-		SourceJS::RuntimePaths const OpenFailurePaths { PathRoot / "Failures" / "Plugins", PathData };
-		Manager.Initialize(&OpenFailurePaths, &Runtime);
-		const std::size_t unWarningsBeforeSave = g_unWarningCount;
-		Manager.Shutdown();
-		Require(g_unWarningCount == (unWarningsBeforeSave + 1), "state open failure is diagnosed");
-
-		std::filesystem::path const PathLifecyclePlugins = PathRoot / "Failures" / "LifecyclePlugins";
-		std::filesystem::path const PathLifecycleData = PathRoot / "Failures" / "LifecycleData";
-		CreatePlugin(PathLifecyclePlugins, kLifecyclePluginName, "{}");
-		std::filesystem::create_directories(PathLifecycleData / "PluginsState.json");
-
-		SourceJS::RuntimePaths const LifecycleFailurePaths { PathLifecyclePlugins, PathLifecycleData };
-		Manager.Initialize(&LifecycleFailurePaths, &Runtime);
-		Require(Manager.Load(kLifecyclePluginName), "lifecycle persistence fixture loads the target");
-
-		const std::size_t unWarningsBeforeLifecycleDisable = g_unWarningCount;
-		Require(Manager.Disable(kLifecyclePluginName), "disable can succeed despite a state-save failure");
-		Require(g_unWarningCount == (unWarningsBeforeLifecycleDisable + 1), "disable state-save failure produces one warning");
-		Require(!HasPlugin(Manager, kLifecyclePluginName), "disable removes the record despite a state-save failure");
-		Require(!Manager.Load(kLifecyclePluginName), "failed state persistence does not clear disabled in-memory state");
-
-		const std::size_t unWarningsBeforeLifecycleEnable = g_unWarningCount;
-		Require(Manager.Enable(kLifecyclePluginName), "enable can succeed despite a state-save failure");
-		Require(g_unWarningCount == (unWarningsBeforeLifecycleEnable + 1), "enable state-save failure produces one warning");
-		Require(HasPlugin(Manager, kLifecyclePluginName), "enable restores the record despite a state-save failure");
-
-		Manager.Shutdown();
-#if defined(__linux__)
-		// /dev/full fails real writes/flushes; install the owned symlink only after LoadState.
-		Require(std::filesystem::is_character_file("/dev/full"), "Linux fixture requires /dev/full");
-		std::filesystem::path const PathWriteData = PathRoot / "Failures" / "WriteData";
-		SourceJS::RuntimePaths const WriteFailurePaths { PathRoot / "Failures" / "Plugins", PathWriteData };
-		Manager.Initialize(&WriteFailurePaths, &Runtime);
-		std::filesystem::create_directories(PathWriteData);
-		std::filesystem::create_symlink("/dev/full", PathWriteData / "PluginsState.json");
-		const std::size_t unWarningsBeforeWrite = g_unWarningCount;
-		Manager.Shutdown();
-		Require(g_unWarningCount == (unWarningsBeforeWrite + 1), "state write/close failure is diagnosed");
-#endif
 	}
 } // namespace
 
@@ -559,18 +659,24 @@ int main(const int nArgumentCount, char const* const* const ppszArguments) {
 
 	try {
 		std::filesystem::path const PathRoot = ppszArguments[1];
+		CheckShutdownDuringLoad(PathRoot / "LoadingShutdown", false);
+		CheckShutdownDuringLoad(PathRoot / "ExecutingShutdown", true);
 		CheckLoadPublicationFailure(PathRoot / "LoadPublication", false);
 		CheckLoadPublicationFailure(PathRoot / "LoadPublicationRollback", true);
-		CheckManifestStringCodec();
+		CheckManifestReader(PathRoot);
 		CheckManifest(PathRoot);
+		CheckDisabledDirectory(PathRoot / "ManualDirectory");
 		CheckManifestEscapes(PathRoot);
 		CheckState(PathRoot / "Upper", "Disabled");
 		CheckState(PathRoot / "Lower", "disabled-state");
 		CheckUnloadReentry(PathRoot / "Reentry");
 		CheckUnloadRetry(PathRoot / "Retry");
-		CheckUnloadShutdown(PathRoot / "UnloadShutdown");
+		CheckUnloadShutdown(PathRoot / "UnloadShutdown", false);
+		CheckUnloadShutdown(PathRoot / "DisableShutdown", true);
+		CheckStateChangesAfterDirectoryRemoval(PathRoot / "RemovedDirectory");
 		CheckUnloadOtherPlugin(PathRoot / "UnloadOther");
 		CheckFilesystemFailures(PathRoot);
+		CheckDiscoverySkipsNonDirectories(PathRoot / "Discovery");
 
 		std::puts("Plugin manager contracts passed (runtime/path/log doubles; no V8/server).");
 

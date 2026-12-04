@@ -36,7 +36,7 @@ function RequireDependency(strModuleName) {
 			return { Info: RejectNativeOperation };
 
 		case "paths":
-			return { CONFIG_ROOT: "cfg/sourcejs" };
+			return { CONFIG_ROOT: "addons/sourcejs/configs" };
 
 		default:
 			throw new Error(`Unexpected dependency ${strModuleName}`);

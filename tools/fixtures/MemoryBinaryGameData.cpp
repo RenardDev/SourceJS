@@ -496,19 +496,19 @@ namespace {
 		MemoryManagerBinaryCollection Collection {};
 		Require(CollectMemoryManagerBinariesCallback(nullptr, 0, &Collection) == 0, "Ignore null loader metadata");
 		Require(CollectMemoryManagerBinariesCallback(&Information, 0, nullptr) == 0, "Ignore null collection state");
-		Require((CollectMemoryManagerBinariesCallback(&Information, 0, &Collection) == 0) && (Collection.m_vecBinaryInformations.size() == kExpectedBinaryRecordCount) && !Collection.m_Failure, "Collect synthetic valid ELF segments");
-		MemoryManagerBinaryInformation const& Record = Collection.m_vecBinaryInformations[0];
+		Require((CollectMemoryManagerBinariesCallback(&Information, 0, &Collection) == 0) && (Collection.m_vecBinaries.size() == kExpectedBinaryRecordCount) && !Collection.m_Failure, "Collect synthetic valid ELF segments");
+		MemoryManagerBinaryInformation const& Record = Collection.m_vecBinaries[0];
 		Require((Record.m_strName == "library.so") && (Record.m_unBaseAddress == (kModuleBaseAddress + kFirstSegmentOffset)) && (Record.m_unByteSize == ((kSecondSegmentOffset + kSecondSegmentByteSize) - kFirstSegmentOffset)), "Skip empty/non-load/overflow ELF segments");
 
 		g_bFailCollection = true;
 		const int nFailureResult = CollectMemoryManagerBinariesCallback(&Information, 0, &Collection);
 		g_bFailCollection = false;
 
-		Require((nFailureResult == 1) && Collection.m_Failure && (Collection.m_vecBinaryInformations.size() == kExpectedBinaryRecordCount), "Stop loader iteration and retain the insertion failure without publishing a new record");
+		Require((nFailureResult == 1) && Collection.m_Failure && (Collection.m_vecBinaries.size() == kExpectedBinaryRecordCount), "Stop loader iteration and retain the insertion failure without publishing a new record");
 
 		MemoryManagerBinaryCollection MissingHeaders {};
 		Information.dlpi_phdr = nullptr;
-		Require((CollectMemoryManagerBinariesCallback(&Information, 0, &MissingHeaders) == 0) && MissingHeaders.m_vecBinaryInformations.empty(), "Reject missing nonempty program-header storage");
+		Require((CollectMemoryManagerBinariesCallback(&Information, 0, &MissingHeaders) == 0) && MissingHeaders.m_vecBinaries.empty(), "Reject missing nonempty program-header storage");
 	}
 #endif
 

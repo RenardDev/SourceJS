@@ -41,6 +41,8 @@ const { CVarConfigEntry, CVarConfigListManager, CreateCVarConfigEntry } = requir
 
 ## `CVarConfigEntry`
 
+`strName` must be a non-empty string without whitespace. `Options` must be a non-null, non-array object. The entry retains `DefaultValue` until rendering. Nullish `Flags`, `ValueMinimum`, and `ValueMaximum` become `null`, and nullish `ShowDefault` becomes `true`.
+
 | Member | Signature |
 | --- | --- |
 | `Name` | Writable property containing the CVar name written to the config file. |
@@ -58,6 +60,8 @@ const { CVarConfigEntry, CVarConfigListManager, CreateCVarConfigEntry } = requir
 | [`RenderConfigEntry`](#cvarconfigentryrenderconfigentry) | `RenderConfigEntry(ConfigurationManager, mapPreviousValues = new Map())`; returns a new array of comments and the quoted CVar assignment. Any existing map entry overrides the default, including an empty string. |
 
 ## `CVarConfigListManager`
+
+`Name` accepts the same text forms as `ResolveConfigText`. `Options` must be a non-null, non-array object. `ItemMarker` defaults to `"  * "` and must be a string. `Indent` defaults to `9` and must be a nonnegative safe integer.
 
 | Member | Signature |
 | --- | --- |
@@ -77,8 +81,8 @@ const { CVarConfigEntry, CVarConfigListManager, CreateCVarConfigEntry } = requir
 ```js
 const { CVarConfigEntry } = require("config/cvar");
 
-const g_GravityConfigurationEntry = new CVarConfigEntry("sv_gravity", 800, "World gravity in units per second squared.", { ValueMinimum: 100, ValueMaximum: 2000 });
-console.log(`${g_GravityConfigurationEntry.Name}: Default=${g_GravityConfigurationEntry.DefaultValue}, Range=${g_GravityConfigurationEntry.Minimum}-${g_GravityConfigurationEntry.Maximum}`);
+const GravityConfigurationEntry = new CVarConfigEntry("sv_gravity", 800, "World gravity in units per second squared.", { ValueMinimum: 100, ValueMaximum: 2000 });
+console.log(`${GravityConfigurationEntry.Name}: Default=${GravityConfigurationEntry.DefaultValue}, Range=${GravityConfigurationEntry.Minimum}-${GravityConfigurationEntry.Maximum}`);
 ```
 
 ### `CVarConfigEntry` properties
@@ -86,21 +90,26 @@ console.log(`${g_GravityConfigurationEntry.Name}: Default=${g_GravityConfigurati
 ```js
 const { CVarConfigEntry } = require("config/cvar");
 
-const g_TickRateConfigurationEntry = new CVarConfigEntry("sourcejs_update_rate", 60, "Example plugin update frequency in Hz.\nThe consuming plugin must implement this setting.", { Flags: "archive notify", ValueMinimum: 20, ValueMaximum: 100, ShowDefault: false });
-g_TickRateConfigurationEntry.AddHelpText(["Use lower values on CPU-constrained servers."]);
+const TickRateConfigurationEntry = new CVarConfigEntry("sourcejs_update_rate", 60, "Example plugin update frequency in Hz.\nThe consuming plugin must implement this setting.", {
+	Flags: "archive notify",
+	ValueMinimum: 20,
+	ValueMaximum: 100,
+	ShowDefault: false,
+});
+TickRateConfigurationEntry.AddHelpText(["Use lower values on CPU-constrained servers."]);
 
 console.log(JSON.stringify({
-	Name: g_TickRateConfigurationEntry.Name,
-	DefaultValue: g_TickRateConfigurationEntry.DefaultValue,
-	Description: g_TickRateConfigurationEntry.Description,
-	Flags: g_TickRateConfigurationEntry.Flags,
-	Minimum: g_TickRateConfigurationEntry.Minimum,
-	Maximum: g_TickRateConfigurationEntry.Maximum,
-	ShowDefault: g_TickRateConfigurationEntry.ShowDefault,
-	HelpEntries: g_TickRateConfigurationEntry.HelpEntries,
+	Name: TickRateConfigurationEntry.Name,
+	DefaultValue: TickRateConfigurationEntry.DefaultValue,
+	Description: TickRateConfigurationEntry.Description,
+	Flags: TickRateConfigurationEntry.Flags,
+	Minimum: TickRateConfigurationEntry.Minimum,
+	Maximum: TickRateConfigurationEntry.Maximum,
+	ShowDefault: TickRateConfigurationEntry.ShowDefault,
+	HelpEntries: TickRateConfigurationEntry.HelpEntries,
 }));
 
-console.log(g_TickRateConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//" }).join("\n"));
+console.log(TickRateConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//" }).join("\n"));
 ```
 
 ### `CVarConfigListManager`
@@ -109,11 +118,11 @@ console.log(g_TickRateConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//"
 const { CVarConfigListManager } = require("config/cvar");
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs/logging");
-const g_LogLevelsList = new CVarConfigListManager("Allowed log levels", { ItemMarker: "- ", Indent: 2 });
-g_LogLevelsList.ExtendListItems(["0 - disabled", "1 - errors only", "2 - informational messages", "3 - debug messages"]);
+const ConfigurationManager = new ConfigManager("sourcejs/logging");
+const LogLevelsList = new CVarConfigListManager("Allowed log levels", { ItemMarker: "- ", Indent: 2 });
+LogLevelsList.ExtendListItems(["0 - disabled", "1 - errors only", "2 - informational messages", "3 - debug messages"]);
 
-console.log(g_LogLevelsList.RenderList(g_ConfigurationManager).join("\n"));
+console.log(LogLevelsList.RenderList(ConfigurationManager).join("\n"));
 ```
 
 ### `CVarConfigListManager.Name`, `ItemMarker`, `Indent`, and `Items`
@@ -121,12 +130,17 @@ console.log(g_LogLevelsList.RenderList(g_ConfigurationManager).join("\n"));
 ```js
 const { CVarConfigListManager } = require("config/cvar");
 
-const g_LogLevelsList = new CVarConfigListManager("Runtime log levels", { ItemMarker: "- ", Indent: 4 });
-g_LogLevelsList.ExtendListItems(["errors", "info", "debug"]);
+const LogLevelsList = new CVarConfigListManager("Runtime log levels", { ItemMarker: "- ", Indent: 4 });
+LogLevelsList.ExtendListItems(["errors", "info", "debug"]);
 
-console.log(JSON.stringify({ Name: g_LogLevelsList.Name, ItemMarker: g_LogLevelsList.ItemMarker, Indent: g_LogLevelsList.Indent, Items: g_LogLevelsList.Items }));
+console.log(JSON.stringify({
+	Name: LogLevelsList.Name,
+	ItemMarker: LogLevelsList.ItemMarker,
+	Indent: LogLevelsList.Indent,
+	Items: LogLevelsList.Items,
+}));
 
-console.log(g_LogLevelsList.RenderList({ CommentPrefix: "//" }).join("\n"));
+console.log(LogLevelsList.RenderList({ CommentPrefix: "//" }).join("\n"));
 ```
 
 ### `CreateCVarConfigEntry`
@@ -134,8 +148,8 @@ console.log(g_LogLevelsList.RenderList({ CommentPrefix: "//" }).join("\n"));
 ```js
 const { CreateCVarConfigEntry } = require("config/cvar");
 
-const g_LogLevelConfigurationEntry = CreateCVarConfigEntry("sourcejs_log_level", 2, "Verbosity of this plugin's log output.", { ValueMinimum: 0, ValueMaximum: 3 });
-console.log(g_LogLevelConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//" }).join("\n"));
+const LogLevelConfigurationEntry = CreateCVarConfigEntry("sourcejs_log_level", 2, "Verbosity of this plugin's log output.", { ValueMinimum: 0, ValueMaximum: 3 });
+console.log(LogLevelConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//" }).join("\n"));
 ```
 
 ### `FormatConfigValue`
@@ -143,8 +157,8 @@ console.log(g_LogLevelConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//"
 ```js
 const { FormatConfigValue } = require("config/cvar");
 
-const g_vecConfigurationLines = [`sourcejs_logging_enabled ${FormatConfigValue(true)}`, `sourcejs_log_level ${FormatConfigValue(2)}`];
-console.log(g_vecConfigurationLines.join("\n"));
+const vecConfigurationLines = [`sourcejs_logging_enabled ${FormatConfigValue(true)}`, `sourcejs_log_level ${FormatConfigValue(2)}`];
+console.log(vecConfigurationLines.join("\n"));
 ```
 
 ### `NormalizeDescription`
@@ -156,9 +170,9 @@ function FormatCommentLine(strDescriptionLine) {
 	return `// ${strDescriptionLine}`;
 }
 
-const g_vecDescriptionLines = NormalizeDescription("Example plugin log verbosity.\nThe consuming plugin determines when changes apply.");
-const g_vecCommentLines = g_vecDescriptionLines.map(FormatCommentLine);
-console.log(g_vecCommentLines.join("\n"));
+const vecDescriptionLines = NormalizeDescription("Example plugin log verbosity.\nThe consuming plugin determines when changes apply.");
+const vecCommentLines = vecDescriptionLines.map(FormatCommentLine);
+console.log(vecCommentLines.join("\n"));
 ```
 
 ### `QuoteConfigValue`
@@ -166,8 +180,8 @@ console.log(g_vecCommentLines.join("\n"));
 ```js
 const { QuoteConfigValue } = require("config/cvar");
 
-const g_strHostname = "Ren's \"Co-op\" Server";
-console.log(`hostname ${QuoteConfigValue(g_strHostname)}`);
+const strHostname = "Ren's \"Co-op\" Server";
+console.log(`hostname ${QuoteConfigValue(strHostname)}`);
 ```
 
 ### `ResolveConfigText`
@@ -178,13 +192,13 @@ The following integration example requires a runtime-loadable `my_plugin` transl
 const { ResolveConfigText } = require("config/cvar");
 const { LangStrings } = require("translations/strings");
 
-const g_LanguageStrings = new LangStrings("my_plugin");
-const g_LogDescription = g_LanguageStrings.Get("Log level");
-if (!g_LogDescription) {
+const LanguageStrings = new LangStrings("my_plugin");
+const LogDescription = LanguageStrings.Get("Log level");
+if (!LogDescription) {
 	throw new Error("Translation phrase \"Log level\" is missing.");
 }
 
-console.log(ResolveConfigText(g_LogDescription));
+console.log(ResolveConfigText(LogDescription));
 ```
 
 ### `CVarConfigEntry.GetHelpLines`
@@ -193,13 +207,14 @@ console.log(ResolveConfigText(g_LogDescription));
 const { CVarConfigEntry } = require("config/cvar");
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs/logging");
-const g_LogLevelConfigurationEntry = new CVarConfigEntry("sourcejs_log_level", 2);
-g_LogLevelConfigurationEntry.AddHelpText(["Higher values produce more detailed plugin logs."]);
-const g_AcceptedValuesList = g_LogLevelConfigurationEntry.CreateHelpList("Accepted values");
-g_AcceptedValuesList.ExtendListItems(["0 - disabled", "1 - errors only", "2 - informational messages", "3 - debug messages"]);
+const ConfigurationManager = new ConfigManager("sourcejs/logging");
+const LogLevelConfigurationEntry = new CVarConfigEntry("sourcejs_log_level", 2);
+LogLevelConfigurationEntry.AddHelpText(["Higher values produce more detailed plugin logs."]);
 
-console.log(g_LogLevelConfigurationEntry.GetHelpLines(g_ConfigurationManager).join("\n"));
+const AcceptedValuesList = LogLevelConfigurationEntry.CreateHelpList("Accepted values");
+AcceptedValuesList.ExtendListItems(["0 - disabled", "1 - errors only", "2 - informational messages", "3 - debug messages"]);
+
+console.log(LogLevelConfigurationEntry.GetHelpLines(ConfigurationManager).join("\n"));
 ```
 
 ### `CVarConfigEntry.Key`
@@ -207,8 +222,8 @@ console.log(g_LogLevelConfigurationEntry.GetHelpLines(g_ConfigurationManager).jo
 ```js
 const { CVarConfigEntry } = require("config/cvar");
 
-const g_LogLevelConfigurationEntry = new CVarConfigEntry("sourcejs_log_level", 2);
-console.log(g_LogLevelConfigurationEntry.Key);
+const LogLevelConfigurationEntry = new CVarConfigEntry("sourcejs_log_level", 2);
+console.log(LogLevelConfigurationEntry.Key);
 // sourcejs_log_level
 ```
 
@@ -217,11 +232,11 @@ console.log(g_LogLevelConfigurationEntry.Key);
 ```js
 const { CVarConfigEntry } = require("config/cvar");
 
-const g_LogLevelConfigurationEntry = new CVarConfigEntry("sourcejs_log_level", 2);
-const g_AcceptedValuesList = g_LogLevelConfigurationEntry.CreateHelpList("Accepted values");
-g_AcceptedValuesList.ExtendListItems(["0 - disabled", "1 - errors only", "2 - informational messages", "3 - debug messages"]);
+const LogLevelConfigurationEntry = new CVarConfigEntry("sourcejs_log_level", 2);
+const AcceptedValuesList = LogLevelConfigurationEntry.CreateHelpList("Accepted values");
+AcceptedValuesList.ExtendListItems(["0 - disabled", "1 - errors only", "2 - informational messages", "3 - debug messages"]);
 
-console.log(g_LogLevelConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//" }).join("\n"));
+console.log(LogLevelConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//" }).join("\n"));
 ```
 
 ### `CVarConfigEntry.RenderConfigEntry`
@@ -230,11 +245,11 @@ console.log(g_LogLevelConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//"
 const { CVarConfigEntry } = require("config/cvar");
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs/gameplay");
-const g_GravityConfigurationEntry = new CVarConfigEntry("sv_gravity", 800, "World gravity.");
-const g_mapPreviousValues = new Map([["sv_gravity", "600"]]);
-const g_vecConfigurationLines = g_GravityConfigurationEntry.RenderConfigEntry(g_ConfigurationManager, g_mapPreviousValues);
-console.log(g_vecConfigurationLines.join("\n"));
+const ConfigurationManager = new ConfigManager("sourcejs/gameplay");
+const GravityConfigurationEntry = new CVarConfigEntry("sv_gravity", 800, "World gravity.");
+const mapPreviousValues = new Map([["sv_gravity", "600"]]);
+const vecConfigurationLines = GravityConfigurationEntry.RenderConfigEntry(ConfigurationManager, mapPreviousValues);
+console.log(vecConfigurationLines.join("\n"));
 ```
 
 ### `CVarConfigEntry.AddHelpText`
@@ -242,10 +257,10 @@ console.log(g_vecConfigurationLines.join("\n"));
 ```js
 const { CVarConfigEntry } = require("config/cvar");
 
-const g_LoggingEnabledConfigurationEntry = new CVarConfigEntry("sourcejs_logging_enabled", true);
-g_LoggingEnabledConfigurationEntry.AddHelpText(["Set to 1 to emit plugin logs.", "Set to 0 to silence all non-error output."]);
+const LoggingEnabledConfigurationEntry = new CVarConfigEntry("sourcejs_logging_enabled", true);
+LoggingEnabledConfigurationEntry.AddHelpText(["Set to 1 to emit plugin logs.", "Set to 0 to silence all non-error output."]);
 
-console.log(g_LoggingEnabledConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//" }).join("\n"));
+console.log(LoggingEnabledConfigurationEntry.RenderConfigEntry({ CommentPrefix: "//" }).join("\n"));
 ```
 
 ### `CVarConfigListManager.AppendListItem`
@@ -253,11 +268,11 @@ console.log(g_LoggingEnabledConfigurationEntry.RenderConfigEntry({ CommentPrefix
 ```js
 const { CVarConfigListManager } = require("config/cvar");
 
-const g_LogLevelsList = new CVarConfigListManager("Allowed log levels");
-g_LogLevelsList.AppendListItem("0 - disabled");
-g_LogLevelsList.AppendListItem("1 - errors only");
+const LogLevelsList = new CVarConfigListManager("Allowed log levels");
+LogLevelsList.AppendListItem("0 - disabled");
+LogLevelsList.AppendListItem("1 - errors only");
 
-console.log(g_LogLevelsList.RenderList({ CommentPrefix: "//" }).join("\n"));
+console.log(LogLevelsList.RenderList({ CommentPrefix: "//" }).join("\n"));
 ```
 
 ### `CVarConfigListManager.ExtendListItems`
@@ -265,10 +280,10 @@ console.log(g_LogLevelsList.RenderList({ CommentPrefix: "//" }).join("\n"));
 ```js
 const { CVarConfigListManager } = require("config/cvar");
 
-const g_LogLevelsList = new CVarConfigListManager("Allowed log levels");
-g_LogLevelsList.ExtendListItems(["0 - disabled", "1 - errors only", "2 - informational messages"]);
+const LogLevelsList = new CVarConfigListManager("Allowed log levels");
+LogLevelsList.ExtendListItems(["0 - disabled", "1 - errors only", "2 - informational messages"]);
 
-console.log(g_LogLevelsList.Items.join(", "));
+console.log(LogLevelsList.Items.join(", "));
 ```
 
 ### `CVarConfigListManager.RenderList`
@@ -277,11 +292,11 @@ console.log(g_LogLevelsList.Items.join(", "));
 const { CVarConfigListManager } = require("config/cvar");
 const { ConfigManager } = require("config/manager");
 
-const g_ConfigurationManager = new ConfigManager("sourcejs/logging");
-const g_LogLevelsList = new CVarConfigListManager("Allowed log levels", { ItemMarker: "- ", Indent: 2 });
-g_LogLevelsList.ExtendListItems(["disabled", "errors", "info", "debug"]);
+const ConfigurationManager = new ConfigManager("sourcejs/logging");
+const LogLevelsList = new CVarConfigListManager("Allowed log levels", { ItemMarker: "- ", Indent: 2 });
+LogLevelsList.ExtendListItems(["disabled", "errors", "info", "debug"]);
 
-console.log(g_LogLevelsList.RenderList(g_ConfigurationManager).join("\n"));
+console.log(LogLevelsList.RenderList(ConfigurationManager).join("\n"));
 ```
 
 ### `CVarConfigListManager[Symbol.iterator]`
@@ -289,10 +304,10 @@ console.log(g_LogLevelsList.RenderList(g_ConfigurationManager).join("\n"));
 ```js
 const { CVarConfigListManager } = require("config/cvar");
 
-const g_LogLevelsList = new CVarConfigListManager("Allowed log levels");
-g_LogLevelsList.ExtendListItems(["disabled", "errors", "info", "debug"]);
+const LogLevelsList = new CVarConfigListManager("Allowed log levels");
+LogLevelsList.ExtendListItems(["disabled", "errors", "info", "debug"]);
 
-for (const strLevel of g_LogLevelsList) {
+for (const strLevel of LogLevelsList) {
 	console.log(strLevel);
 }
 ```
@@ -301,13 +316,13 @@ for (const strLevel of g_LogLevelsList) {
 
 When both translation methods exist, `GetTranslation()` takes precedence. Its exceptions or non-string results do not trigger a fallback to `GetString()`. An empty description string produces no description lines.
 
-CVar names must be non-empty strings without whitespace; unlike list headings, they do not accept translation objects. `FormatConfigValue(...)` accepts strings, booleans, finite numbers, `null`, and `undefined`. `ResolveConfigText(...)` accepts only strings or objects whose `GetTranslation()` or `GetString()` returns a string; it does not perform scalar conversion. `NormalizeDescription(...)` accepts these text forms, arrays of them, or `null`/`undefined` for no description. Non-array text is split into lines; array elements are not split further.
+`NormalizeDescription(...)` accepts the text forms supported by `ResolveConfigText(...)`, arrays of them, or a nullish value for no description. It splits a single string into lines and preserves each resolved array element as one line.
 
 Public properties are live PascalCase fields, not snapshots or legacy prefixed aliases. Prefer constructor options and `AddHelpText(...)`/`CreateHelpList(...)` over manually mutating those fields. `ValueMinimum`, `ValueMaximum`, and `Flags` supply comments only: they do not enforce ranges, clamp values, or install engine flags. Construction does not validate that a default value can be formatted; rendering may throw later. Rendering returns text and does not itself create or update an engine CVar.
 
 Rendering entries, help lines, and lists requires a non-null, non-array manager object with a string `CommentPrefix`; there is no legacy prefixed-field fallback. The returned line arrays are fresh, while nested help-list objects remain live. A preserved CVar value overrides the assignment, but does not suppress default-value or range formatting; invalid comment metadata can still fail rendering.
 
-Both constructors require a non-null, non-array `Options` object. List headings and items accept the same translation forms as `ResolveConfigText`. `ItemMarker` defaults to `"  * "`, and `Indent` defaults to `9`; indentation must be a nonnegative safe integer. Names/descriptions/items are resolved when added, not translated again on every render. `ExtendListItems` may keep earlier appended items when a later one fails; `AddHelpText` normalizes its entire input before appending.
+Headings, descriptions, and items resolve when added. Rendering uses those resolved strings.
 
 Use trusted names, values, descriptions, and help text. Quoting escapes backslashes and double quotes but does not reject newlines; rendering is not a command-sanitization boundary. Avoid logging rendered configuration containing secrets. A list iterator reads the backing array; do not assume it is a snapshot when mutating the list during iteration.
 

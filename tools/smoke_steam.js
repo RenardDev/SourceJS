@@ -1039,7 +1039,7 @@ function VerifySteamMemoryWorkflowFailures(strCode) {
 			},
 		};
 		const { CopySteamIDThroughMemory } = ExecuteCodeBlock(strCode, "invalid-allocation", MemoryAPI);
-		g_Assert.throws(() => CopySteamIDThroughMemory(g_unParsedSteamIDValue), /positive BigInt address/, "invalid allocation is rejected before attachment");
+		g_Assert.throws(() => CopySteamIDThroughMemory(g_unParsedSteamIDValue), /positive bigint address/, "invalid allocation is rejected before attachment");
 		g_Assert.equal(unDeallocateCallCount, 0, "no owner is assumed for an invalid allocation result");
 	}
 

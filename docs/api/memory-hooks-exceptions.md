@@ -1,10 +1,16 @@
 # `require("memory/hooks/exceptions")`
 
-> AI processing warning: this module connects native exception transport, JavaScript callback ownership and process-level error reporting. Preserve both channels and deterministic callback cleanup when changing examples.
+> AI navigation: see Runtime model for native and process listeners, Class
+> members for plugin-local observers, and Examples for registration and cleanup.
 
-`memory/hooks/exceptions` normalizes thrown JavaScript values, emits them through the native SourceJS exception channel, invokes plugin-local observers and writes the final diagnostic through `loggers.LogError()`.
+`memory/hooks/exceptions` normalizes thrown JavaScript values, emits them
+through the native SourceJS exception channel, invokes plugin-local observers,
+and writes diagnostics through `loggers.LogError()`.
 
-The module lives at `packages/sourcejs/memory/hooks/exceptions.js`. Generic callback containers are documented in [`memory/hooks`](memory-hooks-callbacks.md), warnings in [`memory/hooks/warnings`](memory-hooks-warnings.md), and native detours in [`memory/hooks`](memory-hooks.md).
+The module lives at `packages/sourcejs/memory/hooks/exceptions.js`. See
+[`memory/hooks` callback containers](memory-hooks-callbacks.md),
+[`memory/hooks/warnings`](memory-hooks-warnings.md) and
+[`memory/hooks` native detours](memory-hooks.md) for the adjacent APIs.
 
 ## Contents
 
@@ -38,14 +44,34 @@ if ((typeof Emit !== "function") || (typeof Off !== "function") || (typeof On !=
 
 ## Runtime model
 
-- `On()`, `Off()` and `Emit()` operate on the native `memory/hooks/exceptions` channel. Payloads cross isolated plugin contexts as JSON, so native observers receive decoded copies rather than shared object references.
-- `EXCEPTION_HOOKS` is the plugin-local JavaScript callback collection used by `ExceptionHook`.
-- `PrintException()` normalizes a value, emits the normalized record to the native channel, optionally invokes local callbacks and logs the exception.
-- A normalized local record contains `Name`, `Message`, `Stack` and the original `Error` value. Fields from `Extra` are merged last; the serialized native copy does not preserve `Error` identity.
-- Omitted or explicit `undefined` is replaced with a new `Error("Unknown exception")`. Other non-`Error` values are converted to a diagnostic `Message`, but the original value remains in `Error`. The complete record must still be JSON-serializable: a `bigint` or circular value in `Error` or `Extra` makes reporting throw before native emission, local callbacks and logging. `Extra` must be a non-array object, and `bCallbacks` must be an actual boolean.
-- If reporting succeeds after a local exception callback throws, its error is reported once with `Source: "exception-callback"` and without recursively invoking the same local callbacks.
-- Normalization, serialization, native emission, local dispatch and logging are ordered, not transactional. A thrown failure stops later phases without undoing earlier effects. If reporting a local callback failure itself throws, remaining local callbacks and the original log are skipped.
-- Dispose every `ExceptionHook` and pass the exact function identity to `Off()` during plugin unload.
+- `On(Callback)`, `Off(Callback)` and `Emit(Payload)` operate on the native
+  `memory/hooks/exceptions` channel. The channel transports JSON, so each native
+  observer receives a decoded copy of the payload.
+- `EXCEPTION_HOOKS` is the default plugin-local collection for `ExceptionHook`.
+  Dispose decorators and remove direct registrations when the plugin unloads.
+  Pass the original callback to `Off` to remove a native registration.
+- `PrintException(Value, Extra, bCallbacks)` normalizes a value, emits the
+  record, optionally invokes a snapshot of the local callbacks, then logs the
+  exception. Passing `false` for `bCallbacks` skips local dispatch and still
+  emits and logs the record.
+- The normalized record contains `Name`, `Message`, `Stack` and the original
+  value in `Error`. `Extra` must be a non-null, non-array object. Its enumerable
+  fields are spread last and can override the standard fields. The native
+  payload contains their serialized representations.
+- Omitting `Value` or passing `undefined` creates an
+  `Error("Unknown exception")`. For other non-Error values, `String(Value)`
+  supplies `Message` and `Error` retains `Value`. A `bigint` or circular
+  reference encountered while serializing the record throws before emission.
+  The `bCallbacks` argument must be a boolean.
+- If a local callback throws, `PrintException` reports its value with
+  `Source: "exception-callback"` and local dispatch disabled. If this reporting
+  succeeds, the remaining callbacks run and the original exception is logged.
+  A thrown reporting failure stops later phases. Earlier emissions and
+  callbacks can already have taken effect.
+- When `process.on` is available, import registers handlers for
+  `uncaughtException` and `unhandledRejection`. Each reports through
+  `EXCEPTION_HOOKS` with the process event name in `Source` and catches failures
+  from the reporting pipeline.
 
 ## Exports
 
@@ -62,7 +88,8 @@ if ((typeof Emit !== "function") || (typeof Off !== "function") || (typeof On !=
 
 ### `ExceptionHooks`
 
-`ExceptionHooks` inherits `length`, `ClassName`, `Append()`, `Remove()` and `Clear()` from `HookBase`.
+`ExceptionHooks` inherits `length`, `ClassName`, `Append(Callback)`,
+`Remove(Callback)` and `Clear()` from `HookBase`.
 
 | Member | Kind | Description |
 | --- | --- | --- |
@@ -70,11 +97,19 @@ if ((typeof Emit !== "function") || (typeof Off !== "function") || (typeof On !=
 
 ### `ExceptionHook`
 
-`ExceptionHook` inherits `Callback`, `ClassInstance`, `Call()` and `Dispose()` from `HookDecorator`. Its default owner is `EXCEPTION_HOOKS`.
+`ExceptionHook` inherits `Callback`, `ClassInstance`,
+`Call(...vecCallbackArguments)` and `Dispose()` from `HookDecorator`.
+The default owner is `EXCEPTION_HOOKS`.
 
 ## Examples
 
-Run these examples with exclusive ownership of their callback registrations and without unrelated mutation of the shared collections. Shared registrations are removed only after confirmation; a thrown setup call does not prove ownership of a partially completed operation. A separately owned collection can always be cleared. Each example preserves a single thrown value unchanged, including primitives, and combines a main failure with a cleanup failure in `AggregateError.errors`, in that order. Cleanup is attempted once: a failed removal does not prove that the registration is gone and needs investigation by its owner.
+Run each example with exclusive ownership of its registrations and keep shared
+collections stable during the example. Shared cleanup removes only registrations
+that the setup call confirmed. Examples with a private collection can clear that
+collection during cleanup. Each example rethrows a single failure unchanged,
+including primitive values. If the operation and cleanup both fail, the operation
+failure precedes the cleanup failure in `AggregateError.errors`. If removal
+fails, its owner must check whether the registration is still present.
 
 ### `EXCEPTION_HOOKS`
 
@@ -83,14 +118,14 @@ Register directly when one owner already controls the collection and can remove 
 ```js
 const { EXCEPTION_HOOKS } = require("memory/hooks/exceptions");
 
-const g_unCallbackCountBefore = EXCEPTION_HOOKS.length;
-const g_vecObservedMessages = [];
-const g_OriginalError = new Error("Unable to load command_tools");
-const g_vecErrors = [];
-let g_bCallbackRegistered = false;
+const unCallbackCountBefore = EXCEPTION_HOOKS.length;
+const vecObservedExceptions = [];
+const OriginalError = new Error("Unable to load command_tools");
+const vecErrors = [];
+let bCallbackRegistered = false;
 
 function ObserveException(Exception) {
-	g_vecObservedMessages.push(Exception.Message);
+	vecObservedExceptions.push(Exception);
 }
 
 try {
@@ -99,150 +134,190 @@ try {
 		throw new Error("The exception collection did not retain the callback identity.");
 	}
 
-	g_bCallbackRegistered = true;
+	bCallbackRegistered = true;
 
-	const Exception = EXCEPTION_HOOKS.PrintException(g_OriginalError, { Source: "plugin-load" });
-	if ((Exception.Error !== g_OriginalError) || (Exception.Name !== "Error") || (Exception.Message !== g_OriginalError.message) || (Exception.Source !== "plugin-load")) {
+	const Exception = EXCEPTION_HOOKS.PrintException(OriginalError, { Source: "plugin-load" });
+	if (
+		(Exception.Error !== OriginalError)
+		|| (Exception.Name !== OriginalError.name)
+		|| (Exception.Message !== OriginalError.message)
+		|| (Exception.Stack !== (OriginalError.stack || ""))
+		|| (Exception.Source !== "plugin-load")
+	) {
 		throw new Error("PrintException() did not preserve the local Error record.");
 	}
 
-	if ((g_vecObservedMessages.length !== 1) || (g_vecObservedMessages[0] !== g_OriginalError.message)) {
+	if ((vecObservedExceptions.length !== 1) || (vecObservedExceptions[0] !== Exception)) {
 		throw new Error("The local exception observer received the wrong record.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
-	if (g_bCallbackRegistered) {
+	if (bCallbackRegistered) {
 		try {
-			if ((EXCEPTION_HOOKS.Remove(ObserveException) !== ObserveException) || (EXCEPTION_HOOKS.length !== g_unCallbackCountBefore)) {
+			const RemovedCallback = EXCEPTION_HOOKS.Remove(ObserveException);
+			if ((RemovedCallback !== ObserveException) || (EXCEPTION_HOOKS.length !== unCallbackCountBefore)) {
 				throw new Error("The exception collection did not restore its callback state.");
 			}
 		} catch (CaughtError) {
-			g_vecErrors.push(CaughtError);
+			vecErrors.push(CaughtError);
 		}
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Exception observation and cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Exception observation and cleanup failed.");
 }
 ```
 
 ### `ExceptionHook`
 
-`ExceptionHook` owns one callback registration and removes it through `Dispose()`.
+`ExceptionHook` owns one callback registration. `Call(...vecCallbackArguments)`
+returns the callback's result. `Dispose()` removes and returns the registered
+callback when removal succeeds.
 
 ```js
 const { EXCEPTION_HOOKS, ExceptionHook } = require("memory/hooks/exceptions");
 
-const g_unCallbackCountBefore = EXCEPTION_HOOKS.length;
-const g_vecObservedSources = [];
-const g_vecErrors = [];
+const unCallbackCountBefore = EXCEPTION_HOOKS.length;
+const strManualSource = "manual-dispatch";
+const strExceptionSource = "command:sjs_player";
+const vecObservedSources = [];
+const vecErrors = [];
 
 function ObserveSource(Exception) {
-	g_vecObservedSources.push(Exception.Source);
+	vecObservedSources.push(Exception.Source);
+
+	return Exception.Source;
 }
 
-const g_Observer = new ExceptionHook(ObserveSource);
+const Observer = new ExceptionHook(ObserveSource);
 
 try {
-	if (g_Observer.Call({ Source: "manual-dispatch" }) !== undefined) {
-		throw new Error("ExceptionHook.Call() returned an unexpected callback result.");
-	}
-
-	const Exception = EXCEPTION_HOOKS.PrintException(new TypeError("player index must be an integer"), { Source: "command:sjs_player" });
-	if ((g_Observer.Callback !== ObserveSource) || (g_Observer.ClassInstance !== EXCEPTION_HOOKS) || (EXCEPTION_HOOKS.length !== (g_unCallbackCountBefore + 1))) {
+	if (
+		(Observer.Callback !== ObserveSource)
+		|| (Observer.ClassInstance !== EXCEPTION_HOOKS)
+		|| (EXCEPTION_HOOKS.length !== (unCallbackCountBefore + 1))
+	) {
 		throw new Error("ExceptionHook did not own exactly one default registration.");
 	}
 
-	if ((Exception.Name !== "TypeError") || (g_vecObservedSources.length !== 2) || (g_vecObservedSources[0] !== "manual-dispatch") || (g_vecObservedSources[1] !== "command:sjs_player")) {
+	if (Observer.Call({ Source: strManualSource }) !== strManualSource) {
+		throw new Error("ExceptionHook.Call() returned an unexpected callback result.");
+	}
+
+	const OriginalError = new TypeError("player index must be an integer");
+	const Exception = EXCEPTION_HOOKS.PrintException(OriginalError, { Source: strExceptionSource });
+	if (
+		(Exception.Name !== "TypeError")
+		|| (vecObservedSources.length !== 2)
+		|| (vecObservedSources[0] !== strManualSource)
+		|| (vecObservedSources[1] !== strExceptionSource)
+	) {
 		throw new Error("ExceptionHook did not receive the normalized exception.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
 	try {
-		if ((g_Observer.Dispose() !== ObserveSource) || (EXCEPTION_HOOKS.length !== g_unCallbackCountBefore)) {
+		const RemovedCallback = Observer.Dispose();
+		if ((RemovedCallback !== ObserveSource) || (EXCEPTION_HOOKS.length !== unCallbackCountBefore)) {
 			throw new Error("ExceptionHook did not release its callback.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "ExceptionHook dispatch and cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "ExceptionHook dispatch and cleanup failed.");
 }
 ```
 
 ### `ExceptionHooks`
 
-Create a separate collection when a subsystem needs independent local observers but the same native/logging path.
+Create a separate collection when a subsystem needs its own local observers.
+`PrintException` on that collection uses the same native channel and logger.
 
 ```js
-const { ExceptionHooks } = require("memory/hooks/exceptions");
+const { EXCEPTION_HOOKS, ExceptionHooks } = require("memory/hooks/exceptions");
 
-const g_vecCommandExceptions = new ExceptionHooks();
-const g_vecObservedNames = [];
-const g_vecErrors = [];
+const vecCommandExceptions = new ExceptionHooks();
+const vecObservedNames = [];
+const OriginalError = new RangeError("duration must be non-negative");
+const strExceptionSource = "ban-command";
+const vecErrors = [];
 
 function ObserveName(Exception) {
-	g_vecObservedNames.push(Exception.Name);
+	vecObservedNames.push(Exception.Name);
 }
 
 try {
-	if ((g_vecCommandExceptions.Append(ObserveName) !== ObserveName) || (g_vecCommandExceptions.ClassName !== "ExceptionHooks")) {
+	const RegisteredCallback = vecCommandExceptions.Append(ObserveName);
+	if (
+		(RegisteredCallback !== ObserveName)
+		|| (vecCommandExceptions.ClassName !== "ExceptionHooks")
+		|| EXCEPTION_HOOKS.includes(ObserveName)
+	) {
 		throw new Error("The independent exception collection did not register its observer.");
 	}
 
-	const Exception = g_vecCommandExceptions.PrintException(new RangeError("duration must be non-negative"), { Source: "ban-command" });
-	if ((Exception.Message !== "duration must be non-negative") || (Exception.Source !== "ban-command") || (g_vecObservedNames.length !== 1) || (g_vecObservedNames[0] !== "RangeError")) {
+	const Exception = vecCommandExceptions.PrintException(OriginalError, { Source: strExceptionSource });
+	if (
+		(Exception.Error !== OriginalError)
+		|| (Exception.Message !== OriginalError.message)
+		|| (Exception.Source !== strExceptionSource)
+		|| (vecObservedNames.length !== 1)
+		|| (vecObservedNames[0] !== "RangeError")
+	) {
 		throw new Error("The independent collection did not normalize and dispatch the exception.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
 	try {
-		g_vecCommandExceptions.Clear();
-
-		if (g_vecCommandExceptions.length !== 0) {
+		const ClearResult = vecCommandExceptions.Clear();
+		if ((ClearResult !== undefined) || (vecCommandExceptions.length !== 0)) {
 			throw new Error("The independent exception collection did not clear its observer.");
 		}
 	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+		vecErrors.push(CaughtError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Independent exception dispatch and cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Independent exception dispatch and cleanup failed.");
 }
 ```
 
 ### `Emit`
 
-`Emit(Payload)` sends an existing object through the low-level native channel without normalizing or logging it. The observer receives a decoded JSON copy.
+`Emit(Payload)` serializes a non-null, non-array object as JSON, emits it
+through the native exception channel and returns `undefined`. Observers receive
+decoded copies of the payload. Use `PrintException` when you also need
+normalization, local callbacks or logging.
 
 ```js
 const { Emit, Off, On } = require("memory/hooks/exceptions");
 
-const g_vecObservedPayloads = [];
-const g_vecErrors = [];
-let g_bCallbackRegistered = false;
+const vecObservedPayloads = [];
+const vecErrors = [];
+let bCallbackRegistered = false;
 
 function ObserveNativeException(Payload) {
-	g_vecObservedPayloads.push(Payload);
+	vecObservedPayloads.push(Payload);
 }
 
 try {
@@ -251,7 +326,7 @@ try {
 		throw new Error("The native exception channel did not retain callback identity.");
 	}
 
-	g_bCallbackRegistered = true;
+	bCallbackRegistered = true;
 
 	const Payload = {
 		Name: "Error",
@@ -262,41 +337,48 @@ try {
 		throw new Error("The native exception emitter returned an unexpected value.");
 	}
 
-	if ((g_vecObservedPayloads.length !== 1) || (g_vecObservedPayloads[0] === Payload) || (JSON.stringify(g_vecObservedPayloads[0]) !== JSON.stringify(Payload))) {
+	if (
+		(vecObservedPayloads.length !== 1)
+		|| (vecObservedPayloads[0] === Payload)
+		|| (JSON.stringify(vecObservedPayloads[0]) !== JSON.stringify(Payload))
+	) {
 		throw new Error("The native exception channel did not deliver an independent JSON copy.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
-	if (g_bCallbackRegistered) {
+	if (bCallbackRegistered) {
 		try {
-			if (!Off(ObserveNativeException)) {
+			if (Off(ObserveNativeException) !== true) {
 				throw new Error("The native exception channel did not remove its callback.");
 			}
 		} catch (CaughtError) {
-			g_vecErrors.push(CaughtError);
+			vecErrors.push(CaughtError);
 		}
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Native exception emission and cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Native exception emission and cleanup failed.");
 }
 ```
 
 ### `Off`
 
-`Off(Callback)` removes the exact native-channel callback and returns whether it was registered.
+`Off(Callback)` removes the native-channel registration for that exact
+function. It returns `true` when the native channel confirms removal and
+`false` when the wrapper has no such registration or the channel does not
+confirm removal.
 
 ```js
 const { Off, On } = require("memory/hooks/exceptions");
 
-const g_vecErrors = [];
-let g_bCallbackRegistered = false;
+const vecErrors = [];
+let bCallbackRegistered = false;
 
 function ObserveNativeException() {
 }
@@ -307,119 +389,129 @@ try {
 		throw new Error("The native exception channel did not register the callback.");
 	}
 
-	g_bCallbackRegistered = true;
+	bCallbackRegistered = true;
 
-	const bRemoved = Off(RegisteredCallback);
-	if (bRemoved) {
-		g_bCallbackRegistered = false;
+	if (Off(RegisteredCallback) !== true) {
+		throw new Error("Off() did not remove the registered callback.");
 	}
 
-	if (!bRemoved || (Off(ObserveNativeException) !== false)) {
+	bCallbackRegistered = false;
+
+	if (Off(ObserveNativeException) !== false) {
 		throw new Error("Off() did not report exact callback ownership.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
-	if (g_bCallbackRegistered) {
+	if (bCallbackRegistered) {
 		try {
-			if (!Off(ObserveNativeException)) {
+			if (Off(ObserveNativeException) !== true) {
 				throw new Error("The native exception callback could not be cleaned up after the Off() check.");
 			}
 		} catch (CaughtError) {
-			g_vecErrors.push(CaughtError);
+			vecErrors.push(CaughtError);
 		}
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Native exception removal and cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Native exception removal and cleanup failed.");
 }
 ```
 
 ### `On`
 
-`On(Callback)` returns the registered callback, allowing one local variable to own registration and cleanup.
+`On(Callback)` registers a function that receives a decoded JSON object as
+`Callback(Payload)`. It returns the original function for use with `Off`.
+Invalid callbacks, duplicate registration of the same function and a native
+registration failure throw.
 
 ```js
 const { Emit, Off, On } = require("memory/hooks/exceptions");
 
-let g_unCallbackCount = 0;
-const g_vecErrors = [];
-let g_bObserverRegistered = false;
+const strMessage = "Connection failed";
+const vecErrors = [];
+let unCallbackCount = 0;
+let bObserverRegistered = false;
 
 function ObserveConnectionFailure(Payload) {
-	if ((Payload.Name !== "Error") || (Payload.Message !== "Connection failed")) {
+	if ((Payload.Name !== "Error") || (Payload.Message !== strMessage)) {
 		throw new Error("The native exception channel changed the emitted payload.");
 	}
 
-	g_unCallbackCount += 1;
+	unCallbackCount += 1;
 }
 
 try {
-	const Observer = On(ObserveConnectionFailure);
-	if (Observer !== ObserveConnectionFailure) {
+	const RegisteredCallback = On(ObserveConnectionFailure);
+	if (RegisteredCallback !== ObserveConnectionFailure) {
 		throw new Error("On() did not return the registered callback.");
 	}
 
-	g_bObserverRegistered = true;
+	bObserverRegistered = true;
 
-	if ((Emit({ Name: "Error", Message: "Connection failed" }) !== undefined) || (g_unCallbackCount !== 1)) {
+	const EmitResult = Emit({ Name: "Error", Message: strMessage });
+	if ((EmitResult !== undefined) || (unCallbackCount !== 1)) {
 		throw new Error("The native exception callback was not invoked exactly once.");
 	}
 
-	if (!Off(Observer)) {
+	if (Off(RegisteredCallback) !== true) {
 		throw new Error("The native exception channel did not remove the observer.");
 	}
 
-	g_bObserverRegistered = false;
+	bObserverRegistered = false;
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
-	if (g_bObserverRegistered) {
+	if (bObserverRegistered) {
 		try {
-			if (!Off(ObserveConnectionFailure)) {
+			if (Off(ObserveConnectionFailure) !== true) {
 				throw new Error("The native exception callback could not be removed during cleanup.");
 			}
 		} catch (CaughtError) {
-			g_vecErrors.push(CaughtError);
+			vecErrors.push(CaughtError);
 		}
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Native exception observation and cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Native exception observation and cleanup failed.");
 }
 ```
 
 ### `ExceptionHooks.PrintException`
 
-Set `bCallbacks` to `false` when a diagnostic must still reach the native channel and logger without invoking local observers.
+`PrintException(Value = undefined, Extra = {}, bCallbacks = true)` returns
+the normalized record it passes to local callbacks. Set `bCallbacks` to
+`false` to skip local callbacks while still emitting to the native channel
+and logging the diagnostic.
 
 ```js
 const { EXCEPTION_HOOKS, Off, On } = require("memory/hooks/exceptions");
 
-const g_Cause = new Error("Database transaction rolled back");
-const g_unCallbackCountBefore = EXCEPTION_HOOKS.length;
-const g_vecErrors = [];
-let g_unLocalCallbackCount = 0;
-let g_NativeException = null;
-let g_bLocalObserverRegistered = false;
-let g_bNativeObserverRegistered = false;
+const OriginalError = new Error("Database transaction rolled back");
+const Extra = { Source: "soci", Operation: "save-settings" };
+const unCallbackCountBefore = EXCEPTION_HOOKS.length;
+const vecErrors = [];
+let unLocalCallbackCount = 0;
+let NativeException = null;
+let bLocalObserverRegistered = false;
+let bNativeObserverRegistered = false;
 
 function ObserveLocalException() {
-	g_unLocalCallbackCount += 1;
+	unLocalCallbackCount += 1;
 }
 
 function ObserveNativeException(Payload) {
-	g_NativeException = Payload;
+	NativeException = Payload;
 }
 
 try {
@@ -428,62 +520,84 @@ try {
 		throw new Error("The local exception collection did not register its observer.");
 	}
 
-	g_bLocalObserverRegistered = true;
+	bLocalObserverRegistered = true;
 
 	const RegisteredNativeObserver = On(ObserveNativeException);
 	if (RegisteredNativeObserver !== ObserveNativeException) {
 		throw new Error("The native exception channel did not register its observer.");
 	}
 
-	g_bNativeObserverRegistered = true;
+	bNativeObserverRegistered = true;
 
-	const Exception = EXCEPTION_HOOKS.PrintException(g_Cause, { Source: "soci", Operation: "save-settings" }, false);
-	if ((Exception.Error !== g_Cause) || (Exception.Name !== "Error") || (Exception.Message !== g_Cause.message) || (Exception.Source !== "soci") || (Exception.Operation !== "save-settings")) {
+	const Exception = EXCEPTION_HOOKS.PrintException(OriginalError, Extra, false);
+	if (
+		(Exception.Error !== OriginalError)
+		|| (Exception.Name !== OriginalError.name)
+		|| (Exception.Message !== OriginalError.message)
+		|| (Exception.Source !== Extra.Source)
+		|| (Exception.Operation !== Extra.Operation)
+	) {
 		throw new Error("PrintException() did not return the complete local record.");
 	}
 
-	if ((g_unLocalCallbackCount !== 0) || (g_NativeException === null) || (g_NativeException.Message !== g_Cause.message) || (g_NativeException.Source !== "soci")) {
+	if (
+		(unLocalCallbackCount !== 0)
+		|| (NativeException === null)
+		|| (NativeException === Exception)
+		|| (NativeException.Message !== OriginalError.message)
+		|| (NativeException.Source !== Extra.Source)
+		|| (NativeException.Operation !== Extra.Operation)
+	) {
 		throw new Error("bCallbacks=false did not isolate local dispatch from the native channel.");
 	}
 } catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+	vecErrors.push(CaughtError);
 } finally {
-	if (g_bNativeObserverRegistered) {
+	if (bNativeObserverRegistered) {
 		try {
-			if (!Off(ObserveNativeException)) {
+			if (Off(ObserveNativeException) !== true) {
 				throw new Error("The native exception channel did not remove its observer.");
 			}
 		} catch (CaughtError) {
-			g_vecErrors.push(CaughtError);
+			vecErrors.push(CaughtError);
 		}
 	}
 
-	if (g_bLocalObserverRegistered) {
+	if (bLocalObserverRegistered) {
 		try {
-			if ((EXCEPTION_HOOKS.Remove(ObserveLocalException) !== ObserveLocalException) || (EXCEPTION_HOOKS.length !== g_unCallbackCountBefore)) {
+			const RemovedCallback = EXCEPTION_HOOKS.Remove(ObserveLocalException);
+			if ((RemovedCallback !== ObserveLocalException) || (EXCEPTION_HOOKS.length !== unCallbackCountBefore)) {
 				throw new Error("The local exception collection did not restore its state.");
 			}
 		} catch (CaughtError) {
-			g_vecErrors.push(CaughtError);
+			vecErrors.push(CaughtError);
 		}
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecErrors.length === 1) {
+	throw vecErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Exception reporting and observer cleanup failed.");
+if (vecErrors.length > 1) {
+	throw new AggregateError(vecErrors, "Exception reporting and observer cleanup failed.");
 }
 ```
 
 ## Errors and lifecycle
 
-- `Emit()` requires a non-array object whose `JSON.stringify()` result is a string. Circular records and unsupported top-level values throw before native emission. Native observers require that string to decode to a non-array object; custom `toJSON()` results that decode to null, a primitive or an array are rejected by the observer.
-- `On()` requires a function and rejects duplicate callback identity. `Off()` returns `false` for an absent callback and retains its wrapper when native removal fails, allowing a later retry.
-- `PrintException()` requires a non-array `Extra` object and an exact boolean `bCallbacks` value. Extra fields intentionally override normalized fields because they are merged last, including `Name`, `Message`, `Stack` and `Error`. A JSON-safe `Extra.Error` can replace an unserializable original value, but also replaces it in the returned local record.
-- When reporting succeeds, a local callback failure produces one additional native/logged record with `Source: "exception-callback"`. That report disables local callback dispatch, not the native channel; native observers must avoid recursive reporting.
-- `ExceptionHook.Dispose()` returns its callback and removes it exactly once. A repeated call throws because ownership has already ended.
-- `PrintException()` emits first, invokes a snapshot of local callbacks when enabled, then logs. A later failure does not undo earlier side effects. Process-level failure handlers swallow reporting errors so those errors do not escape the handler; successful logging is not guaranteed.
-- Native callbacks and local decorators belong to the current plugin context. Remove or dispose them explicitly during reloadable component teardown instead of relying on eventual context destruction.
+- `Emit(Payload)` throws before native emission if serialization throws or
+  `JSON.stringify(Payload)` returns `undefined`. If a custom `toJSON()` produces
+  JSON that decodes to `null`, an array or a primitive, the native observer's
+  adapter rejects the decoded value.
+- `Off(Callback)` keeps its wrapper if native removal fails, allowing a retry.
+- A JSON-safe `Extra.Error` can replace an unserializable original value in
+  `PrintException`. The replacement also appears in the returned local record.
+- A native observer may receive a report of a local callback failure. Calling
+  `PrintException` from that observer can reenter the native channel even with
+  `bCallbacks` set to `false`.
+- `ExceptionHook.Dispose()` requires a matching registration in its collection.
+  Calling it again after removing the callback throws while that callback is
+  absent. Release the decorator when its registration ends.
+- Native callbacks and local decorators belong to the current plugin context.
+  Remove or dispose them during reloadable component teardown.

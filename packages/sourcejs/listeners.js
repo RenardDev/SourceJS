@@ -8,8 +8,27 @@ const {
 const { GetModule } = require("internal/runtime");
 
 const g_ListenersRuntime = GetModule("listeners");
+
 const g_ButtonStatus = Object.freeze({ PRESSED: 1, RELEASED: 0 });
 const g_strLifecycleReentrancyErrorMessage = "ListenerManager registrations cannot change during a lifecycle transition.";
+const g_strInvalidListenerArgumentsErrorMessage = "Native listener payload must contain an Arguments array.";
+
+// Matches PlayerCommandEditOperation in the native listener binding.
+const g_PlayerCommandEditOperation = Object.freeze({
+	SET_BUTTONS: 0,
+	ADD_BUTTONS: 1,
+	CLEAR_BUTTONS: 2,
+	SET_VIEW_ANGLES: 3,
+	SET_MOVE: 4,
+	SET_FORWARD_MOVE: 5,
+	SET_SIDE_MOVE: 6,
+	SET_UP_MOVE: 7,
+	SET_IMPULSE: 8,
+	SET_WEAPON_SELECTION: 9,
+	SET_MOUSE_DELTA: 10,
+});
+
+const g_mapTickBridges = new WeakMap();
 
 function EnsureEventName(strEventName) {
 	if ((typeof strEventName !== "string") || (strEventName.length === 0)) {
@@ -56,13 +75,14 @@ function DecodePayload(strPayload) {
 		throw new TypeError("Native listener payload must be valid JSON.", { cause: ErrorValue });
 	}
 
-	if ((DecodedPayload === null) || (typeof DecodedPayload !== "object") || Array.isArray(DecodedPayload) || !Object.hasOwn(DecodedPayload, "Arguments")) {
-		throw new TypeError("Native listener payload must contain an Arguments array.");
+	if ((DecodedPayload === null) || (typeof DecodedPayload !== "object")
+		|| Array.isArray(DecodedPayload) || !Object.hasOwn(DecodedPayload, "Arguments")) {
+		throw new TypeError(g_strInvalidListenerArgumentsErrorMessage);
 	}
 
 	const vecCallbackArguments = DecodedPayload.Arguments;
 	if (!Array.isArray(vecCallbackArguments)) {
-		throw new TypeError("Native listener payload must contain an Arguments array.");
+		throw new TypeError(g_strInvalidListenerArgumentsErrorMessage);
 	}
 
 	for (let unArgumentIndex = 0; unArgumentIndex < vecCallbackArguments.length; ++unArgumentIndex) {
@@ -72,7 +92,8 @@ function DecodePayload(strPayload) {
 		}
 
 		const vecArgumentKeys = Object.keys(Argument);
-		if ((vecArgumentKeys.length !== 1) || (vecArgumentKeys[0] !== "$SourceJSBigInt") || (typeof Argument.$SourceJSBigInt !== "string")) {
+		if ((vecArgumentKeys.length !== 1) || (vecArgumentKeys[0] !== "$SourceJSBigInt")
+			|| (typeof Argument.$SourceJSBigInt !== "string")) {
 			continue;
 		}
 
@@ -92,6 +113,17 @@ function EncodeArguments(vecCallbackArguments) {
 
 function RegisterListener(strEventName, Callback) {
 	return g_ListenersRuntime.AddListener(EnsureEventName(strEventName), EnsureCallback(Callback));
+}
+
+function RegisterManagerBridge(strEventName, Callback) {
+	if ((strEventName === "Tick") && (typeof g_ListenersRuntime.AddTickBridge === "function")) {
+		const TickCallback = g_mapTickBridges.get(Callback);
+		if (TickCallback) {
+			return g_ListenersRuntime.AddTickBridge(Callback, TickCallback);
+		}
+	}
+
+	return RegisterListener(strEventName, Callback);
 }
 
 function UnregisterListener(strEventName, Callback) {
@@ -127,6 +159,7 @@ class ListenerManager {
 		}
 
 		let bAutomaticBridgeEnabled = true;
+
 		if (Object.hasOwn(ManagerOptions, "AutoBridge")) {
 			bAutomaticBridgeEnabled = ManagerOptions.AutoBridge;
 			if (typeof bAutomaticBridgeEnabled !== "boolean") {
@@ -144,6 +177,7 @@ class ListenerManager {
 
 			return this.NotifyListeners(...DecodePayload(strPayload));
 		};
+
 		this.Initialized = false;
 		this.#m_bLifecycleTransitionActive = false;
 	}
@@ -196,7 +230,7 @@ class ListenerManager {
 				}
 
 				if (bAutomaticBridgeEnabled) {
-					if (!RegisterListener(strManagerEventName, ManagerRuntimeCallback)) {
+					if (!RegisterManagerBridge(strManagerEventName, ManagerRuntimeCallback)) {
 						throw new Error("ListenerManager runtime bridge registration was rejected.");
 					}
 
@@ -206,6 +240,7 @@ class ListenerManager {
 				setListenerCallbacks.add(ListenerCallback);
 			} catch (RegistrationError) {
 				const vecCleanupErrors = [];
+
 				if (bBridgeRegistered) {
 					try {
 						// User code may already have removed the bridge; an absent match needs no further rollback.
@@ -260,7 +295,6 @@ class ListenerManager {
 					const FinalizationCallback = this.FinalizeListenerManager;
 					const strManagerEventName = this.EventName;
 					const ManagerRuntimeCallback = this.RuntimeCallback;
-					let bBridgeRemoved = false;
 
 					if (typeof bAutomaticBridgeEnabled !== "boolean") {
 						throw new TypeError("ListenerManager AutoBridge must be a boolean.");
@@ -269,6 +303,8 @@ class ListenerManager {
 					if ((FinalizationCallback !== undefined) && (typeof FinalizationCallback !== "function")) {
 						throw new TypeError("ListenerManager FinalizeListenerManager must be a function or undefined.");
 					}
+
+					let bBridgeRemoved = false;
 
 					if (bAutomaticBridgeEnabled) {
 						// No matching bridge is harmless here; manager resources must still be finalized.
@@ -282,9 +318,10 @@ class ListenerManager {
 						}
 					} catch (FinalizationError) {
 						const vecCleanupErrors = [];
+
 						if (bBridgeRemoved) {
 							try {
-								if (!RegisterListener(strManagerEventName, ManagerRuntimeCallback)) {
+								if (!RegisterManagerBridge(strManagerEventName, ManagerRuntimeCallback)) {
 									throw new Error("ListenerManager runtime bridge restoration was rejected.");
 								}
 							} catch (CleanupError) {
@@ -416,6 +453,169 @@ class EntityOutputListenerManager extends ListenerManager {
 	}
 }
 
+class ConVarChangedListenerManager extends ListenerManager {
+	NotifyListeners(...vecArguments) {
+		const VariableOrName = vecArguments[0];
+		if (typeof VariableOrName !== "string") {
+			return super.NotifyListeners(...vecArguments);
+		}
+
+		// Native delivery carries only the name; resolve the live wrapper in this context.
+		const ConVar = GetModule("cvars").FindConVar(VariableOrName);
+		if (ConVar.Exists !== true) {
+			return 0;
+		}
+
+		vecArguments[0] = ConVar;
+
+		return super.NotifyListeners(...vecArguments);
+	}
+}
+
+function FreezePlayerCommandSnapshot(UserCommand) {
+	if (UserCommand && (typeof UserCommand === "object")) {
+		Object.freeze(UserCommand.ViewAngles);
+		Object.freeze(UserCommand);
+	}
+
+	return UserCommand;
+}
+
+function NormalizePlayerCommandButtonMask(nMask) {
+	const nMinimumButtonMask = -0x80000000;
+	const unMaximumButtonMask = 0xFFFFFFFF;
+
+	if (!Number.isInteger(nMask) || (nMask < nMinimumButtonMask) || (nMask > unMaximumButtonMask)) {
+		throw new RangeError("CommandEdit button masks must be 32-bit integers.");
+	}
+
+	return nMask >>> 0;
+}
+
+class CommandEdit {
+	constructor(State) {
+		this.#m_State = State;
+		Object.freeze(this);
+	}
+
+	SetButtons(nMask) {
+		this.#Apply(g_PlayerCommandEditOperation.SET_BUTTONS, NormalizePlayerCommandButtonMask(nMask));
+	}
+
+	AddButtons(nMask) {
+		this.#Apply(g_PlayerCommandEditOperation.ADD_BUTTONS, NormalizePlayerCommandButtonMask(nMask));
+	}
+
+	ClearButtons(nMask) {
+		this.#Apply(g_PlayerCommandEditOperation.CLEAR_BUTTONS, NormalizePlayerCommandButtonMask(nMask));
+	}
+
+	SetViewAngles(Angles) {
+		this.#Apply(g_PlayerCommandEditOperation.SET_VIEW_ANGLES, Angles?.Pitch, Angles?.Yaw, Angles?.Roll);
+	}
+
+	SetMove(flForwardMove, flSideMove, flUpMove) {
+		this.#Apply(g_PlayerCommandEditOperation.SET_MOVE, flForwardMove, flSideMove, flUpMove);
+	}
+
+	SetForwardMove(flForwardMove) {
+		this.#Apply(g_PlayerCommandEditOperation.SET_FORWARD_MOVE, flForwardMove);
+	}
+
+	SetSideMove(flSideMove) {
+		this.#Apply(g_PlayerCommandEditOperation.SET_SIDE_MOVE, flSideMove);
+	}
+
+	SetUpMove(flUpMove) {
+		this.#Apply(g_PlayerCommandEditOperation.SET_UP_MOVE, flUpMove);
+	}
+
+	SetImpulse(unImpulse) {
+		this.#Apply(g_PlayerCommandEditOperation.SET_IMPULSE, unImpulse);
+	}
+
+	SetWeaponSelection(unWeaponSelect, unWeaponSubtype = 0) {
+		this.#Apply(g_PlayerCommandEditOperation.SET_WEAPON_SELECTION, unWeaponSelect, unWeaponSubtype);
+	}
+
+	SetMouseDelta(nMouseDeltaX, nMouseDeltaY) {
+		this.#Apply(g_PlayerCommandEditOperation.SET_MOUSE_DELTA, nMouseDeltaX, nMouseDeltaY);
+	}
+
+	GetSnapshot() {
+		return FreezePlayerCommandSnapshot(g_ListenersRuntime.ReadPlayerCommandEdit(this.#RequireActiveToken()));
+	}
+
+	#RequireActiveToken() {
+		if (!this.#m_State.Active) {
+			throw new Error("CommandEdit is no longer active.");
+		}
+
+		return this.#m_State.Token;
+	}
+
+	#Apply(unOperation, ...vecValues) {
+		g_ListenersRuntime.ApplyPlayerCommandEdit(this.#RequireActiveToken(), unOperation, ...vecValues);
+	}
+
+	#m_State;
+}
+
+class PlayerCommandListenerManager extends ListenerManager {
+	NotifyListeners(...vecArguments) {
+		const PlayerOrIndex = vecArguments[0];
+		if (typeof PlayerOrIndex !== "number") {
+			return super.NotifyListeners(...vecArguments);
+		}
+
+		const Player = GetModule("players").GetPlayer(PlayerOrIndex);
+		if (!Player?.Connected) {
+			return 0;
+		}
+
+		const UserCommand = FreezePlayerCommandSnapshot(vecArguments[1]);
+		const unEditToken = vecArguments[2];
+		if ((this.EventName !== "PlayerRunCommand") || (typeof unEditToken !== "bigint")
+			|| (typeof g_ListenersRuntime.ApplyPlayerCommandEdit !== "function")
+			|| (typeof g_ListenersRuntime.ReadPlayerCommandEdit !== "function")) {
+			return super.NotifyListeners(Player, UserCommand);
+		}
+
+		let unCallbackCount = 0;
+		for (const ListenerCallback of [...this.ListenerCallbacks]) {
+			const State = { Active: true, Token: unEditToken };
+			try {
+				ListenerCallback(Player, UserCommand, new CommandEdit(State));
+				++unCallbackCount;
+			} finally {
+				State.Active = false;
+			}
+		}
+
+		return unCallbackCount;
+	}
+}
+
+class EntityLifecycleListenerManager extends ListenerManager {
+	NotifyListeners(...vecArguments) {
+		const [IndexOrEntity, unAddress, strClassName, nEncodedHandle] = vecArguments;
+		if ((typeof IndexOrEntity !== "number") || (typeof unAddress !== "bigint")
+			|| (typeof strClassName !== "string") || !Number.isInteger(nEncodedHandle)) {
+			return super.NotifyListeners(...vecArguments);
+		}
+
+		const Entity = Object.freeze({
+			Address: unAddress,
+			ClassName: strClassName,
+			Handle: nEncodedHandle >>> 0,
+			Index: IndexOrEntity,
+			Networked: IndexOrEntity >= 0,
+		});
+
+		return super.NotifyListeners(Entity);
+	}
+}
+
 const g_ClientActiveManager = new ListenerManager("ClientActive");
 const g_ClientConnectManager = new ListenerManager("ClientConnect");
 const g_ClientDisconnectManager = new ListenerManager("ClientDisconnect");
@@ -423,31 +623,26 @@ const g_ClientFullyConnectManager = new ListenerManager("ClientFullyConnect");
 const g_ClientPutInServerManager = new ListenerManager("ClientPutInServer");
 const g_ClientSettingsChangedManager = new ListenerManager("ClientSettingsChanged");
 const g_CombinerPrecacheManager = new ListenerManager("CombinerPreCache");
-const g_ConVarChangedManager = new ListenerManager("ConVarChanged");
+const g_ConVarChangedManager = new ConVarChangedListenerManager("ConVarChanged");
 const g_DataLoadedManager = new ListenerManager("DataLoaded");
 const g_DataUnloadedManager = new ListenerManager("DataUnloaded");
 const g_EdictAllocatedManager = new ListenerManager("EdictAllocated");
 const g_EdictFreedManager = new ListenerManager("EdictFreed");
-const g_EntityCreatedManager = new ListenerManager("EntityCreated");
-const g_NetworkedEntityCreatedManager = new ListenerManager("NetworkedEntityCreated");
-const g_EntityDeletedManager = new ListenerManager("EntityDeleted");
-const g_NetworkedEntityDeletedManager = new ListenerManager("NetworkedEntityDeleted");
-const g_EntityCollisionManager = new ListenerManager("EntityCollision");
-const g_EntityTransmitManager = new ListenerManager("EntityTransmit");
+const g_EntityCreatedManager = new EntityLifecycleListenerManager("EntityCreated");
+const g_NetworkedEntityCreatedManager = new EntityLifecycleListenerManager("NetworkedEntityCreated");
+const g_EntityDeletedManager = new EntityLifecycleListenerManager("EntityDeleted");
+const g_NetworkedEntityDeletedManager = new EntityLifecycleListenerManager("NetworkedEntityDeleted");
 const g_EntityOutputManager = new EntityOutputListenerManager();
-const g_EntityPreSpawnedManager = new ListenerManager("EntityPreSpawned");
-const g_NetworkedEntityPreSpawnedManager = new ListenerManager("NetworkedEntityPreSpawned");
-const g_EntitySpawnedManager = new ListenerManager("EntitySpawned");
-const g_NetworkedEntitySpawnedManager = new ListenerManager("NetworkedEntitySpawned");
+const g_EntityPreSpawnedManager = new EntityLifecycleListenerManager("EntityPreSpawned");
+const g_NetworkedEntityPreSpawnedManager = new EntityLifecycleListenerManager("NetworkedEntityPreSpawned");
+const g_EntitySpawnedManager = new EntityLifecycleListenerManager("EntitySpawned");
+const g_NetworkedEntitySpawnedManager = new EntityLifecycleListenerManager("NetworkedEntitySpawned");
 const g_LevelInitManager = new ListenerManager("LevelInit");
 const g_LevelShutdownManager = new ListenerManager("LevelShutdown");
 const g_LevelEndManager = new ListenerManager("LevelEnd");
 const g_NetworkIDValidatedManager = new ListenerManager("NetworkIDValidated");
-const g_ButtonStateChangedManager = new ListenerManager("ButtonStateChanged");
-const g_PlayerCollisionManager = new ListenerManager("PlayerCollision");
-const g_PlayerTransmitManager = new ListenerManager("PlayerTransmit");
-const g_PlayerRunCommandManager = new ListenerManager("PlayerRunCommand");
-const g_PlayerPostRunCommandManager = new ListenerManager("PlayerPostRunCommand");
+const g_PlayerRunCommandManager = new PlayerCommandListenerManager("PlayerRunCommand");
+const g_PlayerPostRunCommandManager = new PlayerCommandListenerManager("PlayerPostRunCommand");
 const g_PluginLoadedManager = new ListenerManager("PluginLoaded");
 const g_PluginLoadingManager = new ListenerManager("PluginLoading");
 const g_PluginUnloadedManager = new ListenerManager("PluginUnloaded");
@@ -457,6 +652,72 @@ const g_ServerActivateManager = new ListenerManager("ServerActivate");
 const g_TickManager = new ListenerManager("Tick");
 const g_VersionUpdateManager = new ListenerManager("VersionUpdate");
 const g_ServerOutputManager = new ListenerManager("ServerOutput");
+
+const g_mapMCPListenerManagers = new Map([
+	["ClientActive", g_ClientActiveManager],
+	["ClientConnect", g_ClientConnectManager],
+	["ClientDisconnect", g_ClientDisconnectManager],
+	["ClientFullyConnect", g_ClientFullyConnectManager],
+	["ClientPutInServer", g_ClientPutInServerManager],
+	["ClientSettingsChanged", g_ClientSettingsChangedManager],
+	["CombinerPreCache", g_CombinerPrecacheManager],
+	["ConVarChanged", g_ConVarChangedManager],
+	["DataLoaded", g_DataLoadedManager],
+	["DataUnloaded", g_DataUnloadedManager],
+	["EdictAllocated", g_EdictAllocatedManager],
+	["EdictFreed", g_EdictFreedManager],
+	["EntityCreated", g_EntityCreatedManager],
+	["NetworkedEntityCreated", g_NetworkedEntityCreatedManager],
+	["EntityDeleted", g_EntityDeletedManager],
+	["NetworkedEntityDeleted", g_NetworkedEntityDeletedManager],
+	["EntityPreSpawned", g_EntityPreSpawnedManager],
+	["NetworkedEntityPreSpawned", g_NetworkedEntityPreSpawnedManager],
+	["EntitySpawned", g_EntitySpawnedManager],
+	["NetworkedEntitySpawned", g_NetworkedEntitySpawnedManager],
+	["LevelInit", g_LevelInitManager],
+	["LevelShutdown", g_LevelShutdownManager],
+	["LevelEnd", g_LevelEndManager],
+	["NetworkIDValidated", g_NetworkIDValidatedManager],
+	["PluginLoaded", g_PluginLoadedManager],
+	["PluginLoading", g_PluginLoadingManager],
+	["PluginUnloaded", g_PluginUnloadedManager],
+	["PluginUnloading", g_PluginUnloadingManager],
+	["QueryCVarValueFinished", g_QueryCVarValueFinishedManager],
+	["ServerActivate", g_ServerActivateManager],
+	["Tick", g_TickManager],
+	["VersionUpdate", g_VersionUpdateManager],
+	["ServerOutput", g_ServerOutputManager],
+]);
+
+const g_strMCPListenerIDPrefix = "event:";
+
+function ListMCPListenerRecordsJSON() {
+	return Array.from(g_mapMCPListenerManagers, ([strEventName, ListenerManagerValue]) => ({
+		listener_id: g_strMCPListenerIDPrefix + strEventName,
+		topic: strEventName,
+		count: ListenerManagerValue.ListenerCount,
+		initialized: ListenerManagerValue.Initialized,
+	}));
+}
+
+function RemoveMCPListenerJSON(strListenerID) {
+	if ((typeof strListenerID !== "string") || !strListenerID.startsWith(g_strMCPListenerIDPrefix)) {
+		throw new TypeError("Listener id must use the event:<name> format.");
+	}
+
+	const strEventName = strListenerID.slice(g_strMCPListenerIDPrefix.length);
+	const ListenerManagerValue = g_mapMCPListenerManagers.get(strEventName);
+	if (!ListenerManagerValue) {
+		return false;
+	}
+
+	ListenerManagerValue.ClearListeners();
+
+	return true;
+}
+
+// A replacement RuntimeCallback remains a raw bridge, including for native ticks.
+g_mapTickBridges.set(g_TickManager.RuntimeCallback, () => (g_TickManager.EventName === "Tick") ? g_TickManager.NotifyListeners() : 0);
 
 function CreateListenerDecoratorFactory(ListenerManagerValue) {
 	return (ListenerCallback) => new ListenerManagerDecorator(ListenerManagerValue, ListenerCallback);
@@ -469,6 +730,7 @@ function GetButtonCombinationStatus(nPreviousButtons, nCurrentButtons, nButtonCo
 
 	const bPreviousCombinationActive = (nPreviousButtons & nButtonCombination) === nButtonCombination;
 	const bCurrentCombinationActive = (nCurrentButtons & nButtonCombination) === nButtonCombination;
+
 	if (!bPreviousCombinationActive && bCurrentCombinationActive) {
 		return g_ButtonStatus.PRESSED;
 	}
@@ -481,11 +743,13 @@ function GetButtonCombinationStatus(nPreviousButtons, nCurrentButtons, nButtonCo
 }
 
 function CreateClientConnectContext(nClientIndex, strClientName, strNetworkAddress, unMaximumRejectLength) {
-	if (!Number.isSafeInteger(nClientIndex) || (typeof strClientName !== "string") || (typeof strNetworkAddress !== "string") || !Number.isSafeInteger(unMaximumRejectLength) || (unMaximumRejectLength < 0)) {
+	if (!Number.isSafeInteger(nClientIndex)
+		|| (typeof strClientName !== "string") || (typeof strNetworkAddress !== "string")
+		|| !Number.isSafeInteger(unMaximumRejectLength) || (unMaximumRejectLength < 0)) {
 		throw new TypeError("Client connect values are invalid.");
 	}
 
-	const ClientConnectContext = {
+	return {
 		Allowed: true,
 		ClientIndex: nClientIndex,
 		MaximumRejectLength: unMaximumRejectLength,
@@ -509,8 +773,6 @@ function CreateClientConnectContext(nClientIndex, strClientName, strNetworkAddre
 			return false;
 		},
 	};
-
-	return ClientConnectContext;
 }
 
 function ApplyClientConnectResult(ClientConnectContext, CallbackResult) {
@@ -566,16 +828,19 @@ function NotifyClientConnect(...vecCallbackArguments) {
 	return (strRejectionMessage.length === 0) ? false : strRejectionMessage;
 }
 
+const g_unBlockServerOutput = 0;
+const g_unContinueServerOutput = 1;
+
 function NotifyServerOutput(...vecCallbackArguments) {
 	let bOutputBlocked = false;
 	for (const ListenerCallback of [...g_ServerOutputManager.ListenerCallbacks]) {
 		const OutputAction = ListenerCallback(...vecCallbackArguments);
-		if ((OutputAction === 0) || (OutputAction === false)) {
+		if ((OutputAction === g_unBlockServerOutput) || (OutputAction === false)) {
 			bOutputBlocked = true;
 		}
 	}
 
-	return bOutputBlocked ? 0 : 1;
+	return bOutputBlocked ? g_unBlockServerOutput : g_unContinueServerOutput;
 }
 
 g_ClientConnectManager.RuntimeCallback = (strEmittedEventName, strPayload) => {
@@ -588,7 +853,7 @@ g_ClientConnectManager.RuntimeCallback = (strEmittedEventName, strPayload) => {
 
 g_ServerOutputManager.RuntimeCallback = (strEmittedEventName, strPayload) => {
 	if (strEmittedEventName !== g_ServerOutputManager.EventName) {
-		return 1;
+		return g_unContinueServerOutput;
 	}
 
 	return NotifyServerOutput(...DecodePayload(strPayload));
@@ -610,8 +875,6 @@ const g_RegisterEntityCreatedListener = CreateListenerDecoratorFactory(g_EntityC
 const g_RegisterNetworkedEntityCreatedListener = CreateListenerDecoratorFactory(g_NetworkedEntityCreatedManager);
 const g_RegisterEntityDeletedListener = CreateListenerDecoratorFactory(g_EntityDeletedManager);
 const g_RegisterNetworkedEntityDeletedListener = CreateListenerDecoratorFactory(g_NetworkedEntityDeletedManager);
-const g_RegisterEntityCollisionListener = CreateListenerDecoratorFactory(g_EntityCollisionManager);
-const g_RegisterEntityTransmitListener = CreateListenerDecoratorFactory(g_EntityTransmitManager);
 const g_RegisterEntityOutputListener = CreateListenerDecoratorFactory(g_EntityOutputManager);
 const g_RegisterEntityPreSpawnedListener = CreateListenerDecoratorFactory(g_EntityPreSpawnedManager);
 const g_RegisterNetworkedEntityPreSpawnedListener = CreateListenerDecoratorFactory(g_NetworkedEntityPreSpawnedManager);
@@ -621,9 +884,6 @@ const g_RegisterLevelInitListener = CreateListenerDecoratorFactory(g_LevelInitMa
 const g_RegisterLevelShutdownListener = CreateListenerDecoratorFactory(g_LevelShutdownManager);
 const g_RegisterLevelEndListener = CreateListenerDecoratorFactory(g_LevelEndManager);
 const g_RegisterNetworkIDValidatedListener = CreateListenerDecoratorFactory(g_NetworkIDValidatedManager);
-const g_RegisterButtonStateChangedListener = CreateListenerDecoratorFactory(g_ButtonStateChangedManager);
-const g_RegisterPlayerCollisionListener = CreateListenerDecoratorFactory(g_PlayerCollisionManager);
-const g_RegisterPlayerTransmitListener = CreateListenerDecoratorFactory(g_PlayerTransmitManager);
 const g_RegisterPlayerRunCommandListener = CreateListenerDecoratorFactory(g_PlayerRunCommandManager);
 const g_RegisterPlayerPostRunCommandListener = CreateListenerDecoratorFactory(g_PlayerPostRunCommandManager);
 const g_RegisterPluginLoadedListener = CreateListenerDecoratorFactory(g_PluginLoadedManager);
@@ -645,10 +905,10 @@ module.exports = {
 	UnregisterListener,
 	EmitListenerEvent,
 	GetListenerCount,
+	ListMCPListenerRecordsJSON,
+	RemoveMCPListenerJSON,
 	GetButtonCombinationStatus,
-	get ButtonStateChangedManager() {
-		return g_ButtonStateChangedManager;
-	},
+
 	get ClientActiveManager() {
 		return g_ClientActiveManager;
 	},
@@ -685,9 +945,6 @@ module.exports = {
 	get EdictFreedManager() {
 		return g_EdictFreedManager;
 	},
-	get EntityCollisionManager() {
-		return g_EntityCollisionManager;
-	},
 	get EntityCreatedManager() {
 		return g_EntityCreatedManager;
 	},
@@ -702,9 +959,6 @@ module.exports = {
 	},
 	get EntitySpawnedManager() {
 		return g_EntitySpawnedManager;
-	},
-	get EntityTransmitManager() {
-		return g_EntityTransmitManager;
 	},
 	get LevelEndManager() {
 		return g_LevelEndManager;
@@ -730,17 +984,11 @@ module.exports = {
 	get NetworkedEntitySpawnedManager() {
 		return g_NetworkedEntitySpawnedManager;
 	},
-	get PlayerCollisionManager() {
-		return g_PlayerCollisionManager;
-	},
 	get PlayerPostRunCommandManager() {
 		return g_PlayerPostRunCommandManager;
 	},
 	get PlayerRunCommandManager() {
 		return g_PlayerRunCommandManager;
-	},
-	get PlayerTransmitManager() {
-		return g_PlayerTransmitManager;
 	},
 	get PluginLoadedManager() {
 		return g_PluginLoadedManager;
@@ -769,7 +1017,7 @@ module.exports = {
 	get VersionUpdateManager() {
 		return g_VersionUpdateManager;
 	},
-	RegisterButtonStateChangedListener: g_RegisterButtonStateChangedListener,
+
 	RegisterClientActiveListener: g_RegisterClientActiveListener,
 	RegisterClientConnectListener: g_RegisterClientConnectListener,
 	RegisterClientDisconnectListener: g_RegisterClientDisconnectListener,
@@ -782,13 +1030,11 @@ module.exports = {
 	RegisterDataUnloadedListener: g_RegisterDataUnloadedListener,
 	RegisterEdictAllocatedListener: g_RegisterEdictAllocatedListener,
 	RegisterEdictFreedListener: g_RegisterEdictFreedListener,
-	RegisterEntityCollisionListener: g_RegisterEntityCollisionListener,
 	RegisterEntityCreatedListener: g_RegisterEntityCreatedListener,
 	RegisterEntityDeletedListener: g_RegisterEntityDeletedListener,
 	RegisterEntityOutputListener: g_RegisterEntityOutputListener,
 	RegisterEntityPreSpawnedListener: g_RegisterEntityPreSpawnedListener,
 	RegisterEntitySpawnedListener: g_RegisterEntitySpawnedListener,
-	RegisterEntityTransmitListener: g_RegisterEntityTransmitListener,
 	RegisterLevelEndListener: g_RegisterLevelEndListener,
 	RegisterLevelInitListener: g_RegisterLevelInitListener,
 	RegisterLevelShutdownListener: g_RegisterLevelShutdownListener,
@@ -797,10 +1043,8 @@ module.exports = {
 	RegisterNetworkedEntityDeletedListener: g_RegisterNetworkedEntityDeletedListener,
 	RegisterNetworkedEntityPreSpawnedListener: g_RegisterNetworkedEntityPreSpawnedListener,
 	RegisterNetworkedEntitySpawnedListener: g_RegisterNetworkedEntitySpawnedListener,
-	RegisterPlayerCollisionListener: g_RegisterPlayerCollisionListener,
 	RegisterPlayerPostRunCommandListener: g_RegisterPlayerPostRunCommandListener,
 	RegisterPlayerRunCommandListener: g_RegisterPlayerRunCommandListener,
-	RegisterPlayerTransmitListener: g_RegisterPlayerTransmitListener,
 	RegisterPluginLoadedListener: g_RegisterPluginLoadedListener,
 	RegisterPluginLoadingListener: g_RegisterPluginLoadingListener,
 	RegisterPluginUnloadedListener: g_RegisterPluginUnloadedListener,

@@ -1,9 +1,11 @@
 "use strict";
 
 const { GetModule } = require("internal/runtime");
+const { VersionUpdateManager } = require("listeners");
 
 const g_unDefaultTimeout = 3000;
 const g_strLatestReleaseURL = "https://api.github.com/repos/RenardDev/SourceJS/releases/latest";
+const g_strLatestReleaseRedirectURL = "https://github.com/RenardDev/SourceJS/releases/latest";
 const g_strReleasePageBaseURL = "https://github.com/RenardDev/SourceJS/releases/tag/";
 
 const g_UpdateRuntime = GetModule("core/update");
@@ -86,6 +88,7 @@ function FetchJSON(strRequestURL, Options, Callback) {
 		Timeout: unRequestTimeout,
 		URL: strValidatedRequestURL,
 	};
+
 	if (Object.hasOwn(Options, "Blocking")) {
 		HTTPRequestOptions.Blocking = Options.Blocking;
 	}
@@ -104,7 +107,9 @@ function FetchJSON(strRequestURL, Options, Callback) {
 		}
 
 		if (!HTTPResponse.OK) {
-			Callback(new Error(`HTTP ${unHTTPStatusCode} while fetching ${strValidatedRequestURL}`));
+			const StatusError = new Error(`HTTP ${unHTTPStatusCode} while fetching ${strValidatedRequestURL}`);
+			StatusError.HTTPStatusCode = unHTTPStatusCode;
+			Callback(StatusError);
 			return;
 		}
 
@@ -176,9 +181,14 @@ function GetCurrentBuild() {
 		throw new TypeError("Native core/update GetCurrentBuild() must return a build object.");
 	}
 
+	const strGitCommit = NativeBuild.GitCommit;
+	if (typeof strGitCommit !== "string") {
+		throw new TypeError("Current build Git commit must be a string.");
+	}
+
 	return {
 		Architecture: RequireNonEmptyString(NativeBuild.Architecture, "Current build architecture"),
-		GitCommit: RequireNonEmptyString(NativeBuild.GitCommit, "Current build Git commit"),
+		GitCommit: strGitCommit,
 		Platform: RequireNonEmptyString(NativeBuild.Platform, "Current build platform"),
 		SDKBranch: RequireNonEmptyString(NativeBuild.SDKBranch, "Current build SDK branch"),
 		Version: RequireNonEmptyString(NativeBuild.Version, "Current build version"),
@@ -202,6 +212,7 @@ function GetBuildDownloadURL(Options, Callback) {
 	const unRequestTimeout = RequireTimeout(Options.Timeout ?? g_unDefaultTimeout);
 	const strExpectedArtifactName = `sourcejs-${strPlatformToken}-${strNormalizedSDKBranch}-${strArchitectureToken}`;
 	const ArtifactRequestOptions = { Timeout: unRequestTimeout };
+
 	if (Object.hasOwn(Options, "Blocking")) {
 		ArtifactRequestOptions.Blocking = Options.Blocking;
 	}
@@ -255,9 +266,9 @@ function ReadStableVersion(strVersion) {
 }
 
 function IsStableVersionNewer(vecReleaseVersion, vecCurrentVersion) {
-	for (let unIndex = 0; unIndex < vecReleaseVersion.length; unIndex += 1) {
-		const strReleasePart = vecReleaseVersion[unIndex];
-		const strCurrentPart = vecCurrentVersion[unIndex];
+	for (let unPartIndex = 0; unPartIndex < vecReleaseVersion.length; ++unPartIndex) {
+		const strReleasePart = vecReleaseVersion[unPartIndex];
+		const strCurrentPart = vecCurrentVersion[unPartIndex];
 		if (strReleasePart.length !== strCurrentPart.length) {
 			return strReleasePart.length > strCurrentPart.length;
 		}
@@ -270,6 +281,62 @@ function IsStableVersionNewer(vecReleaseVersion, vecCurrentVersion) {
 	return false;
 }
 
+function FetchLatestReleaseTagFromRedirect(Options, Callback) {
+	const HTTPRequestOptions = {
+		FollowRedirects: false,
+		Headers: { "User-Agent": "SourceJS" },
+		Timeout: RequireTimeout(Options.Timeout ?? g_unDefaultTimeout),
+		URL: g_strLatestReleaseRedirectURL,
+	};
+
+	if (Object.hasOwn(Options, "Blocking")) {
+		HTTPRequestOptions.Blocking = Options.Blocking;
+	}
+
+	g_CPRRuntime.Head(HTTPRequestOptions, (RequestError, HTTPResponse) => {
+		if (RequestError) {
+			Callback(RequestError);
+			return;
+		}
+
+		const vecRedirectStatusCodes = [301, 302, 303, 307, 308];
+		if (HTTPResponse.Error || !vecRedirectStatusCodes.includes(HTTPResponse.StatusCode)) {
+			Callback(new Error(`GitHub latest release redirect failed: ${HTTPResponse.Error || `HTTP ${HTTPResponse.StatusCode}`}.`));
+			return;
+		}
+
+		const strLocationURL = Object.entries(HTTPResponse.Headers).find(([strHeaderName]) => strHeaderName.toLowerCase() === "location")?.[1];
+		if ((typeof strLocationURL !== "string") || !strLocationURL.startsWith(g_strReleasePageBaseURL)) {
+			Callback(new Error("GitHub latest release redirect did not target a SourceJS release."));
+			return;
+		}
+
+		let strReleaseTagName = "";
+		try {
+			strReleaseTagName = decodeURIComponent(strLocationURL.slice(g_strReleasePageBaseURL.length));
+		} catch (DecodeError) {
+			Callback(DecodeError);
+			return;
+		}
+
+		Callback(null, { tag_name: strReleaseTagName });
+	});
+}
+
+function FetchReleaseForVersionCheck(Options, Callback) {
+	const unHTTPForbiddenStatusCode = 403;
+	const unHTTPTooManyRequestsStatusCode = 429;
+
+	GetLatestRelease(Options, (RequestError, GitHubRelease) => {
+		if ((RequestError?.HTTPStatusCode === unHTTPForbiddenStatusCode) || (RequestError?.HTTPStatusCode === unHTTPTooManyRequestsStatusCode)) {
+			FetchLatestReleaseTagFromRedirect(Options, Callback);
+			return;
+		}
+
+		Callback(RequestError, GitHubRelease);
+	});
+}
+
 function FindAvailableUpdate(Options, Callback) {
 	if ((Options === null) || (typeof Options !== "object") || Array.isArray(Options)) {
 		throw new TypeError("Update version-check options must be an object.");
@@ -279,7 +346,7 @@ function FindAvailableUpdate(Options, Callback) {
 		throw new TypeError("Update request callback must be a function.");
 	}
 
-	GetLatestRelease(Options, (RequestError, GitHubRelease) => {
+	FetchReleaseForVersionCheck(Options, (RequestError, GitHubRelease) => {
 		if (RequestError) {
 			Callback(RequestError);
 			return;
@@ -343,7 +410,7 @@ function AnnounceAvailableUpdate() {
 	const { LogInfo, LogWarning } = GetModule("loggers");
 	FindAvailableUpdate({ Blocking: false }, (RequestError, AvailableUpdate) => {
 		if (RequestError) {
-			LogWarning("SourceJS update check could not read a comparable published release.");
+			LogWarning(`SourceJS update check failed: ${RequestError.message}`);
 			return;
 		}
 
@@ -358,6 +425,8 @@ function AnnounceAvailableUpdate() {
 		LogInfo(`Release: ${AvailableUpdate.ReleaseURL}`);
 		LogInfo("Install manually with the server stopped. No SourceJS package was downloaded or installed.");
 		LogInfo("================================================================");
+
+		VersionUpdateManager.EmitListenerEvent(CurrentBuild.Version, AvailableUpdate.ReleaseVersion);
 	});
 }
 

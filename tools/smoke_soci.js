@@ -855,8 +855,10 @@ const g_vecRegisteredExports = [...g_vecRegistrationMatch[0].matchAll(/SetFuncti
 g_Assert.deepEqual(g_vecRegisteredExports, g_vecExpectedExports, "exact native soci exports");
 g_Assert.match(g_strModuleBindings, /soci::register_factory_sqlite3\(\);/, "SQLite3 backend registration");
 g_Assert.match(g_strModuleBindings, /soci::register_factory_mysql\(\);/, "MySQL backend registration");
-g_Assert.match(g_strModuleBindings, /m_strPluginName != strPluginName/, "SOCI handles are plugin-owned");
-g_Assert.match(g_strModuleBindings, /itSOCISession->second && \(itSOCISession->second->m_strPluginName == strPluginName\)/, "SOCI handles are released on plugin unload");
+
+const g_strPluginResourceCleanup = ExtractNativeSOCIHelperSource(g_strModuleBindings, "\tvoid ReleaseSourceJSExternalResources(", "\t\tauto& umapRedisClients = GetRedisClients();");
+g_Assert.match(g_strPluginResourceCleanup, /if \(!itSOCISession->second \|\| \(itSOCISession->second->m_strPluginName != strPluginName\)\) \{\s+\+\+itSOCISession;\s+continue;\s+\}\s+itSOCISession = umapSOCISessions\.erase\(itSOCISession\);/, "Plugin unload erases SOCI sessions for the matching owner");
+
 g_Assert.deepEqual(Object.keys(g_SOCI).sort(), g_vecExpectedExports, "exact soci smoke exports");
 
 const g_strMarkdown = g_FileSystem.readFileSync(g_strDocumentationPath, "utf8");

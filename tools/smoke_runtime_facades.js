@@ -15,6 +15,7 @@ const g_strCorePath = g_Path.join(g_strPackageRootPath, "core.js");
 const g_strLoggerPath = g_Path.join(g_strPackageRootPath, "core", "logger.js");
 const g_strUpdatePath = g_Path.join(g_strPackageRootPath, "core", "update.js");
 const g_strVersionPath = g_Path.join(g_strPackageRootPath, "core", "version.js");
+const g_strListenersPath = g_Path.join(g_strPackageRootPath, "listeners.js");
 const g_strPluginsPath = g_Path.join(g_strPackageRootPath, "plugins.js");
 const g_strExtensionsPath = g_Path.join(g_strPackageRootPath, "extensions.js");
 const g_strFileSystemModulePath = g_Path.join(g_strPackageRootPath, "filesystem.js");
@@ -122,11 +123,13 @@ function VerifyRootPackageExports() {
 		["Extensions", "extensions"],
 		["FileSystem", "filesystem"],
 		["Filters", "filters"],
+		["Fleet", "fleet"],
 		["Globals", "globals"],
 		["Interfaces", "interfaces"],
 		["KeyValues", "keyvalues"],
 		["Listeners", "listeners"],
 		["Loggers", "loggers"],
+		["Maps", "maps"],
 		["MathLibrary", "mathlib"],
 		["Memory", "memory"],
 		["Menus", "menus"],
@@ -136,13 +139,17 @@ function VerifyRootPackageExports() {
 		["Physics", "physics"],
 		["Players", "players"],
 		["Plugins", "plugins"],
+		["Profiler", "profiler"],
 		["Public", "public"],
 		["Settings", "settings"],
 		["Steam", "steam"],
+		["Storage", "storage"],
 		["StringTables", "stringtables"],
 		["Studio", "studio"],
 		["Translations", "translations"],
+		["UI", "ui"],
 		["Weapons", "weapons"],
+		["WebSocket", "websocket"],
 	]);
 	const strDocumentation = g_FileSystem.readFileSync(g_Path.join(g_strRepositoryRootPath, "docs", "api", "README.md"), "utf8");
 	const mapModuleExports = new Map();
@@ -251,7 +258,7 @@ const g_NativeCore = {
 			SDKBranch: "sdk2013",
 			SourceEngine: "source",
 			SourceEngineBranch: "sdk2013",
-			Version: "0.3.0",
+			Version: "0.4.0",
 		};
 	},
 
@@ -264,7 +271,7 @@ const g_NativeCore = {
 	},
 
 	GetVersion() {
-		return "0.3.0";
+		return "0.4.0";
 	},
 };
 
@@ -328,7 +335,7 @@ const g_NativeExtensions = {
 
 const g_NativeVersion = {
 	GIT_COMMIT: "abc123",
-	VERSION: "0.3.0",
+	VERSION: "0.4.0",
 
 	GetInfo: g_NativeCore.GetInfo,
 
@@ -346,7 +353,7 @@ const g_NativeUpdate = {
 			GitCommit: "abc123",
 			Platform: "windows",
 			SDKBranch: "sdk2013",
-			Version: "0.3.0",
+			Version: "0.4.0",
 		};
 	},
 };
@@ -383,8 +390,8 @@ const g_NativeCPR = {
 };
 
 function VerifyServerOutputCaptureCleanup(Core, NativeListeners) {
-	const OriginalOn = NativeListeners.On;
-	const OriginalOff = NativeListeners.Off;
+	const OriginalAddListener = NativeListeners.AddListener;
+	const OriginalRemoveListener = NativeListeners.RemoveListener;
 	const vecValues = [
 		undefined,
 		null,
@@ -404,13 +411,13 @@ function VerifyServerOutputCaptureCleanup(Core, NativeListeners) {
 						let Listener = null;
 						let unCleanupCalls = 0;
 						let unCallbackCalls = 0;
-						NativeListeners.On = (strEventName, Callback) => {
+						NativeListeners.AddListener = (strEventName, Callback) => {
 							g_Assert.equal(strEventName, "ServerOutput");
 							Listener = Callback;
 							return true;
 						};
 
-						NativeListeners.Off = (strEventName, Callback) => {
+						NativeListeners.RemoveListener = (strEventName, Callback) => {
 							g_Assert.equal(strEventName, "ServerOutput");
 							g_Assert.equal(Callback, Listener);
 							g_Assert.equal(unCallbackCalls, 1);
@@ -430,7 +437,8 @@ function VerifyServerOutputCaptureCleanup(Core, NativeListeners) {
 						try {
 							Result = Core.CaptureServerOutput(Core.OutputReturn.CONTINUE, (vecOutputEntries) => {
 								unCallbackCalls += 1;
-								g_Assert.equal(Listener("ServerOutput", [Core.MessageSeverity.MESSAGE, "captured"]), Core.OutputReturn.CONTINUE);
+								const strPayload = JSON.stringify({ Arguments: [Core.MessageSeverity.MESSAGE, "captured"] });
+								g_Assert.equal(Listener("ServerOutput", strPayload), Core.OutputReturn.CONTINUE);
 								g_Assert.deepEqual(vecOutputEntries, [{ Message: "captured", Severity: Core.MessageSeverity.MESSAGE }]);
 
 								if (bCaptureThrows) {
@@ -474,22 +482,22 @@ function VerifyServerOutputCaptureCleanup(Core, NativeListeners) {
 			}
 		}
 	} finally {
-		NativeListeners.On = OriginalOn;
-		NativeListeners.Off = OriginalOff;
+		NativeListeners.AddListener = OriginalAddListener;
+		NativeListeners.RemoveListener = OriginalRemoveListener;
 	}
 
 	console.log(`[smoke_runtime_facades] Capture cleanup ${unCases} profiles passed`);
 }
 
 const g_NativeListeners = {
-	Off(strEventName, Callback) {
-		return (g_mapListenerCallbacks.get(strEventName) === Callback) && g_mapListenerCallbacks.delete(strEventName);
-	},
-
-	On(strEventName, Callback) {
+	AddListener(strEventName, Callback) {
 		g_mapListenerCallbacks.set(strEventName, Callback);
 
 		return true;
+	},
+
+	RemoveListener(strEventName, Callback) {
+		return (g_mapListenerCallbacks.get(strEventName) === Callback) && g_mapListenerCallbacks.delete(strEventName);
 	},
 };
 
@@ -541,6 +549,7 @@ try {
 	InstallDependency(g_strFileSystemModulePath, {});
 	InstallDependency(g_strLoggersPath, g_NativeLogger);
 	InstallDependency(g_strPathsPath, {});
+	InstallDependency(g_strListenersPath, { VersionUpdateManager: { EmitListenerEvent() {} } });
 
 	const g_Core = require(g_strCorePath);
 	const g_Logger = require(g_strLoggerPath);
@@ -563,7 +572,7 @@ try {
 		SDKBranch: "sdk2013",
 		SourceEngine: "source",
 		SourceEngineBranch: "sdk2013",
-		Version: "0.3.0",
+		Version: "0.4.0",
 	}, "global core info");
 	g_Assert.equal(g_Core.CreateChecksum("a b"), "187ef4436122d1cc2f40dc2b92f0eba0", "whitespace-free checksum");
 
@@ -593,7 +602,7 @@ try {
 
 	g_Assert.deepEqual(g_Extensions.GetLoadedExtensions(), ["echo"], "extensions direct list");
 
-	g_Assert.equal(g_Version.VERSION, "0.3.0", "version constant");
+	g_Assert.equal(g_Version.VERSION, "0.4.0", "version constant");
 
 	g_Assert.equal(g_Update.GetCurrentBuild().Architecture, "x64", "current build architecture");
 
@@ -680,7 +689,7 @@ try {
 	g_Assert.equal(g_Core.PLATFORM, "windows", "core platform");
 	g_Assert.equal(g_Core.SOURCE_ENGINE, "source", "core source engine");
 	g_Assert.equal(g_Core.SOURCE_ENGINE_BRANCH, "sdk2013", "core source engine branch");
-	g_Assert.equal(g_Core.GetSourceJSVersion(), "0.3.0", "core sourcejs version");
+	g_Assert.equal(g_Core.GetSourceJSVersion(), "0.4.0", "core sourcejs version");
 	g_Assert.equal(Object.hasOwn(g_Core, "AutoUnload"), false, "core must not expose AutoUnload alias");
 	g_Assert.equal(Object.hasOwn(g_Core, "ServerOutput"), false, "core must not expose ServerOutput alias");
 

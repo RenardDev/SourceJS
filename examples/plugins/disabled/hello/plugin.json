@@ -1,6 +1,7 @@
 {
 	"Name": "hello",
 	"Entry": "index.js",
-	"Autoload": false,
+	"Version": "0.4.0",
+	"Author": "RenardDev",
 	"Description": "Minimal SourceJS plugin using real runtime modules."
 }

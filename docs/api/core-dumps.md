@@ -46,28 +46,30 @@ const { DumpConVars, DumpEntities, WriteDump } = require("core/dumps");
 | [`DumpServerClasses`](#dumpserverclasses) | Function | `DumpServerClasses(strDumpFileName = "serverClasses")` |
 | [`DumpStringTables`](#dumpstringtables) | Function | `DumpStringTables(strDumpFileName = "stringTables")` |
 | [`DumpWeaponScripts`](#dumpweaponscripts) | Function | `DumpWeaponScripts(strDumpFileName = "weaponScripts")` |
-| [`ResolveDumpPath`](#resolvedumppath) | Function | `ResolveDumpPath(strDumpFileName)` |
-| [`WriteDump`](#writedump) | Function | `WriteDump(strDumpFileName, DumpText)` |
+| [`ResolveDumpPath`](#resolvedumppath) | Function | `ResolveDumpPath(strDumpFileName)` returns the resolved dump path as a string. |
+| [`WriteDump`](#writedump) | Function | `WriteDump(strDumpFileName, DumpText)` converts `DumpText` with `String`, writes it to the resolved file, and returns that path on success. |
+
+Each `Dump*` helper returns its output path after writing the snapshot.
 
 ## Examples
 
 ### `DumpClassInfo`
 
-Lists own enumerable string-keyed exports on each current runtime module object. JavaScript package augmentation can appear;
-this is not a native-only snapshot, and export getters are not invoked just to list their names.
+Lists own enumerable string keys on each registered runtime module, including keys added by JavaScript packages. It reads the key
+names without evaluating their getters.
 
 ```js
 const { DumpClassInfo } = require("core/dumps");
 const { ReadTextFile } = require("filesystem");
 
-const g_strOutputPath = DumpClassInfo("diagnostics/runtime-classes");
-const g_strClassInformation = ReadTextFile(g_strOutputPath);
-if (typeof g_strClassInformation !== "string") {
+const strOutputPath = DumpClassInfo("diagnostics/runtime-classes");
+const strClassInformation = ReadTextFile(strOutputPath);
+if (typeof strClassInformation !== "string") {
 	throw new Error("Unable to read the runtime module surface dump.");
 }
 
-const g_vecClassInformationLines = g_strClassInformation.split("\n").slice(1).filter(Boolean);
-console.log(`Recorded ${g_vecClassInformationLines.length} runtime module surfaces in ${g_strOutputPath}.`);
+const vecClassInformationLines = strClassInformation.split("\n").slice(1).filter(Boolean);
+console.log(`Recorded ${vecClassInformationLines.length} runtime module surfaces in ${strOutputPath}.`);
 ```
 
 ### `DumpConVars`
@@ -76,13 +78,13 @@ console.log(`Recorded ${g_vecClassInformationLines.length} runtime module surfac
 const { DumpConVars } = require("core/dumps");
 const { ReadTextFile } = require("filesystem");
 
-const g_strOutputPath = DumpConVars("diagnostics/convars");
-const g_strConVarDumpText = ReadTextFile(g_strOutputPath);
-if ((typeof g_strConVarDumpText !== "string") || !g_strConVarDumpText.includes("\nCommands:")) {
-	throw new Error(`Unexpected ConVar dump in ${g_strOutputPath}.`);
+const strOutputPath = DumpConVars("diagnostics/convars");
+const strConVarDumpText = ReadTextFile(strOutputPath);
+if ((typeof strConVarDumpText !== "string") || !strConVarDumpText.includes("\nCommands:")) {
+	throw new Error(`Unexpected ConVar dump in ${strOutputPath}.`);
 }
 
-console.log(`ConVar dump written to ${g_strOutputPath}.`);
+console.log(`ConVar dump written to ${strOutputPath}.`);
 ```
 
 ### `DumpDataMaps`
@@ -91,14 +93,14 @@ console.log(`ConVar dump written to ${g_strOutputPath}.`);
 const { DumpDataMaps } = require("core/dumps");
 const { ReadTextFile } = require("filesystem");
 
-const g_strOutputPath = DumpDataMaps("diagnostics/datamaps");
-const g_strDataMapText = ReadTextFile(g_strOutputPath);
-if (typeof g_strDataMapText !== "string") {
-	throw new Error(`Unable to read the datamap dump in ${g_strOutputPath}.`);
+const strOutputPath = DumpDataMaps("diagnostics/datamaps");
+const strDataMapText = ReadTextFile(strOutputPath);
+if (typeof strDataMapText !== "string") {
+	throw new Error(`Unable to read the datamap dump in ${strOutputPath}.`);
 }
 
-const g_vecDataMapLines = g_strDataMapText.split("\n").slice(1).filter(Boolean);
-console.log(`Recorded ${g_vecDataMapLines.length} datamap and field lines.`);
+const vecDataMapLines = strDataMapText.split("\n").slice(1).filter(Boolean);
+console.log(`Recorded ${vecDataMapLines.length} datamap and field lines.`);
 ```
 
 ### `DumpEntities`
@@ -107,14 +109,14 @@ console.log(`Recorded ${g_vecDataMapLines.length} datamap and field lines.`);
 const { DumpEntities } = require("core/dumps");
 const { ReadTextFile } = require("filesystem");
 
-const g_strOutputPath = DumpEntities("diagnostics/live-entities");
-const g_strEntityDumpText = ReadTextFile(g_strOutputPath);
-if (typeof g_strEntityDumpText !== "string") {
-	throw new Error(`Unable to read the entity dump in ${g_strOutputPath}.`);
+const strOutputPath = DumpEntities("diagnostics/live-entities");
+const strEntityDumpText = ReadTextFile(strOutputPath);
+if (typeof strEntityDumpText !== "string") {
+	throw new Error(`Unable to read the entity dump in ${strOutputPath}.`);
 }
 
-const g_vecEntityLines = g_strEntityDumpText.split("\n").filter(Boolean);
-console.log(`Recorded ${g_vecEntityLines.length} non-empty entity dump lines.`);
+const vecEntityLines = strEntityDumpText.split("\n").filter(Boolean);
+console.log(`Recorded ${vecEntityLines.length} non-empty entity dump lines.`);
 ```
 
 ### `DumpServerClasses`
@@ -127,14 +129,14 @@ function IsClassLink(strClassLine) {
 	return strClassLine.includes(" -> ");
 }
 
-const g_strOutputPath = DumpServerClasses("diagnostics/server-classes");
-const g_strServerClassDumpText = ReadTextFile(g_strOutputPath);
-if (typeof g_strServerClassDumpText !== "string") {
-	throw new Error(`Unable to read the server-class dump in ${g_strOutputPath}.`);
+const strOutputPath = DumpServerClasses("diagnostics/server-classes");
+const strServerClassDumpText = ReadTextFile(strOutputPath);
+if (typeof strServerClassDumpText !== "string") {
+	throw new Error(`Unable to read the server-class dump in ${strOutputPath}.`);
 }
 
-const g_unClassLinkLineCount = g_strServerClassDumpText.split("\n").filter(IsClassLink).length;
-console.log(`Recorded ${g_unClassLinkLineCount} lines containing class links.`);
+const unClassLinkLineCount = strServerClassDumpText.split("\n").filter(IsClassLink).length;
+console.log(`Recorded ${unClassLinkLineCount} lines containing class links.`);
 ```
 
 ### `DumpStringTables`
@@ -143,14 +145,14 @@ console.log(`Recorded ${g_unClassLinkLineCount} lines containing class links.`);
 const { DumpStringTables } = require("core/dumps");
 const { ReadTextFile } = require("filesystem");
 
-const g_strOutputPath = DumpStringTables("diagnostics/string-tables");
-const g_strStringTableDumpText = ReadTextFile(g_strOutputPath);
-if (typeof g_strStringTableDumpText !== "string") {
-	throw new Error(`Unable to read the string-table dump in ${g_strOutputPath}.`);
+const strOutputPath = DumpStringTables("diagnostics/string-tables");
+const strStringTableDumpText = ReadTextFile(strOutputPath);
+if (typeof strStringTableDumpText !== "string") {
+	throw new Error(`Unable to read the string-table dump in ${strOutputPath}.`);
 }
 
-const g_vecStringTableLines = g_strStringTableDumpText.split("\n").filter(Boolean);
-console.log(`Recorded ${g_vecStringTableLines.length} non-empty string-table dump lines.`);
+const vecStringTableLines = strStringTableDumpText.split("\n").filter(Boolean);
+console.log(`Recorded ${vecStringTableLines.length} non-empty string-table dump lines.`);
 ```
 
 ### `DumpWeaponScripts`
@@ -159,13 +161,13 @@ console.log(`Recorded ${g_vecStringTableLines.length} non-empty string-table dum
 const { DumpWeaponScripts } = require("core/dumps");
 const { ReadTextFile } = require("filesystem");
 
-const g_strOutputPath = DumpWeaponScripts("diagnostics/weapons");
-const g_strWeaponDumpText = ReadTextFile(g_strOutputPath);
-if ((typeof g_strWeaponDumpText !== "string") || !g_strWeaponDumpText.includes("Weapon names:") || !g_strWeaponDumpText.includes("Weapon classes:") || !g_strWeaponDumpText.includes("Live weapons:")) {
-	throw new Error(`Unexpected weapon dump in ${g_strOutputPath}.`);
+const strOutputPath = DumpWeaponScripts("diagnostics/weapons");
+const strWeaponDumpText = ReadTextFile(strOutputPath);
+if ((typeof strWeaponDumpText !== "string") || !strWeaponDumpText.includes("Weapon names:") || !strWeaponDumpText.includes("Weapon classes:") || !strWeaponDumpText.includes("Live weapons:")) {
+	throw new Error(`Unexpected weapon dump in ${strOutputPath}.`);
 }
 
-console.log(`Weapon dump written to ${g_strOutputPath}.`);
+console.log(`Weapon dump written to ${strOutputPath}.`);
 ```
 
 ### `ResolveDumpPath`
@@ -173,12 +175,12 @@ console.log(`Weapon dump written to ${g_strOutputPath}.`);
 ```js
 const { ResolveDumpPath } = require("core/dumps");
 
-const g_strOutputPath = ResolveDumpPath("diagnostics/plugin-health");
-if (!g_strOutputPath.endsWith("/diagnostics/plugin-health.txt")) {
-	throw new Error(`Unexpected dump path: ${g_strOutputPath}`);
+const strOutputPath = ResolveDumpPath("diagnostics/plugin-health");
+if (!strOutputPath.endsWith("/diagnostics/plugin-health.txt")) {
+	throw new Error(`Unexpected dump path: ${strOutputPath}`);
 }
 
-console.log(`Resolved dump path: ${g_strOutputPath}`);
+console.log(`Resolved dump path: ${strOutputPath}`);
 ```
 
 ### `WriteDump`
@@ -188,18 +190,19 @@ const { GetGlobalInfo } = require("core");
 const { WriteDump } = require("core/dumps");
 const { ReadTextFile } = require("filesystem");
 
-const g_RuntimeInformation = GetGlobalInfo();
-const g_strVersionReportLine = `Version=${g_RuntimeInformation.Version}`;
-const g_strSDKBranchReportLine = `SDKBranch=${g_RuntimeInformation.SDKBranch}`;
-const g_strArchitectureReportLine = `Architecture=${g_RuntimeInformation.Architecture}`;
-const g_vecPluginHealthReportLines = [g_strVersionReportLine, g_strSDKBranchReportLine, g_strArchitectureReportLine];
-const g_strPluginHealthReportText = g_vecPluginHealthReportLines.join("\n");
-const g_strOutputPath = WriteDump("diagnostics/plugin-health", g_strPluginHealthReportText);
-if (ReadTextFile(g_strOutputPath) !== g_strPluginHealthReportText) {
-	throw new Error(`Unexpected plugin health report in ${g_strOutputPath}.`);
+const RuntimeInformation = GetGlobalInfo();
+const vecPluginHealthReportLines = [
+	`Version=${RuntimeInformation.Version}`,
+	`SDKBranch=${RuntimeInformation.SDKBranch}`,
+	`Architecture=${RuntimeInformation.Architecture}`,
+];
+const strPluginHealthReportText = vecPluginHealthReportLines.join("\n");
+const strOutputPath = WriteDump("diagnostics/plugin-health", strPluginHealthReportText);
+if (ReadTextFile(strOutputPath) !== strPluginHealthReportText) {
+	throw new Error(`Unexpected plugin health report in ${strOutputPath}.`);
 }
 
-console.log(`Plugin health report written to ${g_strOutputPath}.`);
+console.log(`Plugin health report written to ${strOutputPath}.`);
 ```
 
 ## Safe use
@@ -209,11 +212,9 @@ console.log(`Plugin health report written to ${g_strOutputPath}.`);
 - `ResolveDumpPath()` requires a non-empty string, normalizes backslashes in the supplied name, and appends `.txt` when the
   normalized name has no `.txt` suffix. Path resolution does not reject embedded NUL; native directory and file helpers
   reject NUL-containing paths with `TypeError` instead of accessing a shortened prefix. Validate names before writing.
-- `WriteDump()` converts the supplied text with `String()`, creates the parent directory when needed, throws on directory or
-  write failure, and returns the actual output path.
-- Directory creation precedes text conversion and writing. A later exception can leave directories behind; the native writer
-  overwrites existing files and is not an atomic replacement. Use dedicated diagnostic paths, never files containing data you
-  need to preserve. Readback checks in these examples do not provide rollback or durable-storage guarantees.
+- `WriteDump()` throws on directory creation or write failure. Directory creation precedes text conversion and writing, so a
+  later exception can leave directories behind. The native writer overwrites the target. Use dedicated diagnostic paths and
+  account for partial writes or lost data if a write fails.
 - Dump contents are diagnostic snapshots of current runtime state. Do not parse them as a stable machine protocol unless the
   project explicitly adds and tests such a contract.
 - The seven `Dump*` writers prepend a `# Generated by core/dumps; ...` provenance line; exclude it when counting runtime records.

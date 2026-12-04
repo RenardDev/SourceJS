@@ -11,19 +11,30 @@ const { PrintToClientConsole } = require("engines/server");
 const { GetAllPlayers } = require("filters/players");
 const { GetModule } = require("internal/runtime");
 const { GetUserMessageIndex, HUD_DESTINATION, HUDTextMessage, SayText, SayText2 } = require("messages");
+const { GetIndexFromUserID } = require("players/helpers");
 const { CommandError, CommandFailure, GetFailureMessage, Phrase, RenderPhrase } = require("./translations");
 const { AllowsSQLPermission } = require("./sql-authorization");
 
 const { GetPlayer } = GetModule("players");
 
-const g_mapCommands = new Map();
+const g_CommandAccessRejection = Object.freeze({
+	ConsoleMessage: 1,
+	ConsoleOnly: 2,
+	Permission: 3,
+	AdditionalPermission: 4,
+});
+
 const g_setBareInformationCommands = new Set(["currentmap", "ff", "motd", "nextmap", "thetime", "timeleft"]);
+
+const g_mapCommands = new Map();
+const g_mapSelectedTargetUserIDs = new WeakMap();
 let g_TriggerShow = null;
 
 function HasPermission(unClientIndex, strPermission) {
 	const strQualifiedPermission = `sourcejs.${strPermission}`;
 
-	return (unClientIndex === 0) || ((unClientIndex > 0) && ((HasPlayerPermission(unClientIndex, strQualifiedPermission) === true) || AllowsSQLPermission(unClientIndex, strQualifiedPermission)));
+	return (unClientIndex === 0) || ((unClientIndex > 0)
+		&& ((HasPlayerPermission(unClientIndex, strQualifiedPermission) === true) || AllowsSQLPermission(unClientIndex, strQualifiedPermission)));
 }
 
 function Reply(unClientIndex, Message, bChat = false) {
@@ -41,7 +52,8 @@ function Reply(unClientIndex, Message, bChat = false) {
 		try {
 			if (!strMessage.includes("\n")) {
 				const ChatMessage = (GetUserMessageIndex("SayText") >= 0) ? SayText : SayText2;
-				if ((typeof ChatMessage === "function") && new ChatMessage(`[SourceJS] ${strMessage}`, { Chat: true }).SendUserMessage(unClientIndex)) {
+				if ((typeof ChatMessage === "function")
+					&& new ChatMessage(`[SourceJS] ${strMessage}`, { Chat: true }).SendUserMessage(unClientIndex)) {
 					return;
 				}
 			}
@@ -52,7 +64,8 @@ function Reply(unClientIndex, Message, bChat = false) {
 
 	const strReply = `[SourceJS] ${RenderPhrase(null, Message)}\n`;
 	try {
-		if ((typeof HUDTextMessage === "function") && (HUD_DESTINATION?.Console !== undefined) && (GetUserMessageIndex("TextMsg") >= 0)) {
+		if ((typeof HUDTextMessage === "function") && (HUD_DESTINATION?.Console !== undefined)
+			&& (GetUserMessageIndex("TextMsg") >= 0)) {
 			const ConsoleMessage = new HUDTextMessage(strReply, { Destination: HUD_DESTINATION.Console });
 			if (ConsoleMessage.SendUserMessage(unClientIndex)) {
 				return;
@@ -110,19 +123,65 @@ function FindTargets(unClientIndex, strSelector, vecPlayers) {
 	if (strSearch.startsWith("#")) {
 		const strExactName = strSearch.slice(1);
 		const strNetworkID = strExactName.replace(/^steam_(\d+)_(\d+)_(\d+)$/, "steam_$1:$2:$3");
+
 		return vecPlayers.filter((Target) => (Target.Name.toLowerCase() === strExactName) || (Target.NetworkID?.toLowerCase() === strNetworkID));
 	}
 
-	const vecExactNames = vecPlayers.filter((Target) => Target.Name.toLowerCase() === strSearch);
-	return (vecExactNames.length > 0) ? vecExactNames : vecPlayers.filter((Target) => Target.Name.toLowerCase().includes(strSearch));
+	const vecExactMatches = vecPlayers.filter((Target) => Target.Name.toLowerCase() === strSearch);
+
+	return (vecExactMatches.length > 0) ? vecExactMatches : vecPlayers.filter((Target) => Target.Name.toLowerCase().includes(strSearch));
+}
+
+function FindTargetsByUserID(strSelector) {
+	const unMaximumUserID = 2_147_483_647;
+
+	// Return null to use the roster matcher, or an empty array when the ID has no connected player.
+	if ((typeof strSelector !== "string") || !/^#\d+$/.test(strSelector)) {
+		return null;
+	}
+
+	const unUserID = Number(strSelector.slice(1));
+	if ((unUserID <= 0) || (unUserID > unMaximumUserID)) {
+		return null;
+	}
+
+	const nTargetIndex = GetIndexFromUserID(unUserID);
+	if (nTargetIndex <= 0) {
+		return [];
+	}
+
+	const Target = GetPlayer(nTargetIndex);
+	if (!Target || !Target.Connected || (Target.UserID !== unUserID)) {
+		throw CommandFailure("PlayerDisconnected", "The target player is no longer connected.");
+	}
+
+	g_mapSelectedTargetUserIDs.set(Target, unUserID);
+
+	return [Target];
+}
+
+function RememberTargetUserIDs(vecTargets) {
+	// Player getters follow the slot, so keep the selected client's identity for later actions.
+	for (const Target of vecTargets) {
+		g_mapSelectedTargetUserIDs.set(Target, Target.UserID);
+	}
 }
 
 function RequireTargets(unClientIndex, strSelector, bAllowMultiple = false, bCheckImmunity = true, Filter = null) {
-	const vecPlayers = GetAllPlayers();
-	const vecTargets = FindTargets(unClientIndex, strSelector, Filter ? vecPlayers.filter(Filter) : vecPlayers);
+	let vecTargets = (Filter === null) ? FindTargetsByUserID(strSelector) : null;
+	if (vecTargets === null) {
+		const vecPlayers = GetAllPlayers();
+		RememberTargetUserIDs(vecPlayers);
+		vecTargets = FindTargets(unClientIndex, strSelector, Filter ? vecPlayers.filter(Filter) : vecPlayers);
+	}
+
 	const bGroup = ["@all", "@!me", "@bots", "@humans", "@alive", "@dead"].includes(strSelector.toLowerCase());
-	if ((vecTargets.length === 0) || ((vecTargets.length > 1) && (!bAllowMultiple || !bGroup))) {
-		throw (vecTargets.length === 0) ? CommandFailure("NoTarget", "No matching player.") : CommandFailure("AmbiguousTarget", "Ambiguous target; use an exact name or #userid.");
+	if (vecTargets.length === 0) {
+		throw CommandFailure("NoTarget", "No matching player.");
+	}
+
+	if ((vecTargets.length > 1) && (!bAllowMultiple || !bGroup)) {
+		throw CommandFailure("AmbiguousTarget", "Ambiguous target; use an exact name or #userid.");
 	}
 
 	if (bCheckImmunity && !HasPermission(unClientIndex, "targetimmune")) {
@@ -136,9 +195,14 @@ function RequireTargets(unClientIndex, strSelector, bAllowMultiple = false, bChe
 	return vecTargets;
 }
 
+function GetTargetUserID(Target) {
+	return g_mapSelectedTargetUserIDs.get(Target) ?? Target.UserID;
+}
+
 function RequireCurrentPlayer(Target) {
+	const unTargetUserID = GetTargetUserID(Target);
 	const CurrentPlayer = GetPlayer(Target.Index);
-	if (!CurrentPlayer || (CurrentPlayer.UserID !== Target.UserID) || (CurrentPlayer.Connected !== true)) {
+	if (!CurrentPlayer || (CurrentPlayer.UserID !== unTargetUserID) || (CurrentPlayer.Connected !== true)) {
 		throw new CommandError(Phrase("PlayerDisconnected", "The target player is no longer connected."));
 	}
 
@@ -146,31 +210,79 @@ function RequireCurrentPlayer(Target) {
 }
 
 function DefineCommand(strName, strPermission, strUsage, Execute, bServerOnly = false, strAdditionalPermission = null, strServerConsoleError = null) {
-	g_mapCommands.set(strName, { Name: strName, Permission: strPermission, Usage: strUsage, Execute, ServerOnly: bServerOnly, AdditionalPermission: strAdditionalPermission, ServerConsoleError: strServerConsoleError });
+	g_mapCommands.set(strName, {
+		Name: strName,
+		Permission: strPermission,
+		Usage: strUsage,
+		Execute,
+		ServerOnly: bServerOnly,
+		AdditionalPermission: strAdditionalPermission,
+		ServerConsoleError: strServerConsoleError,
+	});
 }
 
-function GetCommandAccessError(unClientIndex, Entry) {
+function GetCommandAccessRejection(unClientIndex, Entry, CheckPermission) {
 	if ((unClientIndex === 0) && Entry.ServerConsoleError) {
-		return Entry.ServerConsoleError;
+		return g_CommandAccessRejection.ConsoleMessage;
 	}
 
 	if (Entry.ServerOnly && (unClientIndex !== 0)) {
-		return Phrase("ConsoleOnly", "This command is restricted to the server console.");
+		return g_CommandAccessRejection.ConsoleOnly;
 	}
 
-	if (Entry.Permission && !HasPermission(unClientIndex, Entry.Permission)) {
-		return Phrase("NoPermission", "You do not have permission to use this command.");
+	if (Entry.Permission && !CheckPermission(unClientIndex, Entry.Permission)) {
+		return g_CommandAccessRejection.Permission;
 	}
 
-	if (Entry.AdditionalPermission && !HasPermission(unClientIndex, Entry.AdditionalPermission)) {
-		return Phrase("RequiresPermission", "This command also requires {Permission}.", { Permission: `sourcejs.${Entry.AdditionalPermission}` });
+	if (Entry.AdditionalPermission && !CheckPermission(unClientIndex, Entry.AdditionalPermission)) {
+		return g_CommandAccessRejection.AdditionalPermission;
 	}
 
 	return null;
 }
 
+function GetCommandAccessError(unClientIndex, Entry) {
+	switch (GetCommandAccessRejection(unClientIndex, Entry, HasPermission)) {
+		case g_CommandAccessRejection.ConsoleMessage:
+			return Entry.ServerConsoleError;
+
+		case g_CommandAccessRejection.ConsoleOnly:
+			return Phrase("ConsoleOnly", "This command is restricted to the server console.");
+
+		case g_CommandAccessRejection.Permission:
+			return Phrase("NoPermission", "You do not have permission to use this command.");
+
+		case g_CommandAccessRejection.AdditionalPermission:
+			return Phrase("RequiresPermission", "This command also requires {Permission}.", { Permission: `sourcejs.${Entry.AdditionalPermission}` });
+
+		default:
+			return null;
+	}
+}
+
 function GetAvailableCommands(unClientIndex) {
-	return Array.from(g_mapCommands.values()).filter((Entry) => GetCommandAccessError(unClientIndex, Entry) === null);
+	// A new scan must observe grants and revocations made since the previous call.
+	const mapPermissions = new Map();
+	const CheckPermission = (unPermissionClientIndex, strPermission) => {
+		const bCached = mapPermissions.get(strPermission);
+		if (bCached !== undefined) {
+			return bCached;
+		}
+
+		const bAllowed = HasPermission(unPermissionClientIndex, strPermission);
+		mapPermissions.set(strPermission, bAllowed);
+
+		return bAllowed;
+	};
+
+	const vecAvailableCommands = [];
+	for (const Entry of Array.from(g_mapCommands.values())) {
+		if (GetCommandAccessRejection(unClientIndex, Entry, CheckPermission) === null) {
+			vecAvailableCommands.push(Entry);
+		}
+	}
+
+	return vecAvailableCommands;
 }
 
 function GetGrantedCommandPermissions(unClientIndex) {
@@ -198,15 +310,18 @@ function DispatchCommand(unClientIndex, Entry, vecArguments, bChat = false, bBro
 		}
 
 		const Response = Entry.Execute(unClientIndex, vecArguments, bChat);
-		if (Response) {
-			if (bBroadcast) {
-				for (const Player of GetAllPlayers()) {
-					if (Player.Connected && !Player.FakeClient) {
-						Reply(Player.Index, Response, true);
-					}
-				}
-			} else {
-				Reply(unClientIndex, Response, bChat);
+		if (!Response) {
+			return;
+		}
+
+		if (!bBroadcast) {
+			Reply(unClientIndex, Response, bChat);
+			return;
+		}
+
+		for (const CurrentPlayer of GetAllPlayers()) {
+			if (CurrentPlayer.Connected && !CurrentPlayer.FakeClient) {
+				Reply(CurrentPlayer.Index, Response, true);
 			}
 		}
 	} catch (Failure) {
@@ -264,18 +379,22 @@ function RegisterConsoleCommands() {
 		const strConsoleName = `sjs_${Entry.Name}`;
 		function RunConsoleCommand(Payload) {
 			const Invocation = new Command(Payload);
-			DispatchCommand(Invocation.Index, Entry, Invocation.Arguments.slice(1));
+			const unClientIndex = (Invocation.Kind === "server") ? 0 : Invocation.Index;
+			DispatchCommand(unClientIndex, Entry, Invocation.Arguments.slice(1));
 
 			return BLOCK;
 		}
 
-		if (!g_ClientCommands.RegisterCommand(strConsoleName, RunConsoleCommand) || !g_ServerCommands.RegisterCommand(strConsoleName, RunConsoleCommand)) {
+		if (!g_ClientCommands.RegisterCommand(strConsoleName, RunConsoleCommand)
+			|| !g_ServerCommands.RegisterCommand(strConsoleName, RunConsoleCommand)) {
 			throw new Error(`Could not register ${strConsoleName}.`);
 		}
 	}
 }
 
 module.exports = {
+	GetTargetUserID,
+	RememberTargetUserIDs,
 	HasPermission,
 	Reply,
 	RequireUnsignedInteger,

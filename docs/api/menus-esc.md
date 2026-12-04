@@ -1,12 +1,18 @@
 # `require("menus/esc")`
 
-> Warning: this reference is large for AI-agent processing and covers both queued and direct ESC-dialog ownership. Use the contents list to open the lifecycle that matches the current plugin.
+> Use [Menu classes](#menu-classes) for queued dialogs and [Direct transport](#direct-transport) for sends you close per player.
 
-`menus/esc` builds interactive Source 1 Escape-key dialogs. It sends `DIALOG_MENU` through the selected SDK's `IServerPluginHelpers`, stores each button as nested KeyValues data, and uses the shared `menuselect` queue from [`menus`](menus-objects.md).
+`menus/esc` builds interactive Source 1 Escape-key dialogs for players
+connected to a running server. It sends `DIALOG_MENU` through the selected
+SDK's `IServerPluginHelpers`, encodes buttons as nested KeyValues, and uses
+the shared `menuselect` queue from [`menus`](menus-objects.md).
 
-An ESC dialog can only target a connected client on a running server. There is no client recipient in the game main menu. Queue-backed menus should be closed when their plugin unloads; direct `SendMenuToPlayer()` calls must be paired with `CloseMenuForPlayer()` because they do not create queue ownership.
-
-The queued examples attempt to release partial setup on failure and export an idempotent `Unload` callback. `CloseMenu()` returning `false` means no queue entry was removed, not that cleanup failed; residual direct player state is checked separately. Cleanup errors are reported together with, rather than instead of, the original failure. These checks cover JavaScript queue and player-map state, not confirmation that the visible client dialog has closed.
+Close queued menus when the plugin unloads. `CloseMenu()` returns `false`
+when it removes no queue entry. Pair each direct `SendMenuToPlayer()` with
+`CloseMenuForPlayer()` to release the per-player state and request that the
+client hide the dialog. Queue and player-map checks confirm server-side
+cleanup. The examples attempt cleanup after partial setup and preserve
+both the original error and any cleanup errors.
 
 ## Contents
 
@@ -40,8 +46,8 @@ const {
 	SendESCMenu,
 } = require("menus/esc");
 
-const g_vecConstructors = [ListESCMenu, ListESCOption, PagedESCMenu, PagedESCOption, SimpleESCMenu, SimpleESCOption];
-if (g_vecConstructors.some((Constructor) => typeof Constructor !== "function") || (typeof SendESCMenu !== "function")) {
+const vecConstructors = [ListESCMenu, ListESCOption, PagedESCMenu, PagedESCOption, SimpleESCMenu, SimpleESCOption];
+if (vecConstructors.some(Constructor => typeof Constructor !== "function") || (typeof SendESCMenu !== "function")) {
 	throw new Error("The menus/esc module did not expose every documented callable.");
 }
 
@@ -49,7 +55,7 @@ if ((BUTTON_BACK !== 6) || (BUTTON_CLOSE !== 0) || (BUTTON_NEXT !== 7) || (MAX_I
 	throw new Error("The menus/esc module exported an unexpected button layout.");
 }
 
-if (!Object.isFrozen(VALID_CHOICES) || (VALID_CHOICES.join(",") !== "0,1,2,3,4,5,6,7")) {
+if (!Array.isArray(VALID_CHOICES) || !Object.isFrozen(VALID_CHOICES) || (VALID_CHOICES.join(",") !== "0,1,2,3,4,5,6,7")) {
 	throw new Error("The menus/esc module exported an unexpected choice inventory.");
 }
 ```
@@ -73,7 +79,11 @@ if (!Object.isFrozen(VALID_CHOICES) || (VALID_CHOICES.join(",") !== "0,1,2,3,4,5
 
 ## Constants
 
-Choices `1` through `5` are ordinary paged slots. Paged menus reserve `6` for Back, `7` for Next, and `0` for Close. A `SimpleESCOption` may use any choice from `1` through `7`; choice `0` remains reserved for Close.
+`VALID_CHOICES` contains the dialog choices from `0` through `7`, including
+the navigation buttons. Paged menus use up to `MAX_ITEM_COUNT` item slots
+(`1` through `5`). Their navigation slots are `BUTTON_BACK` (`6`) and
+`BUTTON_NEXT` (`7`). `BUTTON_CLOSE` (`0`) closes the menu. A `SimpleESCOption`
+may use any choice from `1` through `7`.
 
 ```js
 const {
@@ -84,16 +94,16 @@ const {
 	VALID_CHOICES,
 } = require("menus/esc");
 
-function IsESCChoice(unChoice) {
-	return Number.isSafeInteger(unChoice) && VALID_CHOICES.includes(unChoice);
+function IsESCChoice(unChoiceIndex) {
+	return Number.isSafeInteger(unChoiceIndex) && VALID_CHOICES.includes(unChoiceIndex);
 }
 
 if ((BUTTON_BACK !== 6) || (BUTTON_CLOSE !== 0) || (BUTTON_NEXT !== 7) || (MAX_ITEM_COUNT !== 5)) {
 	throw new Error("ESC button constants do not match the Source dialog slots.");
 }
 
-if (!IsESCChoice(4) || IsESCChoice(8) || !Object.isFrozen(VALID_CHOICES)) {
-	throw new Error("VALID_CHOICES did not enforce the documented ESC selection range.");
+if (!IsESCChoice(BUTTON_CLOSE) || !IsESCChoice(MAX_ITEM_COUNT) || !IsESCChoice(BUTTON_NEXT) || IsESCChoice(8)) {
+	throw new Error("VALID_CHOICES did not contain the expected ESC selection indices.");
 }
 ```
 
@@ -101,53 +111,65 @@ if (!IsESCChoice(4) || IsESCChoice(8) || !Object.isFrozen(VALID_CHOICES)) {
 
 ### `SimpleESCMenu`
 
-`SimpleESCMenu` extends `BaseMenu`. It accepts every base option plus `TitleColor`; the optional value is exposed as `ValueTitleColor` and forwarded by reference into the dialog's `Color` field rather than cloned in JavaScript. This exact field spelling is required by the native `messages.CreateDialog()` color converter. Its own methods preserve the base signatures:
+`SimpleESCMenu` extends `BaseMenu` and adds the optional `TitleColor`, which
+defaults to `null`. The menu stores the value as `ValueTitleColor` and sends
+the same object in the dialog's `Color` field. `messages.CreateDialog()`
+uses that exact field name for color conversion.
 
 | Method | Behavior |
 | --- | --- |
-| `CloseMenuForPlayer(PlayerReference)` | clears JavaScript player state, invokes `CloseCallback`, then attempts an empty dialog replacement if this menu was displayed. A throwing callback prevents that replacement attempt. It returns `undefined`, not a client-delivery confirmation. |
-| `RenderMenuItem(MenuItem, PlayerReference, TokenRecord = {})` | prefixes `SimpleMenuOption` rows with their explicit choice |
-| `SelectMenuOption(PlayerReference, unChoiceIndex, unPageIndex = 0)` | closes queue ownership for choice `0`; otherwise selects an option |
-| [`SendMenuToPlayer(PlayerReference, unPageIndex = 0, TokenRecord = {})`](#simpleescmenusendmenutoplayer) | sends one raw `DIALOG_MENU` without creating queue ownership |
-| `ShouldCloseMenuAfterSelection(unChoiceIndex, unPageIndex = 0)` | prevents the queue from closing choice `0` a second time |
+| `CloseMenuForPlayer(PlayerReference)` | Clears per-player state and runs `CloseCallback` if set. If the menu was displayed, it then attempts an empty replacement dialog. Returns `undefined`. |
+| `RenderMenuItem(MenuItem, PlayerReference, TokenRecord = {})` | Returns rendered text. Rows backed by `SimpleMenuOption` include the explicit choice number. |
+| `SelectMenuOption(PlayerReference, unChoiceIndex, unPageIndex = 0)` | Choice `0` removes the queued menu and returns whether it was removed. Other choices use the base selection handler. |
+| [`SendMenuToPlayer(PlayerReference, unPageIndex = 0, TokenRecord = {})`](#simpleescmenusendmenutoplayer) | Sends a raw `DIALOG_MENU` directly. |
+| `ShouldCloseMenuAfterSelection(unChoiceIndex, unPageIndex = 0)` | Returns `false` for choice `0` because selection already closes the menu. Other choices use the base close policy. |
+
+Run the example with player `1` connected and available to display a queued
+menu immediately.
 
 ```js
 const { SimpleESCMenu, SimpleESCOption } = require("menus/esc");
 
-const g_SimpleESCMenuInstance = new SimpleESCMenu({
+const g_unPlayerIndex = 1;
+const g_PlayerTokenRecord = { PlayerName: "Ren" };
+const g_TitleColor = { Alpha: 255, Blue: 80, Green: 220, Red: 80 };
+
+const g_ActionMenu = new SimpleESCMenu({
 	Description: "Choose an action for {PlayerName}",
 	Title: "Action controls",
-	TitleColor: { Alpha: 255, Blue: 80, Green: 220, Red: 80 },
+	TitleColor: g_TitleColor,
 });
-g_SimpleESCMenuInstance.AppendMenuItem(new SimpleESCOption(1, "Apply", "apply"));
-g_SimpleESCMenuInstance.AppendMenuItem(new SimpleESCOption(2, "Continue", "continue"));
-
-const g_PlayerTokenRecord = { PlayerName: "Ren" };
+g_ActionMenu.AppendMenuItem(new SimpleESCOption(1, "Apply", "apply"));
+g_ActionMenu.AppendMenuItem(new SimpleESCOption(2, "Continue", "continue"));
 
 function CloseExampleMenu() {
 	const vecErrors = [];
 	try {
-		const bMenuRemoved = g_SimpleESCMenuInstance.CloseMenu(1);
+		const bMenuRemoved = g_ActionMenu.CloseMenu(g_unPlayerIndex);
 		if (typeof bMenuRemoved !== "boolean") {
 			throw new Error("CloseMenu() returned an undocumented value.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (QueueCloseError) {
+		vecErrors.push(QueueCloseError);
 	}
 
 	try {
-		if (g_SimpleESCMenuInstance.PlayerMenuPages.has(1) || g_SimpleESCMenuInstance.PlayerTokenRecords.has(1)) {
-			const CloseResult = g_SimpleESCMenuInstance.CloseMenuForPlayer(1);
+		if (g_ActionMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_ActionMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
+			const CloseResult = g_ActionMenu.CloseMenuForPlayer(g_unPlayerIndex);
 			if (CloseResult !== undefined) {
 				throw new Error("CloseMenuForPlayer() returned an undocumented value.");
 			}
 		}
+	} catch (DirectCloseError) {
+		vecErrors.push(DirectCloseError);
+	}
 
-		if (g_SimpleESCMenuInstance.IsActiveMenu(1) || g_SimpleESCMenuInstance.PlayerMenuPages.has(1) || g_SimpleESCMenuInstance.PlayerTokenRecords.has(1)) {
+	try {
+		if (g_ActionMenu.IsActiveMenu(g_unPlayerIndex) || g_ActionMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_ActionMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
 			throw new Error("ESC menu cleanup left player state behind.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (VerificationError) {
+		vecErrors.push(VerificationError);
 	}
 
 	if (vecErrors.length === 1) {
@@ -164,64 +186,74 @@ function CloseExampleMenu() {
 exports.Unload = CloseExampleMenu;
 
 try {
-	if (!g_SimpleESCMenuInstance.SendMenu(1, 0, g_PlayerTokenRecord) || !g_SimpleESCMenuInstance.IsActiveMenu(1)) {
+	if ((g_ActionMenu.SendMenu(g_unPlayerIndex, 0, g_PlayerTokenRecord) !== true) || (g_ActionMenu.IsActiveMenu(g_unPlayerIndex) !== true)) {
 		throw new Error("SimpleESCMenu could not activate its ESC dialog.");
 	}
 
-	if ((g_SimpleESCMenuInstance.PlayerTokenRecords.get(1) !== g_PlayerTokenRecord) || (g_SimpleESCMenuInstance.ValueTitleColor.Green !== 220)) {
+	if ((g_ActionMenu.PlayerTokenRecords.get(g_unPlayerIndex) !== g_PlayerTokenRecord) || (g_ActionMenu.ValueTitleColor !== g_TitleColor)) {
 		throw new Error("SimpleESCMenu did not retain its tokens or title color.");
 	}
-} catch (CaughtError) {
+} catch (SetupError) {
 	try {
 		CloseExampleMenu();
 	} catch (CleanupError) {
-		throw new AggregateError([CaughtError, CleanupError], "ESC menu setup and cleanup failed.");
+		throw new AggregateError([SetupError, CleanupError], "ESC menu setup and cleanup failed.");
 	}
 
-	throw CaughtError;
+	throw SetupError;
 }
 ```
 
 ### `PagedESCMenu`
 
-`PagedESCMenu` extends `PagedMenu`. It fixes navigation choices to the constants above, accepts `ItemsPerPage` from `1` through `5`, defaults `Fill` to `true`, and accepts optional `TitleColor`, exposed as `ValueTitleColor`. `RenderMenuItem()`, `SendMenuToPlayer()`, and `CloseMenuForPlayer()` use ESC button and dialog semantics; page selection and navigation remain the inherited `PagedMenu` API.
+`PagedESCMenu` extends `PagedMenu` and fixes navigation to the ESC choice
+constants. Set `ItemsPerPage` to an integer from `1` through `5`; it defaults
+to `MAX_ITEM_COUNT`. `Fill` defaults to `true`. The optional `TitleColor`
+is stored by reference as `ValueTitleColor` and forwarded as `Color`.
+Rendering, sending, and closing use ESC dialogs. Selection and navigation
+use the inherited `PagedMenu` behavior.
 
 ```js
 const { MAX_ITEM_COUNT, PagedESCMenu, PagedESCOption } = require("menus/esc");
 
-const g_PagedESCMenuInstance = new PagedESCMenu({
+const g_unPlayerIndex = 1;
+const g_DestinationMenu = new PagedESCMenu({
 	Description: "Select a destination",
 	ItemsPerPage: MAX_ITEM_COUNT,
 	Title: "Destination vote",
 });
 for (const strDestinationName of ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]) {
-	g_PagedESCMenuInstance.AppendMenuItem(new PagedESCOption(strDestinationName, strDestinationName.toLowerCase()));
+	g_DestinationMenu.AppendMenuItem(new PagedESCOption(strDestinationName, strDestinationName.toLowerCase()));
 }
 
 function CloseExampleMenu() {
 	const vecErrors = [];
 	try {
-		const bMenuRemoved = g_PagedESCMenuInstance.CloseMenu(1);
+		const bMenuRemoved = g_DestinationMenu.CloseMenu(g_unPlayerIndex);
 		if (typeof bMenuRemoved !== "boolean") {
 			throw new Error("CloseMenu() returned an undocumented value.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (QueueCloseError) {
+		vecErrors.push(QueueCloseError);
 	}
 
 	try {
-		if (g_PagedESCMenuInstance.PlayerMenuPages.has(1) || g_PagedESCMenuInstance.PlayerTokenRecords.has(1)) {
-			const CloseResult = g_PagedESCMenuInstance.CloseMenuForPlayer(1);
+		if (g_DestinationMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_DestinationMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
+			const CloseResult = g_DestinationMenu.CloseMenuForPlayer(g_unPlayerIndex);
 			if (CloseResult !== undefined) {
 				throw new Error("CloseMenuForPlayer() returned an undocumented value.");
 			}
 		}
+	} catch (DirectCloseError) {
+		vecErrors.push(DirectCloseError);
+	}
 
-		if (g_PagedESCMenuInstance.IsActiveMenu(1) || g_PagedESCMenuInstance.PlayerMenuPages.has(1) || g_PagedESCMenuInstance.PlayerTokenRecords.has(1)) {
+	try {
+		if (g_DestinationMenu.IsActiveMenu(g_unPlayerIndex) || g_DestinationMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_DestinationMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
 			throw new Error("ESC menu cleanup left player state behind.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (VerificationError) {
+		vecErrors.push(VerificationError);
 	}
 
 	if (vecErrors.length === 1) {
@@ -238,60 +270,75 @@ function CloseExampleMenu() {
 exports.Unload = CloseExampleMenu;
 
 try {
-	if ((g_PagedESCMenuInstance.GetMenuPageCount() !== 2) || !g_PagedESCMenuInstance.SendMenu(1) || !g_PagedESCMenuInstance.IsActiveMenu(1)) {
+	if ((g_DestinationMenu.GetMenuPageCount() !== 2) || (g_DestinationMenu.SendMenu(g_unPlayerIndex) !== true) || (g_DestinationMenu.IsActiveMenu(g_unPlayerIndex) !== true)) {
 		throw new Error("PagedESCMenu could not activate its two-page dialog.");
 	}
-} catch (CaughtError) {
+} catch (SetupError) {
 	try {
 		CloseExampleMenu();
 	} catch (CleanupError) {
-		throw new AggregateError([CaughtError, CleanupError], "ESC menu setup and cleanup failed.");
+		throw new AggregateError([SetupError, CleanupError], "ESC menu setup and cleanup failed.");
 	}
 
-	throw CaughtError;
+	throw SetupError;
 }
 ```
 
-When `Fill` is enabled, unused item slots are emitted as empty KeyValues buttons without commands. Back, Next, and Close remain visible on every page; an unavailable Back or Next choice is ignored by `PagedMenu.SelectMenuOption()`.
+With `Fill` enabled, unused item slots are empty KeyValues buttons without
+commands. Back, Next, and Close are visible on every page. Selecting an
+unavailable Back or Next choice returns `false`.
+
+With `Fill` disabled, Back appears when there is a previous page or a parent
+menu, and Next appears when there is a following page. Close is always
+present.
 
 ### `ListESCMenu`
 
-`ListESCMenu` extends `PagedESCMenu` for read-only rows. Its default page size is `5`, but `ItemsPerPage` may be reduced. Use `ListESCOption`, which initializes `Value` to `null` and `Selectable` to `false`. These fields remain writable; retain those values when the rows must remain non-selectable.
+`ListESCMenu` extends `PagedESCMenu` for displaying read-only rows. It accepts
+`ItemsPerPage` from `1` through `5` and defaults to `5`. Use `ListESCOption`
+for rows with `Value` set to `null` and `Selectable` set to `false`. Keep
+those values on rows intended for display only. Set `Enumerated` to `false`
+to omit a row's choice number from its rendered text.
 
 ```js
 const { ListESCMenu, ListESCOption } = require("menus/esc");
 
-const g_ListESCMenuInstance = new ListESCMenu({ Description: "Current session", ItemsPerPage: 3, Title: "Status" });
-const g_FirstListESCOption = g_ListESCMenuInstance.AppendMenuItem(new ListESCOption("Mode: cooperative"));
-const g_SecondListESCOption = g_ListESCMenuInstance.AppendMenuItem(new ListESCOption("Players: 4", { Enumerated: false }));
-if (g_FirstListESCOption.Selectable || (g_FirstListESCOption.Value !== null) || g_SecondListESCOption.Enumerated) {
+const g_unPlayerIndex = 1;
+const g_StatusMenu = new ListESCMenu({ Description: "Current session", ItemsPerPage: 3, Title: "Status" });
+const g_ModeRow = g_StatusMenu.AppendMenuItem(new ListESCOption("Mode: cooperative"));
+const g_PlayerCountRow = g_StatusMenu.AppendMenuItem(new ListESCOption("Players: 4", { Enumerated: false }));
+if ((g_ModeRow.Selectable !== false) || (g_ModeRow.Value !== null) || (g_ModeRow.Enumerated !== true) || (g_PlayerCountRow.Enumerated !== false)) {
 	throw new Error("ListESCOption did not retain its read-only row contract.");
 }
 
 function CloseExampleMenu() {
 	const vecErrors = [];
 	try {
-		const bMenuRemoved = g_ListESCMenuInstance.CloseMenu(1);
+		const bMenuRemoved = g_StatusMenu.CloseMenu(g_unPlayerIndex);
 		if (typeof bMenuRemoved !== "boolean") {
 			throw new Error("CloseMenu() returned an undocumented value.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (QueueCloseError) {
+		vecErrors.push(QueueCloseError);
 	}
 
 	try {
-		if (g_ListESCMenuInstance.PlayerMenuPages.has(1) || g_ListESCMenuInstance.PlayerTokenRecords.has(1)) {
-			const CloseResult = g_ListESCMenuInstance.CloseMenuForPlayer(1);
+		if (g_StatusMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_StatusMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
+			const CloseResult = g_StatusMenu.CloseMenuForPlayer(g_unPlayerIndex);
 			if (CloseResult !== undefined) {
 				throw new Error("CloseMenuForPlayer() returned an undocumented value.");
 			}
 		}
+	} catch (DirectCloseError) {
+		vecErrors.push(DirectCloseError);
+	}
 
-		if (g_ListESCMenuInstance.IsActiveMenu(1) || g_ListESCMenuInstance.PlayerMenuPages.has(1) || g_ListESCMenuInstance.PlayerTokenRecords.has(1)) {
+	try {
+		if (g_StatusMenu.IsActiveMenu(g_unPlayerIndex) || g_StatusMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_StatusMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
 			throw new Error("ESC menu cleanup left player state behind.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (VerificationError) {
+		vecErrors.push(VerificationError);
 	}
 
 	if (vecErrors.length === 1) {
@@ -308,17 +355,17 @@ function CloseExampleMenu() {
 exports.Unload = CloseExampleMenu;
 
 try {
-	if (!g_ListESCMenuInstance.SendMenu(1) || !g_ListESCMenuInstance.IsActiveMenu(1)) {
+	if ((g_StatusMenu.SendMenu(g_unPlayerIndex) !== true) || (g_StatusMenu.IsActiveMenu(g_unPlayerIndex) !== true)) {
 		throw new Error("ListESCMenu could not activate its read-only dialog.");
 	}
-} catch (CaughtError) {
+} catch (SetupError) {
 	try {
 		CloseExampleMenu();
 	} catch (CleanupError) {
-		throw new AggregateError([CaughtError, CleanupError], "ESC menu setup and cleanup failed.");
+		throw new AggregateError([SetupError, CleanupError], "ESC menu setup and cleanup failed.");
 	}
 
-	throw CaughtError;
+	throw SetupError;
 }
 ```
 
@@ -326,45 +373,57 @@ try {
 
 ### `SimpleESCOption`
 
-`SimpleESCOption` extends `SimpleMenuOption`. `ChoiceIndex` must be from `1` through `7`; `Text`, `Value`, `Selectable`, and `Highlighted` follow the base option contract. Source ESC dialogs do not provide a separate highlight visual, but the property remains available to menu code.
+`SimpleESCOption` extends `SimpleMenuOption`. Pass an integer `unChoiceIndex`
+from `1` through `7` and a `TextValue` to render. `OptionValue` defaults to
+`null`. The `Selectable` and `Highlighted` flags default to `true`.
+`Selectable` controls whether menu code accepts the choice. `Highlighted`
+is available to menu code and the dialog draws each option with the same
+style.
 
 ```js
 const { SimpleESCMenu, SimpleESCOption } = require("menus/esc");
 
-const g_SimpleESCMenuInstance = new SimpleESCMenu({ Title: "Difficulty" });
-const g_SimpleESCOptionInstance = new SimpleESCOption(3, "Expert", "impossible", { Selectable: true });
-g_SimpleESCMenuInstance.AppendMenuItem(g_SimpleESCOptionInstance);
+const g_unPlayerIndex = 1;
+const g_unExpertChoiceIndex = 3;
+const g_strExpertValue = "impossible";
+const g_DifficultyMenu = new SimpleESCMenu({ Title: "Difficulty" });
+const g_ExpertOption = new SimpleESCOption(g_unExpertChoiceIndex, "Expert", g_strExpertValue, { Selectable: true });
+g_DifficultyMenu.AppendMenuItem(g_ExpertOption);
 
-const g_bMatchingChoiceIndex = g_SimpleESCOptionInstance.ChoiceIndex === 3;
-const g_bMatchingOptionValue = g_SimpleESCOptionInstance.Value === "impossible";
-if (!g_bMatchingChoiceIndex || !g_bMatchingOptionValue || !g_SimpleESCOptionInstance.Selectable) {
+const g_bMatchingChoiceIndex = g_ExpertOption.ChoiceIndex === g_unExpertChoiceIndex;
+const g_bMatchingOptionValue = g_ExpertOption.Value === g_strExpertValue;
+if (!g_bMatchingChoiceIndex || !g_bMatchingOptionValue || (g_ExpertOption.Selectable !== true)) {
 	throw new Error("SimpleESCOption did not retain its choice, value, or selectable state.");
 }
 
 function CloseExampleMenu() {
 	const vecErrors = [];
 	try {
-		const bMenuRemoved = g_SimpleESCMenuInstance.CloseMenu(1);
+		const bMenuRemoved = g_DifficultyMenu.CloseMenu(g_unPlayerIndex);
 		if (typeof bMenuRemoved !== "boolean") {
 			throw new Error("CloseMenu() returned an undocumented value.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (QueueCloseError) {
+		vecErrors.push(QueueCloseError);
 	}
 
 	try {
-		if (g_SimpleESCMenuInstance.PlayerMenuPages.has(1) || g_SimpleESCMenuInstance.PlayerTokenRecords.has(1)) {
-			const CloseResult = g_SimpleESCMenuInstance.CloseMenuForPlayer(1);
+		if (g_DifficultyMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_DifficultyMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
+			const CloseResult = g_DifficultyMenu.CloseMenuForPlayer(g_unPlayerIndex);
 			if (CloseResult !== undefined) {
 				throw new Error("CloseMenuForPlayer() returned an undocumented value.");
 			}
 		}
+	} catch (DirectCloseError) {
+		vecErrors.push(DirectCloseError);
+	}
 
-		if (g_SimpleESCMenuInstance.IsActiveMenu(1) || g_SimpleESCMenuInstance.PlayerMenuPages.has(1) || g_SimpleESCMenuInstance.PlayerTokenRecords.has(1)) {
+	try {
+		if (g_DifficultyMenu.IsActiveMenu(g_unPlayerIndex) || g_DifficultyMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_DifficultyMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
 			throw new Error("ESC menu cleanup left player state behind.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (VerificationError) {
+		vecErrors.push(VerificationError);
 	}
 
 	if (vecErrors.length === 1) {
@@ -381,56 +440,67 @@ function CloseExampleMenu() {
 exports.Unload = CloseExampleMenu;
 
 try {
-	if (!g_SimpleESCMenuInstance.SendMenu(1) || !g_SimpleESCMenuInstance.IsActiveMenu(1)) {
+	if ((g_DifficultyMenu.SendMenu(g_unPlayerIndex) !== true) || (g_DifficultyMenu.IsActiveMenu(g_unPlayerIndex) !== true)) {
 		throw new Error("SimpleESCOption could not be sent through SimpleESCMenu.");
 	}
-} catch (CaughtError) {
+} catch (SetupError) {
 	try {
 		CloseExampleMenu();
 	} catch (CleanupError) {
-		throw new AggregateError([CaughtError, CleanupError], "ESC menu setup and cleanup failed.");
+		throw new AggregateError([SetupError, CleanupError], "ESC menu setup and cleanup failed.");
 	}
 
-	throw CaughtError;
+	throw SetupError;
 }
 ```
 
 ### `PagedESCOption`
 
-`PagedESCOption` extends `PagedMenuOption`. Its `ChoiceIndex` is assigned from the option's position on the current page whenever the menu is built.
+`PagedESCOption` extends `PagedMenuOption` and accepts the same text,
+value, and option flags. It starts with `ChoiceIndex` set to `0`. When the
+menu iterates the option for a page, it assigns a choice starting at `1`
+for the first row of that page. Read that choice in the context of the
+page being displayed.
 
 ```js
 const { PagedESCMenu, PagedESCOption } = require("menus/esc");
 
-const g_PagedESCMenuInstance = new PagedESCMenu({ ItemsPerPage: 2, Title: "Destinations" });
-g_PagedESCMenuInstance.AppendMenuItem(new PagedESCOption("Alpha", "alpha"));
-g_PagedESCMenuInstance.AppendMenuItem(new PagedESCOption("Bravo", "bravo"));
-const g_ThirdPagedESCOption = g_PagedESCMenuInstance.AppendMenuItem(new PagedESCOption("Charlie", "charlie"));
+const g_unPlayerIndex = 1;
+const g_unSecondPageIndex = 1;
+const g_unFirstChoiceIndex = 1;
+const g_DestinationMenu = new PagedESCMenu({ ItemsPerPage: 2, Title: "Destinations" });
+g_DestinationMenu.AppendMenuItem(new PagedESCOption("Alpha", "alpha"));
+g_DestinationMenu.AppendMenuItem(new PagedESCOption("Bravo", "bravo"));
+const g_CharlieOption = g_DestinationMenu.AppendMenuItem(new PagedESCOption("Charlie", "charlie"));
 
 function CloseExampleMenu() {
 	const vecErrors = [];
 	try {
-		const bMenuRemoved = g_PagedESCMenuInstance.CloseMenu(1);
+		const bMenuRemoved = g_DestinationMenu.CloseMenu(g_unPlayerIndex);
 		if (typeof bMenuRemoved !== "boolean") {
 			throw new Error("CloseMenu() returned an undocumented value.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (QueueCloseError) {
+		vecErrors.push(QueueCloseError);
 	}
 
 	try {
-		if (g_PagedESCMenuInstance.PlayerMenuPages.has(1) || g_PagedESCMenuInstance.PlayerTokenRecords.has(1)) {
-			const CloseResult = g_PagedESCMenuInstance.CloseMenuForPlayer(1);
+		if (g_DestinationMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_DestinationMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
+			const CloseResult = g_DestinationMenu.CloseMenuForPlayer(g_unPlayerIndex);
 			if (CloseResult !== undefined) {
 				throw new Error("CloseMenuForPlayer() returned an undocumented value.");
 			}
 		}
+	} catch (DirectCloseError) {
+		vecErrors.push(DirectCloseError);
+	}
 
-		if (g_PagedESCMenuInstance.IsActiveMenu(1) || g_PagedESCMenuInstance.PlayerMenuPages.has(1) || g_PagedESCMenuInstance.PlayerTokenRecords.has(1)) {
+	try {
+		if (g_DestinationMenu.IsActiveMenu(g_unPlayerIndex) || g_DestinationMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_DestinationMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
 			throw new Error("ESC menu cleanup left player state behind.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (VerificationError) {
+		vecErrors.push(VerificationError);
 	}
 
 	if (vecErrors.length === 1) {
@@ -447,64 +517,73 @@ function CloseExampleMenu() {
 exports.Unload = CloseExampleMenu;
 
 try {
-	const bMenuSent = g_PagedESCMenuInstance.SendMenu(1, 1);
-	const bMatchingPlayerMenuPage = g_PagedESCMenuInstance.GetPlayerMenuPage(1) === 1;
-	const bMatchingChoiceIndex = g_ThirdPagedESCOption.ChoiceIndex === 1;
+	const bMenuSent = g_DestinationMenu.SendMenu(g_unPlayerIndex, g_unSecondPageIndex) === true;
+	const bMatchingPlayerMenuPage = g_DestinationMenu.GetPlayerMenuPage(g_unPlayerIndex) === g_unSecondPageIndex;
+	const bMatchingChoiceIndex = g_CharlieOption.ChoiceIndex === g_unFirstChoiceIndex;
 	if (!bMenuSent || !bMatchingPlayerMenuPage || !bMatchingChoiceIndex) {
 		throw new Error("PagedESCOption did not receive its page-local choice.");
 	}
-} catch (CaughtError) {
+} catch (SetupError) {
 	try {
 		CloseExampleMenu();
 	} catch (CleanupError) {
-		throw new AggregateError([CaughtError, CleanupError], "ESC menu setup and cleanup failed.");
+		throw new AggregateError([SetupError, CleanupError], "ESC menu setup and cleanup failed.");
 	}
 
-	throw CaughtError;
+	throw SetupError;
 }
 ```
 
 ### `ListESCOption`
 
-`ListESCOption` accepts the boolean `Enumerated` and `Highlighted` options. `Enumerated: false` removes the visible numeric prefix while retaining the slot needed by the Source dialog layout.
+`ListESCOption` accepts boolean `Enumerated` and `Highlighted` options,
+both defaulting to `true`. It initializes `Value` to `null` and
+`Selectable` to `false`. With `Enumerated: false`, the rendered row omits
+its visible numeric prefix and still occupies its assigned dialog slot.
+The menu ignores selection of a row while `Selectable` is `false`.
 
 ```js
 const { ListESCMenu, ListESCOption } = require("menus/esc");
 
-const g_ListESCMenuInstance = new ListESCMenu({ Title: "Session status" });
-const g_PlayersListESCOption = g_ListESCMenuInstance.AppendMenuItem(new ListESCOption("Players: 8", { Enumerated: false }));
-const g_ModeListESCOption = g_ListESCMenuInstance.AppendMenuItem(new ListESCOption("Mode: expert", { Enumerated: false }));
+const g_unPlayerIndex = 1;
+const g_StatusMenu = new ListESCMenu({ Title: "Session status" });
+const g_PlayerCountRow = g_StatusMenu.AppendMenuItem(new ListESCOption("Players: 8", { Enumerated: false }));
+const g_ModeRow = g_StatusMenu.AppendMenuItem(new ListESCOption("Mode: expert", { Enumerated: false, Highlighted: false }));
 
-const g_bInvalidPlayersOptionState = g_PlayersListESCOption.Enumerated || g_PlayersListESCOption.Selectable;
-const g_bInvalidModeOptionState = g_ModeListESCOption.Enumerated || g_ModeListESCOption.Selectable;
+const g_bInvalidPlayersOptionState = (g_PlayerCountRow.Enumerated !== false) || (g_PlayerCountRow.Selectable !== false) || (g_PlayerCountRow.Value !== null);
+const g_bInvalidModeOptionState = (g_ModeRow.Enumerated !== false) || (g_ModeRow.Selectable !== false) || (g_ModeRow.Value !== null) || (g_ModeRow.Highlighted !== false);
 if (g_bInvalidPlayersOptionState || g_bInvalidModeOptionState) {
-	throw new Error("ListESCOption did not remain non-enumerated and non-selectable.");
+	throw new Error("ListESCOption did not retain the display-only row options.");
 }
 
 function CloseExampleMenu() {
 	const vecErrors = [];
 	try {
-		const bMenuRemoved = g_ListESCMenuInstance.CloseMenu(1);
+		const bMenuRemoved = g_StatusMenu.CloseMenu(g_unPlayerIndex);
 		if (typeof bMenuRemoved !== "boolean") {
 			throw new Error("CloseMenu() returned an undocumented value.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (QueueCloseError) {
+		vecErrors.push(QueueCloseError);
 	}
 
 	try {
-		if (g_ListESCMenuInstance.PlayerMenuPages.has(1) || g_ListESCMenuInstance.PlayerTokenRecords.has(1)) {
-			const CloseResult = g_ListESCMenuInstance.CloseMenuForPlayer(1);
+		if (g_StatusMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_StatusMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
+			const CloseResult = g_StatusMenu.CloseMenuForPlayer(g_unPlayerIndex);
 			if (CloseResult !== undefined) {
 				throw new Error("CloseMenuForPlayer() returned an undocumented value.");
 			}
 		}
+	} catch (DirectCloseError) {
+		vecErrors.push(DirectCloseError);
+	}
 
-		if (g_ListESCMenuInstance.IsActiveMenu(1) || g_ListESCMenuInstance.PlayerMenuPages.has(1) || g_ListESCMenuInstance.PlayerTokenRecords.has(1)) {
+	try {
+		if (g_StatusMenu.IsActiveMenu(g_unPlayerIndex) || g_StatusMenu.PlayerMenuPages.has(g_unPlayerIndex) || g_StatusMenu.PlayerTokenRecords.has(g_unPlayerIndex)) {
 			throw new Error("ESC menu cleanup left player state behind.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (VerificationError) {
+		vecErrors.push(VerificationError);
 	}
 
 	if (vecErrors.length === 1) {
@@ -521,17 +600,17 @@ function CloseExampleMenu() {
 exports.Unload = CloseExampleMenu;
 
 try {
-	if (!g_ListESCMenuInstance.SendMenu(1)) {
+	if (g_StatusMenu.SendMenu(g_unPlayerIndex) !== true) {
 		throw new Error("ListESCOption rows could not be sent through ListESCMenu.");
 	}
-} catch (CaughtError) {
+} catch (SetupError) {
 	try {
 		CloseExampleMenu();
 	} catch (CleanupError) {
-		throw new AggregateError([CaughtError, CleanupError], "ESC menu setup and cleanup failed.");
+		throw new AggregateError([SetupError, CleanupError], "ESC menu setup and cleanup failed.");
 	}
 
-	throw CaughtError;
+	throw SetupError;
 }
 ```
 
@@ -539,47 +618,54 @@ try {
 
 ### `SimpleESCMenu.SendMenuToPlayer`
 
-Use the raw transport when another owner manages the dialog lifetime. `CloseMenu()` only works on queue entries, so a direct send must call `CloseMenuForPlayer()`.
+`SendMenuToPlayer(PlayerReference, unPageIndex = 0, TokenRecord = {})` sends
+one dialog directly and returns the boolean from `messages.CreateDialog()`.
+Pass the connected player's positive integer index or an object with `Index`.
+Use page `0` for a simple menu. The method records the page and tokens before
+building and sending, so pair the attempt with `CloseMenuForPlayer()` even
+when it throws or returns `false`. The example closes immediately to verify
+the pairing. In a plugin, the caller owns the dialog lifetime.
 
 ```js
 const { SimpleESCMenu, SimpleESCOption } = require("menus/esc");
 
-const g_SimpleESCMenuInstance = new SimpleESCMenu({ QueueEnabled: false, Title: "Private notice" });
+const g_unPlayerIndex = 1;
+const g_NoticeMenu = new SimpleESCMenu({ QueueEnabled: false, Title: "Private notice" });
 const g_PlayerTokenRecord = { Source: "plugin" };
 const g_vecErrors = [];
-let g_bDirectSendAttempted = false;
 
-g_SimpleESCMenuInstance.AppendMenuItem(new SimpleESCOption(1, "Acknowledge", true));
+g_NoticeMenu.AppendMenuItem(new SimpleESCOption(1, "Acknowledge", true));
 
 try {
-	g_bDirectSendAttempted = true;
-	if (!g_SimpleESCMenuInstance.SendMenuToPlayer(1, 0, g_PlayerTokenRecord)) {
+	if (g_NoticeMenu.SendMenuToPlayer(g_unPlayerIndex, 0, g_PlayerTokenRecord) !== true) {
 		throw new Error("SimpleESCMenu.SendMenuToPlayer() could not create the ESC dialog.");
 	}
 
-	const bMatchingPlayerMenuPage = g_SimpleESCMenuInstance.PlayerMenuPages.get(1) === 0;
-	const bMatchingPlayerTokenRecord = g_SimpleESCMenuInstance.PlayerTokenRecords.get(1) === g_PlayerTokenRecord;
+	const bMatchingPlayerMenuPage = g_NoticeMenu.PlayerMenuPages.get(g_unPlayerIndex) === 0;
+	const bMatchingPlayerTokenRecord = g_NoticeMenu.PlayerTokenRecords.get(g_unPlayerIndex) === g_PlayerTokenRecord;
 	if (!bMatchingPlayerMenuPage || !bMatchingPlayerTokenRecord) {
 		throw new Error("SimpleESCMenu.SendMenuToPlayer() did not retain direct player state.");
 	}
-} catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+} catch (OperationError) {
+	g_vecErrors.push(OperationError);
 } finally {
-	if (g_bDirectSendAttempted) {
-		try {
-			const CloseResult = g_SimpleESCMenuInstance.CloseMenuForPlayer(1);
-			if (CloseResult !== undefined) {
-				throw new Error("SimpleESCMenu.CloseMenuForPlayer() returned an undocumented value.");
-			}
-
-			const bPlayerMenuPageRetained = g_SimpleESCMenuInstance.PlayerMenuPages.has(1);
-			const bPlayerTokenRecordRetained = g_SimpleESCMenuInstance.PlayerTokenRecords.has(1);
-			if (bPlayerMenuPageRetained || bPlayerTokenRecordRetained) {
-				throw new Error("SimpleESCMenu.CloseMenuForPlayer() left direct player state behind.");
-			}
-		} catch (CaughtError) {
-			g_vecErrors.push(CaughtError);
+	try {
+		const CloseResult = g_NoticeMenu.CloseMenuForPlayer(g_unPlayerIndex);
+		if (CloseResult !== undefined) {
+			throw new Error("SimpleESCMenu.CloseMenuForPlayer() returned an undocumented value.");
 		}
+	} catch (CloseError) {
+		g_vecErrors.push(CloseError);
+	}
+
+	try {
+		const bPlayerMenuPageRetained = g_NoticeMenu.PlayerMenuPages.has(g_unPlayerIndex);
+		const bPlayerTokenRecordRetained = g_NoticeMenu.PlayerTokenRecords.has(g_unPlayerIndex);
+		if (bPlayerMenuPageRetained || bPlayerTokenRecordRetained) {
+			throw new Error("SimpleESCMenu.CloseMenuForPlayer() left direct player state behind.");
+		}
+	} catch (VerificationError) {
+		g_vecErrors.push(VerificationError);
 	}
 }
 
@@ -594,48 +680,57 @@ if (g_vecErrors.length > 1) {
 
 ### `PagedESCMenu.SendMenuToPlayer`
 
-The paged raw transport clamps the requested page, assigns page-local choices, and stores the exact player token record for later rendering.
+`SendMenuToPlayer(PlayerReference, unPageIndex = 0, TokenRecord = {})` sends
+one paged dialog directly and returns the boolean from
+`messages.CreateDialog()`. `unPageIndex` is a nonnegative, zero-based
+integer. Rendering clamps an index beyond the end to the final page and
+stores that page for the player. Choices are numbered within the page.
+The menu retains the supplied `TokenRecord` by reference. Finish the direct
+send lifecycle with `CloseMenuForPlayer()`.
 
 ```js
 const { PagedESCMenu, PagedESCOption } = require("menus/esc");
 
+const g_unPlayerIndex = 1;
+const g_unRequestedPageIndex = 99;
+const g_unExpectedPageIndex = 1;
 const g_PlayerTokenRecord = { Mode: "current" };
-const g_PagedESCMenuInstance = new PagedESCMenu({ QueueEnabled: false, Description: "Mode: {Mode}", ItemsPerPage: 1, Title: "Destinations" });
+const g_DestinationMenu = new PagedESCMenu({ QueueEnabled: false, Description: "Mode: {Mode}", ItemsPerPage: 1, Title: "Destinations" });
 const g_vecErrors = [];
-let g_bDirectSendAttempted = false;
 
-g_PagedESCMenuInstance.AppendMenuItem(new PagedESCOption("Alpha"));
-g_PagedESCMenuInstance.AppendMenuItem(new PagedESCOption("Bravo"));
+g_DestinationMenu.AppendMenuItem(new PagedESCOption("Alpha"));
+const g_BravoOption = g_DestinationMenu.AppendMenuItem(new PagedESCOption("Bravo"));
 
 try {
-	g_bDirectSendAttempted = true;
-	if (!g_PagedESCMenuInstance.SendMenuToPlayer(1, 99, g_PlayerTokenRecord)) {
+	if (g_DestinationMenu.SendMenuToPlayer(g_unPlayerIndex, g_unRequestedPageIndex, g_PlayerTokenRecord) !== true) {
 		throw new Error("PagedESCMenu.SendMenuToPlayer() could not create the ESC dialog.");
 	}
 
-	const bMatchingPlayerMenuPage = g_PagedESCMenuInstance.GetPlayerMenuPage(1) === 1;
-	const bMatchingPlayerTokenRecord = g_PagedESCMenuInstance.GetPlayerTokenRecord(1) === g_PlayerTokenRecord;
-	if (!bMatchingPlayerMenuPage || !bMatchingPlayerTokenRecord) {
-		throw new Error("PagedESCMenu.SendMenuToPlayer() did not clamp the page or retain its player token record.");
+	const bMatchingPlayerMenuPage = g_DestinationMenu.GetPlayerMenuPage(g_unPlayerIndex) === g_unExpectedPageIndex;
+	const bMatchingPlayerTokenRecord = g_DestinationMenu.GetPlayerTokenRecord(g_unPlayerIndex) === g_PlayerTokenRecord;
+	if (!bMatchingPlayerMenuPage || !bMatchingPlayerTokenRecord || (g_BravoOption.ChoiceIndex !== 1)) {
+		throw new Error("PagedESCMenu.SendMenuToPlayer() did not retain the expected page, choice, or player tokens.");
 	}
-} catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+} catch (OperationError) {
+	g_vecErrors.push(OperationError);
 } finally {
-	if (g_bDirectSendAttempted) {
-		try {
-			const CloseResult = g_PagedESCMenuInstance.CloseMenuForPlayer(1);
-			if (CloseResult !== undefined) {
-				throw new Error("PagedESCMenu.CloseMenuForPlayer() returned an undocumented value.");
-			}
-
-			const bPlayerMenuPageRetained = g_PagedESCMenuInstance.PlayerMenuPages.has(1);
-			const bPlayerTokenRecordRetained = g_PagedESCMenuInstance.PlayerTokenRecords.has(1);
-			if (bPlayerMenuPageRetained || bPlayerTokenRecordRetained) {
-				throw new Error("PagedESCMenu.CloseMenuForPlayer() left direct player state behind.");
-			}
-		} catch (CaughtError) {
-			g_vecErrors.push(CaughtError);
+	try {
+		const CloseResult = g_DestinationMenu.CloseMenuForPlayer(g_unPlayerIndex);
+		if (CloseResult !== undefined) {
+			throw new Error("PagedESCMenu.CloseMenuForPlayer() returned an undocumented value.");
 		}
+	} catch (CloseError) {
+		g_vecErrors.push(CloseError);
+	}
+
+	try {
+		const bPlayerMenuPageRetained = g_DestinationMenu.PlayerMenuPages.has(g_unPlayerIndex);
+		const bPlayerTokenRecordRetained = g_DestinationMenu.PlayerTokenRecords.has(g_unPlayerIndex);
+		if (bPlayerMenuPageRetained || bPlayerTokenRecordRetained) {
+			throw new Error("PagedESCMenu.CloseMenuForPlayer() left direct player state behind.");
+		}
+	} catch (VerificationError) {
+		g_vecErrors.push(VerificationError);
 	}
 }
 
@@ -650,51 +745,69 @@ if (g_vecErrors.length > 1) {
 
 ## Selection
 
-The shared queue registers `menuselect` lazily when `SendMenu()` activates a menu. Ordinary selectable options invoke `SelectCallback`; `CloseOnSelection` then decides whether the queue removes the menu. Paged navigation choices keep the menu active and resend the requested page.
+The shared queue registers `menuselect` when it first sends a menu. Selecting
+an ordinary selectable item calls
+`SelectCallback(unPlayerIndex, OptionValue, SelectedItem, Menu)` if set.
+The queue then applies `ShouldCloseMenuAfterSelection()`, which uses
+`CloseOnSelection` for ordinary choices. Back and Next navigation use the
+paged menu's navigation rules.
 
 ```js
 const { BUTTON_NEXT, PagedESCMenu, PagedESCOption } = require("menus/esc");
 
+const g_unTargetPlayerIndex = 1;
+const g_unFirstPageIndex = 0;
+const g_unSecondPageIndex = 1;
+const g_unFirstChoiceIndex = 1;
+const g_strSecondOptionValue = "second";
 let g_strSelectedOption = null;
 
-const g_PagedESCMenuInstance = new PagedESCMenu({
+const g_NavigationMenu = new PagedESCMenu({
 	ItemsPerPage: 1,
-	SelectCallback(unPlayerIndex, ValueOption) {
-		if (unPlayerIndex !== 1) {
+	SelectCallback(unPlayerIndex, OptionValue) {
+		if (unPlayerIndex !== g_unTargetPlayerIndex) {
 			throw new Error("PagedESCMenu.SelectMenuOption() received an unexpected player index.");
 		}
 
-		g_strSelectedOption = ValueOption;
+		if (typeof OptionValue !== "string") {
+			throw new Error("PagedESCMenu.SelectMenuOption() received an unexpected option value.");
+		}
+
+		g_strSelectedOption = OptionValue;
 	},
 	Title: "Navigation",
 });
-g_PagedESCMenuInstance.AppendMenuItem(new PagedESCOption("Page one", "first"));
-g_PagedESCMenuInstance.AppendMenuItem(new PagedESCOption("Page two", "second"));
+g_NavigationMenu.AppendMenuItem(new PagedESCOption("Page one", "first"));
+g_NavigationMenu.AppendMenuItem(new PagedESCOption("Page two", g_strSecondOptionValue));
 
 function CloseExampleMenu() {
 	const vecErrors = [];
 	try {
-		const bMenuRemoved = g_PagedESCMenuInstance.CloseMenu(1);
+		const bMenuRemoved = g_NavigationMenu.CloseMenu(g_unTargetPlayerIndex);
 		if (typeof bMenuRemoved !== "boolean") {
 			throw new Error("CloseMenu() returned an undocumented value.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (QueueCloseError) {
+		vecErrors.push(QueueCloseError);
 	}
 
 	try {
-		if (g_PagedESCMenuInstance.PlayerMenuPages.has(1) || g_PagedESCMenuInstance.PlayerTokenRecords.has(1)) {
-			const CloseResult = g_PagedESCMenuInstance.CloseMenuForPlayer(1);
+		if (g_NavigationMenu.PlayerMenuPages.has(g_unTargetPlayerIndex) || g_NavigationMenu.PlayerTokenRecords.has(g_unTargetPlayerIndex)) {
+			const CloseResult = g_NavigationMenu.CloseMenuForPlayer(g_unTargetPlayerIndex);
 			if (CloseResult !== undefined) {
 				throw new Error("CloseMenuForPlayer() returned an undocumented value.");
 			}
 		}
+	} catch (DirectCloseError) {
+		vecErrors.push(DirectCloseError);
+	}
 
-		if (g_PagedESCMenuInstance.IsActiveMenu(1) || g_PagedESCMenuInstance.PlayerMenuPages.has(1) || g_PagedESCMenuInstance.PlayerTokenRecords.has(1)) {
+	try {
+		if (g_NavigationMenu.IsActiveMenu(g_unTargetPlayerIndex) || g_NavigationMenu.PlayerMenuPages.has(g_unTargetPlayerIndex) || g_NavigationMenu.PlayerTokenRecords.has(g_unTargetPlayerIndex)) {
 			throw new Error("ESC menu cleanup left player state behind.");
 		}
-	} catch (CaughtError) {
-		vecErrors.push(CaughtError);
+	} catch (VerificationError) {
+		vecErrors.push(VerificationError);
 	}
 
 	if (vecErrors.length === 1) {
@@ -712,24 +825,24 @@ exports.Unload = CloseExampleMenu;
 
 const g_vecErrors = [];
 try {
-	if (!g_PagedESCMenuInstance.SendMenu(1)) {
+	if (g_NavigationMenu.SendMenu(g_unTargetPlayerIndex, g_unFirstPageIndex) !== true) {
 		throw new Error("PagedESCMenu could not activate the navigation example.");
 	}
 
-	if (!g_PagedESCMenuInstance.SelectMenuOption(1, BUTTON_NEXT, 0) || (g_PagedESCMenuInstance.GetPlayerMenuPage(1) !== 1)) {
+	if ((g_NavigationMenu.SelectMenuOption(g_unTargetPlayerIndex, BUTTON_NEXT, g_unFirstPageIndex) !== true) || (g_NavigationMenu.GetPlayerMenuPage(g_unTargetPlayerIndex) !== g_unSecondPageIndex)) {
 		throw new Error("PagedESCMenu.SelectMenuOption() did not advance to the second page.");
 	}
 
-	if (!g_PagedESCMenuInstance.SelectMenuOption(1, 1, 1) || (g_strSelectedOption !== "second")) {
+	if ((g_NavigationMenu.SelectMenuOption(g_unTargetPlayerIndex, g_unFirstChoiceIndex, g_unSecondPageIndex) !== true) || (g_strSelectedOption !== g_strSecondOptionValue)) {
 		throw new Error("PagedESCMenu.SelectMenuOption() did not dispatch the page-local value.");
 	}
-} catch (CaughtError) {
-	g_vecErrors.push(CaughtError);
+} catch (OperationError) {
+	g_vecErrors.push(OperationError);
 } finally {
 	try {
 		CloseExampleMenu();
-	} catch (CaughtError) {
-		g_vecErrors.push(CaughtError);
+	} catch (CleanupError) {
+		g_vecErrors.push(CleanupError);
 	}
 }
 
@@ -742,33 +855,42 @@ if (g_vecErrors.length > 1) {
 }
 ```
 
-Calling `SelectMenuOption()` directly is useful for tests and custom transports, but it does not apply the queue's post-selection close step. Normal plugins should let the registered `menuselect` handler dispatch player input.
+Use the registered `menuselect` handler for player input and automatic
+queue cleanup. A direct `SelectMenuOption()` call runs the menu's selection
+logic. The caller handles any subsequent close policy.
 
 ## `SendESCMenu`
 
-`SendESCMenu()` creates a one-shot `SimpleESCMenu` with `QueueEnabled: false`, puts `strMenuMessage` in the dialog body, and returns the aggregate native send result. It is intended for informational dialogs that do not need a retained callback.
+`SendESCMenu(TargetReferences, strMenuTitle, strMenuMessage, unDisplayTime = 10)`
+sends a one-shot informational dialog. Pass a player index, an object with
+`Index`, or a nonempty array of those references. The title and message go
+to the native dialog fields. `unDisplayTime` is a nonnegative integer in
+seconds. The helper uses a temporary `SimpleESCMenu` with queueing disabled.
+It returns `true` when every native send reports success and `false` when a
+send returns `false`. A thrown send error propagates to the caller.
 
 ```js
 const { CommandReturn } = require("commands");
 const { RegisterCommand, UnregisterCommand } = require("commands/client");
 const { SendESCMenu } = require("menus/esc");
 
-function ShowHelpCallback(Command) {
-	if (!SendESCMenu(Command.Index, "Session help", "Use the configured ready command when prepared.", 12)) {
+const g_strHelpCommandName = "sjs_help";
+let g_bHelpCommandRegistered = false;
+
+function ShowHelpCallback(CommandPayload) {
+	if (SendESCMenu(CommandPayload.Index, "Session help", "Use the configured ready command when prepared.", 12) !== true) {
 		throw new Error("SendESCMenu() could not create the help dialog.");
 	}
 
 	return CommandReturn.Handled;
 }
 
-let g_bHelpCommandRegistered = false;
-
 function ReleaseHelpCommand() {
 	if (!g_bHelpCommandRegistered) {
 		return true;
 	}
 
-	if (UnregisterCommand("sjs_help", ShowHelpCallback) !== true) {
+	if (UnregisterCommand(g_strHelpCommandName, ShowHelpCallback) !== true) {
 		throw new Error("UnregisterCommand() could not unregister sjs_help.");
 	}
 
@@ -779,7 +901,7 @@ function ReleaseHelpCommand() {
 
 exports.Unload = ReleaseHelpCommand;
 
-const g_bHelpCommandRegistrationSucceeded = RegisterCommand("sjs_help", ShowHelpCallback);
+const g_bHelpCommandRegistrationSucceeded = RegisterCommand(g_strHelpCommandName, ShowHelpCallback);
 if (g_bHelpCommandRegistrationSucceeded !== true) {
 	throw new Error("RegisterCommand() could not register the help callback.");
 }
@@ -787,14 +909,22 @@ if (g_bHelpCommandRegistrationSucceeded !== true) {
 g_bHelpCommandRegistered = true;
 ```
 
-`SendESCMenu()` does not expose the temporary menu object or create queued ownership. If the client displays the dialog, its timeout, replacement, and dismissal are handled by the native client; the helper supplies no delivery or closure acknowledgement. Retain an explicit menu object when programmatic closure is needed.
+The result reports the server-side send status. The native client handles
+timeout, replacement, and dismissal of a displayed dialog. Retain an explicit
+menu object when the plugin needs to close the dialog programmatically.
 
 ## Errors
 
-- `TypeError` is thrown when menu options or player-token values are null, non-objects, or arrays; when `Items` is not an array; or when `ListESCOption` receives a non-boolean `Enumerated` or `Highlighted` value.
-- JavaScript guards throw `RangeError` for invalid choice or page-size ranges, negative or non-safe-integer pages and timeouts, player indexes that fail the positive-safe-integer check, and empty target arrays. Native recipient and SDK-availability checks run later and can raise other errors even when the numeric index passes those guards.
-- If the underlying `CreateDialog()` function returns the boolean `false`, the JavaScript wrappers propagate `false` through `SendMenu()`, `SendMenuToPlayer()`, and `SendESCMenu()`. The current native binding returns `true` after its void SDK dispatch, not a client-delivery confirmation. Native exceptions propagate; handle them separately from a transport-provided `false`.
-- Text-renderer and callback exceptions propagate to the method that triggered rendering, selection, or closure.
+- `TypeError` covers invalid option and token records, a non-array `Items`
+  value, and non-boolean flags such as `Enumerated` and `Highlighted`.
+- `RangeError` covers invalid choices, page sizes, page indices, timeouts,
+  player indices, and empty target arrays. The native binding also checks
+  that the recipient is connected and that the SDK supports the transport.
+- A transport `false` propagates through `SendMenu()`, `SendMenuToPlayer()`,
+  and `SendESCMenu()`. With the native binding, `true` confirms that the
+  server dispatched the dialog through the SDK.
+- Native exceptions propagate to the caller. Exceptions from custom renderers
+  and callbacks propagate through the operation that invokes them.
 
 ```js
 const { ListESCOption, PagedESCMenu, SendESCMenu, SimpleESCMenu, SimpleESCOption } = require("menus/esc");
@@ -809,34 +939,33 @@ const g_vecInvalidCallRecords = [
 	{ Call: () => SendESCMenu([], "Title", "Message"), ErrorType: RangeError },
 ];
 for (const { Call, ErrorType } of g_vecInvalidCallRecords) {
-	let bThrown = false;
-	let CaughtValue;
-
 	try {
 		Call();
-	} catch (CaughtError) {
-		bThrown = true;
-		CaughtValue = CaughtError;
+	} catch (ThrownValue) {
+		if (!(ThrownValue instanceof ErrorType)) {
+			throw ThrownValue;
+		}
+
+		continue;
 	}
 
-	if (!bThrown) {
-		throw new Error("The menus/esc operation did not throw " + ErrorType.name + ".");
-	}
-
-	if (!(CaughtValue instanceof ErrorType)) {
-		throw CaughtValue;
-	}
+	throw new Error(`The menus/esc operation did not throw ${ErrorType.name}.`);
 }
 ```
 
 ## Lifecycle
 
-- `SendMenu()` with the default `QueueEnabled: true` creates queue ownership. Use `CloseMenu(TargetReferences)` during unload to remove queued ownership and attempt player-state cleanup. Empty dialog replacement follows the `CloseMenuForPlayer()` callback-ordering limitations above; successful JavaScript cleanup is not client-side closure confirmation.
-- `SendMenuToPlayer()` and `SendMenu()` with `QueueEnabled: false` retain state only on the menu object. Call `CloseMenuForPlayer(PlayerReference)` for every displayed client; `CloseMenu()` cannot find direct sends.
-- Dialog levels are assigned per player by this module instance and wrap after its internal maximum. They request native display ordering; the JavaScript counter does not confirm which dialog the client currently shows.
-- An unmodified `ListESCOption` starts non-selectable even though Source represents it as a nested button record, so selection does not invoke `SelectCallback`. Its public fields remain writable; changing `Selectable` can change that behavior.
-- `SendESCMenu()` does not return a retained menu owner. Use it only when timeout-based lifetime is sufficient.
-- ESC menus require a connected server-side player and cannot display in the game main menu.
+- With the default `QueueEnabled: true`, `SendMenu()` uses the player queue.
+  Call `CloseMenu(TargetReferences)` during unload to remove queued entries
+  and release their player state.
+- With `QueueEnabled: false`, `SendMenu()` uses the same direct transport as
+  `SendMenuToPlayer()`. Call `CloseMenuForPlayer(PlayerReference)` for each
+  target of a direct send attempt.
+- Each module instance tracks dialog levels per player. Levels advance from
+  `1` to `1024`, then wrap to `1`. The SDK uses the level for native display
+  ordering.
+- Use `SendESCMenu()` for an informational dialog with a client-managed
+  lifetime.
 
 ## Related modules
 

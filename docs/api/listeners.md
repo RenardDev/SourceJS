@@ -1,8 +1,10 @@
 # `require("listeners")`
 
-> AI agents: use the contents to find the relevant API, then verify its producer and package contract. This project-owned page is hand-maintained from `src/sourcejs/modules/ModuleBindings.cpp`, `packages/sourcejs/listeners.js`, and native VSP event producers; the automatic-event table is not proof that every manager has an automatic producer.
+> AI navigation: the contents link to the raw transport, manager APIs, automatic event producers, and ownership rules.
 
-The `listeners` module exposes SourceJS runtime events, high-level listener managers, deterministic subscription objects, VSP lifecycle callbacks, and the managed entity-output hook. It is separate from engine game events in [`events`](events.md) and machine-code hooks in [`memory/hooks`](memory-hooks.md).
+The `listeners` module exposes SourceJS runtime events, listener managers, subscriptions with explicit disposal, VSP lifecycle callbacks, and the managed entity-output hook. [Package entry point](../../packages/sourcejs/listeners.js)
+
+For engine game events or native hook APIs, see their respective references. [Game events](events.md) | [Memory hooks](memory-hooks.md)
 
 ## Contents
 
@@ -15,8 +17,9 @@ The `listeners` module exposes SourceJS runtime events, high-level listener mana
 - [Client connection control](#client-connection-control)
 - [Server output control](#server-output-control)
 - [Entity outputs](#entity-outputs)
-- [Explicit channels](#explicit-channels)
-- [Button transitions](#button-transitions)
+- [Transmission hook and model cache](#transmission-hook-and-model-cache)
+- [Entity lifecycle](#entity-lifecycle)
+- [Player command events](#player-command-events)
 - [Complete export inventory](#complete-export-inventory)
 - [Ownership and errors](#ownership-and-errors)
 - [Related modules](#related-modules)
@@ -45,11 +48,11 @@ function HandlePluginUnloading(strPluginName) {
 	LogInfo(`Unloading ${strPluginName}.`);
 }
 
-const g_vecListenerSubscriptions = [];
+const vecListenerSubscriptions = [];
 
 function UnloadPlugin() {
 	const vecCleanupFailures = [];
-	for (const ListenerSubscription of g_vecListenerSubscriptions) {
+	for (const ListenerSubscription of vecListenerSubscriptions) {
 		if (ListenerSubscription.Disposed) {
 			continue;
 		}
@@ -69,9 +72,9 @@ function UnloadPlugin() {
 }
 
 try {
-	g_vecListenerSubscriptions.push(RegisterLevelInitListener(HandleLevelInitialization));
-	g_vecListenerSubscriptions.push(RegisterClientDisconnectListener(HandleClientDisconnect));
-	g_vecListenerSubscriptions.push(RegisterPluginUnloadingListener(HandlePluginUnloading));
+	vecListenerSubscriptions.push(RegisterLevelInitListener(HandleLevelInitialization));
+	vecListenerSubscriptions.push(RegisterClientDisconnectListener(HandleClientDisconnect));
+	vecListenerSubscriptions.push(RegisterPluginUnloadingListener(HandlePluginUnloading));
 } catch (RegistrationError) {
 	try {
 		UnloadPlugin();
@@ -82,17 +85,17 @@ try {
 	throw RegistrationError;
 }
 
-module.exports = { UnloadPlugin };
+module.exports = { Unload: UnloadPlugin };
 ```
 
-Each event-specific `Register...Listener` factory returns a `ListenerManagerDecorator`; the low-level `RegisterListener()` returns a boolean. Retain the decorator and call `DisposeListener()` when the owning feature is disabled. SourceJS also removes callbacks owned by a plugin context when that plugin unloads.
+Each event-specific `Register...Listener` factory returns a `ListenerManagerDecorator`. Low-level `RegisterListener()` returns a boolean. Retain the decorator and call `DisposeListener()` when disabling the feature. SourceJS calls the plugin's `Unload` export during shutdown and removes callbacks owned by the unloaded plugin context.
 
 ## Event transport
 
-Every plugin runs in a separate V8 context. The low-level event channel therefore transports a string, not a JavaScript object reference:
+Each plugin runs in a separate V8 context. The low-level channel carries text across contexts.
 
 ```text
-publisher value -> JSON string -> native runtime -> receiving plugin context
+publisher payload -> serialized text -> native runtime -> receiving plugin context
 ```
 
 Native VSP producers and `ListenerManager.EmitListenerEvent()` use this envelope:
@@ -101,35 +104,69 @@ Native VSP producers and `ListenerManager.EmitListenerEvent()` use this envelope
 { "Arguments": ["first argument", 42] }
 ```
 
-Low-level callbacks receive `(strEventName, strSerializedPayload)`. High-level managers require valid JSON containing a non-array object with its own `Arguments` array, then call their callbacks positionally. An inherited `Arguments` property is not accepted and its getter is not invoked. A raw string, empty payload, primitive, or array is not a valid manager envelope. A manager bridge ignores an event-name mismatch before decoding.
+Low-level callbacks receive `(strEventName, strSerializedPayload)`. The manager bridge checks the event name before decoding. It requires a JSON object with its own `Arguments` array and passes the array entries as positional arguments. Requiring an own property bypasses inherited `Arguments` getters.
 
-JavaScript publisher values must be JSON-serializable: ordinary `JSON.stringify()` does not serialize `bigint` values, including nested ones. Native producers encode addresses with the SourceJS `$SourceJSBigInt` marker. `ListenerManager` converts a top-level argument object with exactly that one key and a string value to `bigint`; it does not recursively convert nested records or arrays. An invalid marker string throws `TypeError`.
+Raw emission passes a string through, turns nullish payloads into empty text, and applies `JSON.stringify()` to other values. Ordinary JSON serialization throws for `bigint`, including nested values. Native producers encode addresses using the SourceJS `$SourceJSBigInt` marker. The manager decodes a top-level argument object containing exactly that key with a string value. Marker text that fails `BigInt()` conversion throws `TypeError`. Nested objects and arrays retain their decoded JSON form.
 
-Native `Entity`, `Player`, `KeyValues`, memory-view, and hook objects cannot be shared between plugin contexts. Send stable data such as an entity index or network ID and reconstruct the live object in the receiver. A channel identifier is not proof that a retained native address is still valid.
+Send plain data for native `Entity`, `Player`, `KeyValues`, memory-view, and hook references. Re-resolve the live object in the receiving context and validate its identity and lifetime before using it.
 
 ## Low-level API
 
 ### `RegisterListener(strEventName, Callback)`
 
-`RegisterListener` validates its arguments, calls native `AddListener`, and returns `true` when the runtime registers the callback or `false` when registration is rejected. `Callback` receives `(strEventName, strSerializedPayload)`. `strEventName` must be a non-empty string and `Callback` must be a function.
+Pass a non-empty string and a function. Native `AddListener` returns `true` on registration or `false` when it rejects the registration. The callback receives `(strEventName, strSerializedPayload)`.
 
 ### `UnregisterListener(strEventName, Callback)`
 
-`UnregisterListener` applies the same non-empty-string/function validation, then calls native `RemoveListener` for the exact function registered by `RegisterListener()`. It removes one matching registration and returns `true`, or returns `false` when no match exists. Low-level duplicate registrations are separate entries; high-level managers reject duplicates.
+Pass the same event name and function object used at registration. Native `RemoveListener` returns `true` after removing one matching entry, or `false` when none exists. Each low-level duplicate is a separate registration. High-level managers reject duplicate callbacks.
 
 ### `EmitListenerEvent(strEventName, Payload = "")`
 
-`EmitListenerEvent` serializes the payload and calls native `Emit`. A string is forwarded unchanged; another serializable value is encoded with `JSON.stringify()`. `null` and `undefined` become an empty payload. Cycles and `bigint` values throw; values for which serialization produces no string also throw before dispatch.
+`EmitListenerEvent` serializes the payload before calling native `Emit`. Strings pass through unchanged and nullish values become empty text. Other values use `JSON.stringify()`. A cycle, `bigint`, or serialization with no string result throws before dispatch.
 
-The returned count is the number of low-level registrations sampled before dispatch, including duplicates and manager bridges, not the number of high-level callbacks or an acknowledgement of success. Native dispatch uses a snapshot and logs callback exceptions before continuing other low-level registrations; it does not return those callback results or await returned promises.
+The return value counts low-level registrations before dispatch, including duplicates and manager bridges. The runtime dispatches a snapshot of those registrations and logs callback exceptions before continuing. Callback return values are discarded and any returned Promise remains the callback's responsibility.
 
 ### `GetListenerCount(strEventName)`
 
 Returns the process-wide number of low-level callbacks currently registered for the exact event name.
 
-The underlying native `listeners.Emit(strEventName, strEventPayload?)` accepts a string payload or an omitted, empty payload; serialization by `EmitListenerEvent()` happens before that native call. Failed native string conversion/encoding prevents dispatch and reports `The event payload could not be converted to a native string.` The listener count is sampled before dispatch. C++ failures in native emission or counting become callback-specific JavaScript errors without exposing the underlying exception text, not recovery from invalid native memory or fatal V8 out-of-memory termination.
+The raw native `listeners.Emit(strEventName, strEventPayload?)` binding accepts a string payload or omission for empty text. A native payload encoding failure reports `The event payload could not be converted to a native string.` before dispatch. Caught C++ failures in emission or counting become callback-specific JavaScript errors.
 
-The following example implements a real serialized health channel without sharing a `Player` object:
+### `ListMCPListenerRecordsJSON()`
+
+Returns a JavaScript array of JSON-safe snapshots for the listener managers exposed to the MCP adapter in the current plugin context.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `listener_id` | `string` | Identifier in the form `event:<name>`. |
+| `topic` | `string` | Exact managed event name. |
+| `count` | `number` | Number of managed callbacks. |
+| `initialized` | `boolean` | Current initialization flag of the manager. |
+
+```js
+const { LogInfo } = require("core/logger");
+const { ListMCPListenerRecordsJSON } = require("listeners");
+
+for (const ListenerRecord of ListMCPListenerRecordsJSON()) {
+	LogInfo(`MCP listener ID=${ListenerRecord.listener_id} Topic=${ListenerRecord.topic} Count=${ListenerRecord.count} Initialized=${ListenerRecord.initialized}`);
+}
+```
+
+### `RemoveMCPListenerJSON(strListenerID)`
+
+Pass a string `listener_id` from the inventory. A string without the `event:` prefix or a non-string value throws `TypeError`. An unknown event name returns `false`. A known manager clears all of its managed callbacks and returns `true`, including when the manager was already empty. Cleanup errors propagate from the manager.
+
+Use the following example in a dedicated plugin context where clearing that manager is intentional.
+
+```js
+const { RemoveMCPListenerJSON } = require("listeners");
+
+if (!RemoveMCPListenerJSON("event:ServerOutput")) {
+	throw new Error("The ServerOutput manager is unavailable.");
+}
+```
+
+A custom health channel can send a player index, user ID, and health as JSON. The receiver resolves the current player before using its name.
 
 ```js
 const {
@@ -142,7 +179,7 @@ const { GetAllPlayers } = require("filters/players");
 const { Player } = require("players/entity");
 const { LogInfo } = require("core/logger");
 
-const g_RunHealthChannelExample = () => {
+const RunHealthChannelExample = () => {
 	const strEventName = "SourceJS:HealthChanged";
 	const vecCurrentPlayers = GetAllPlayers();
 	if (vecCurrentPlayers.length === 0) {
@@ -200,10 +237,10 @@ const g_RunHealthChannelExample = () => {
 	}
 };
 
-g_RunHealthChannelExample();
+RunHealthChannelExample();
 ```
 
-Use an application-specific prefix for custom event names. SourceJS-owned event and channel names use PascalCase; exact external/native/engine event-name values remain unchanged.
+Prefix custom event names with a name specific to the application. Use PascalCase for SourceJS-owned names and preserve exact native or external event values.
 
 ## `ListenerManager`
 
@@ -211,46 +248,46 @@ Use an application-specific prefix for custom event names. SourceJS-owned event 
 
 `new ListenerManager(strEventName, ManagerOptions = {})`
 
-`strEventName` is a non-empty string. `ManagerOptions` must be a non-null, non-array object. `AutoBridge` is the only accepted own key; unknown own keys, including symbols, throw. An own `AutoBridge` must be a strict boolean, so `{ AutoBridge: undefined }` is invalid. Inherited options are ignored, and an absent own option defaults to `true`.
+`strEventName` is a non-empty string. `ManagerOptions` must be a non-null, non-array object. Its only supported own key is `AutoBridge`, which must be a primitive boolean when present. Unknown own keys, including symbols, throw. Without an own `AutoBridge` property, the value defaults to `true`.
 
-An automatic manager installs one native low-level bridge when its first callback is registered and removes that bridge after its last callback is removed. With `AutoBridge: false`, `NotifyListeners()` is local-only unless a subclass supplies another source.
+An automatic manager installs one low-level bridge on the first registration and removes it on the last removal. With `AutoBridge: false`, supply events through direct `NotifyListeners()` calls or through a subclass's event source.
 
 ### Fields and getters
 
 | Member | Access | Type | Meaning |
 | --- | --- | --- | --- |
 | `EventName` | Read/write field | `string` | Exact native/custom channel name. |
-| `ListenerCallbacks` | Read/write field | `Set<Function>` | Live callbacks owned by this manager. |
+| `ListenerCallbacks` | Read/write field | `Set<function>` | Live callbacks owned by this manager. |
 | `AutoBridge` | Read/write field | `boolean` | Whether first/last registration owns a native bridge. |
-| `RuntimeCallback` | Read/write field | `Function` | Low-level envelope decoder registered with the native runtime. |
-| `Initialized` | Read/write field | `boolean` | Whether first-listener setup is active. |
+| `RuntimeCallback` | Read/write field | `function` | Low-level envelope decoder registered with the native runtime. |
+| `Initialized` | Read/write field | `boolean` | Current manager initialization flag. |
 | `ListenerCount` | Read-only getter | `number` | Current callback count. |
 | `Empty` | Read-only getter | `boolean` | `true` when the callback count is zero. |
 
-The fields are writable, but replacing them while subscribed or mutating `ListenerCallbacks` directly bypasses bridge/lifecycle ownership. Use registration and cleanup methods instead. The live set and its iterator are not stable snapshots.
+Use registration and cleanup methods to keep the callback set and native bridge in sync. `ListenerCallbacks` exposes the live set, so its iterator reflects mutations.
 
 ### Methods
 
 | Method | Result | Behavior |
 | --- | --- | --- |
-| [`RegisterListener(ListenerCallback)`](#registerlistenerstreventname-callback) | `Function` | Registers and returns `ListenerCallback`; duplicate registration or native bridge rejection throws. |
-| [`UnregisterListener(ListenerCallback)`](#unregisterlistenerstreventname-callback) | `true` | Removes an existing callback; an unknown callback throws. |
+| [`RegisterListener(ListenerCallback)`](#registerlistenerstreventname-callback) | `function` | Registers and returns `ListenerCallback`. Duplicate registration or native bridge rejection throws. |
+| [`UnregisterListener(ListenerCallback)`](#unregisterlistenerstreventname-callback) | `true` | Removes an existing callback. An unknown callback throws. |
 | `HasListener(ListenerCallback)` | `boolean` | Tests exact callback identity. |
-| `NotifyListeners(...vecCallbackArguments)` | `number` | Calls a snapshot of this manager's callbacks synchronously in insertion order and returns the invoked count. A throw stops the remaining callbacks and propagates; returned promises are not awaited. |
-| [`EmitListenerEvent(...vecCallbackArguments)`](#emitlistenereventstreventname-payload--) | `number` | Sends `{ Arguments: vecCallbackArguments }` through the native channel and returns its pre-dispatch low-level registration count, not this manager's callback count. |
-| `ClearListeners()` | `ListenerManager` | Unregisters a snapshot in order and returns this manager on success. Stops at the first failure; removals already completed are not rolled back. |
-| `GetAllListeners()` | `Function[]` | Returns a point-in-time callback array. |
+| `NotifyListeners(...vecCallbackArguments)` | `number` | Calls a snapshot synchronously in insertion order and returns the invoked count. A thrown exception propagates immediately. Callbacks handle their own returned Promises. |
+| [`EmitListenerEvent(...vecCallbackArguments)`](#emitlistenereventstreventname-payload--) | `number` | Sends `{ Arguments: vecCallbackArguments }` through the native channel and returns its pre-dispatch low-level registration count. |
+| `ClearListeners()` | `ListenerManager` | Unregisters a snapshot in order and returns this manager on success. On the first failure it throws and keeps earlier removals. |
+| `GetAllListeners()` | `function[]` | Returns a point-in-time callback array. |
 | `[Symbol.iterator]()` | iterator | Iterates the live callback `Set`. |
 
-Subclasses may define `InitializeListenerManager()` and `FinalizeListenerManager()`. They run on the zero-to-one and one-to-zero callback transitions. An initializer that throws must clean its own partial resources: automatic rollback calls the finalizer only after initialization returned successfully.
+Subclasses may define `InitializeListenerManager()` and `FinalizeListenerManager()`. They run during first registration and last removal, respectively. An initializer that throws must clean up its own partial resources. Automatic rollback calls the finalizer, when supplied, only after successful initialization.
 
-Subscription changes on the same manager are non-reentrant: nested `RegisterListener()`, `UnregisterListener()`, or `ClearListeners()` during a registration/removal operation throw `Error`, including from lifecycle hooks or hook getters. The transition guard resets after success, validation failures, thrown hooks, and rollback, so the manager remains retryable according to the failure rules below. Ordinary notification callbacks may still add or remove subscriptions using the documented snapshot behavior; operations on other managers remain independent.
+Nested `RegisterListener()`, `UnregisterListener()`, or `ClearListeners()` on the same manager throw `Error` during registration or removal, including from lifecycle hooks or hook getters. The transition guard resets when the operation exits. Ordinary notification callbacks can add or remove subscriptions while dispatch iterates its snapshot. Other managers keep independent lifecycle state.
 
 If native bridge registration returns `false`, no callback is added and completed initialization is rolled back through `FinalizeListenerManager()`. A cleanup failure is combined with the registration error in `AggregateError`. When rollback succeeds, the manager remains uninitialized, empty, and retryable.
 
-During last-listener removal, a finalization error followed by rejected bridge restoration is reported as `AggregateError` containing both failures. The callback remains in the manager, but its native bridge could not be restored; handle this failure before reusing the manager.
+During last-listener removal, a finalization failure keeps the callback in the manager. If bridge restoration also fails, `AggregateError` contains both failures in attempt order. Handle the restoration failure before reusing that manager.
 
-The sample's decorator receives its own emission. Another plugin can subscribe to the same channel to receive the serialized arguments across contexts:
+The sample's decorator receives its own emission. A subscription in another plugin can receive the same serialized arguments on this channel.
 
 ```js
 const { GetAllPlayers } = require("filters/players");
@@ -258,7 +295,7 @@ const { GetGlobalVariables } = require("globals");
 const { ListenerManager, ListenerManagerDecorator } = require("listeners");
 const { LogInfo } = require("core/logger");
 
-const g_RunRoundReadyExample = () => {
+const RunRoundReadyExample = () => {
 	const RoundReadyListenerManager = new ListenerManager("SourceJS:RoundReady");
 
 	function HandleRoundReady(strMapName, unConnectedPlayerCount) {
@@ -267,6 +304,7 @@ const g_RunRoundReadyExample = () => {
 
 	const RoundReadyListenerSubscription = new ListenerManagerDecorator(RoundReadyListenerManager, HandleRoundReady);
 	const vecFailures = [];
+
 	try {
 		const unSelectedCallbackCount = RoundReadyListenerManager.EmitListenerEvent(GetGlobalVariables().MapName, GetAllPlayers().length);
 		if (unSelectedCallbackCount < 1) {
@@ -293,17 +331,17 @@ const g_RunRoundReadyExample = () => {
 	}
 };
 
-g_RunRoundReadyExample();
+RunRoundReadyExample();
 ```
 
-`NotifyListeners()` is the correct operation for a live local object:
+Use `NotifyListeners()` to pass a live object directly to callbacks in the current context.
 
 ```js
 const { ListenerManager } = require("listeners");
 const { GetAllPlayers } = require("filters/players");
 const { Player } = require("players/entity");
 
-const g_RunLocalPlayerListenerExample = () => {
+const RunLocalPlayerListenerExample = () => {
 	const vecCurrentPlayers = GetAllPlayers();
 	if (vecCurrentPlayers.length === 0) {
 		throw new Error("Local-player listener example requires a connected player.");
@@ -324,6 +362,7 @@ const g_RunLocalPlayerListenerExample = () => {
 
 	const RegisteredCallback = LocalPlayerListenerManager.RegisterListener(ReceivePlayer);
 	const vecFailures = [];
+
 	try {
 		if ((RegisteredCallback !== ReceivePlayer) || (LocalPlayerListenerManager.NotifyListeners(CurrentPlayer) !== 1)) {
 			throw new Error("Local-player listener delivery failed.");
@@ -349,31 +388,31 @@ const g_RunLocalPlayerListenerExample = () => {
 	}
 };
 
-g_RunLocalPlayerListenerExample();
+RunLocalPlayerListenerExample();
 ```
 
-Do not use `EmitListenerEvent(CurrentPlayer)` to transfer a live player. Send `CurrentPlayer.Index` and reconstruct the player in the receiving context.
+To notify another context, emit plain data such as `CurrentPlayer.Index` and `CurrentPlayer.UserID`. Resolve the player by index at reception and verify the user ID before using the wrapper.
 
 ## `ListenerManagerDecorator`
 
 `new ListenerManagerDecorator(ListenerManagerValue, ListenerCallback)`
 
-The constructor requires a `ListenerManager` value, stores it in `ListenerManager`, stores the validated callback as `ListenerCallback`, registers it immediately, and initializes `Disposed` to `false`. These are read/write fields, not read-only getters; leave them unchanged while the subscription owns a registration.
+The constructor requires a `ListenerManager` instance and a function. It stores both, initializes `Disposed` to `false`, and registers the callback immediately. Keep these read/write fields intact while the decorator owns a registration.
 
 | Member | Behavior |
 | --- | --- |
 | `ListenerManager` | Manager that owns the callback. |
 | `ListenerCallback` | Exact registered function. |
 | `Disposed` | Becomes `true` only after `DisposeListener()` unregisters successfully. |
-| `InvokeListenerCallback(...vecCallbackArguments)` | Calls the stored callback with the decorator as its receiver and returns its value, including after disposal; throws propagate and returned promises are not awaited. |
-| `DisposeListener()` | Unregisters once; failures remain retryable, success returns `true`, and later calls return `false`. |
+| `InvokeListenerCallback(...vecCallbackArguments)` | Calls the stored callback with the decorator as its receiver, including after disposal. Returns the callback's value directly and propagates a throw. |
+| `DisposeListener()` | Unregisters the callback and returns the manager's result. A successful disposal returns `true` and later calls return `false`. A failure leaves disposal retryable. |
 
-Direct invocation is useful when one code path must share the same behavior as the event callback:
+Use direct invocation to run the same callback locally and receive its return value.
 
 ```js
 const { ListenerManager, ListenerManagerDecorator } = require("listeners");
 
-const g_RunCacheInvalidationExample = () => {
+const RunCacheInvalidationExample = () => {
 	const CacheInvalidationListenerManager = new ListenerManager("SourceJS:CacheInvalidated");
 	const setInvalidatedCacheKeys = new Set();
 
@@ -385,6 +424,7 @@ const g_RunCacheInvalidationExample = () => {
 
 	const CacheInvalidationListenerSubscription = new ListenerManagerDecorator(CacheInvalidationListenerManager, InvalidateCacheKey);
 	const vecFailures = [];
+
 	try {
 		const unInvalidatedKeyCount = CacheInvalidationListenerSubscription.InvokeListenerCallback("weapons");
 		const unSelectedCallbackCount = CacheInvalidationListenerManager.EmitListenerEvent("entities");
@@ -414,42 +454,56 @@ const g_RunCacheInvalidationExample = () => {
 	}
 };
 
-g_RunCacheInvalidationExample();
+RunCacheInvalidationExample();
 ```
 
 The `Register...Listener` exports are factories for this same subscription type.
 
 ## Automatic VSP events
 
-These managers receive events from VSP callbacks, native lifecycle, or the specified hook. The paired decorator is the normal plugin-facing API. VSP callbacks forwarded by `Application` require SourceJS to be loaded and unpaused; registering a manager does not make an absent SDK producer available. Manually emitting the channel is not the same as performing the corresponding engine action.
+These managers receive events from VSP callbacks, native lifecycle, hooks, and runtime subsystems. Use the paired decorator to subscribe. Each producer has its own SDK and runtime requirements. VSP callbacks forwarded by `Application` require SourceJS to be loaded and unpaused. Manual emission delivers a notification on the channel.
 
 | Decorator exports | Manager exports | Callback signature | Native timing |
 | --- | --- | --- | --- |
-| `RegisterLevelInitListener` | `LevelInitManager` | `(strMapName)` | `LevelInit`; the map is beginning to load. |
-| `RegisterServerActivateListener` | `ServerActivateManager` | `(vecEdictIndexes, nEdictCount, nMaximumClients)` | `ServerActivate`; contains indices `0` through `nEdictCount - 1`, or is empty when `nEdictCount <= 0`. |
-| `RegisterTickListener` | `TickManager` | `()` | Each loaded, unpaused, simulating `GameFrame`; separate from the earlier async-result pump. |
+| `RegisterLevelInitListener` | `LevelInitManager` | `(strMapName)` | `LevelInit`, as the map begins loading. |
+| `RegisterServerActivateListener` | `ServerActivateManager` | `(vecEdictIndexes, nEdictCount, nMaximumClients)` | `ServerActivate`. The array contains indexes `0` through `nEdictCount - 1`, or is empty for a nonpositive count. |
+| `RegisterTickListener` | `TickManager` | `()` | Each simulating `GameFrame` while loaded and unpaused, after the async-result pump. |
 | `RegisterLevelShutdownListener` | `LevelShutdownManager` | `()` | Forwarded VSP `LevelShutdown` calls while loaded and unpaused. |
 | `RegisterLevelEndListener` | `LevelEndManager` | `()` | Once after shutdown for a level previously initialized by SourceJS. |
-| `RegisterClientConnectListener` | `ClientConnectManager` | `(ClientConnectContext)` | Before the connection is accepted; can reject it. |
+| `RegisterClientConnectListener` | `ClientConnectManager` | `(ClientConnectContext)` | Before acceptance, while the callback can reject the connection. |
 | `RegisterClientActiveListener` | `ClientActiveManager` | `(nClientIndex)` | Client has become active. |
 | `RegisterClientDisconnectListener` | `ClientDisconnectManager` | `(nClientIndex)` | Client is disconnecting. |
 | `RegisterClientPutInServerListener` | `ClientPutInServerManager` | `(nClientIndex, strPlayerName)` | Client receives a server entity. |
 | `RegisterClientSettingsChangedListener` | `ClientSettingsChangedManager` | `(nClientIndex)` | Client settings changed. |
-| `RegisterClientFullyConnectListener` | `ClientFullyConnectManager` | `(nClientIndex)` | Newer VSP callback reports a fully connected client. |
-| `RegisterEdictAllocatedListener` | `EdictAllocatedManager` | `(nEdictIndex)` | An edict was allocated. |
-| `RegisterEdictFreedListener` | `EdictFreedManager` | `(unEdictAddress)` | An edict is being freed; its process-local address is delivered as `bigint`, not as a live object, and must not be retained for later dereference. |
+| `RegisterConVarChangedListener` | `ConVarChangedManager` | `(ConVar, strOldValue)` | Synchronous game-thread notification after the engine changes a registered ConVar, when the SDK exposes the global change callback. Protected ConVars are excluded. The old numeric value is formatted as a string if the engine does not provide one. |
+| `RegisterClientFullyConnectListener` | `ClientFullyConnectManager` | `(nClientIndex)` | The VSP callback reports a fully connected client. If the SDK does not declare it, SourceJS observes the engine's `player_connect_full` event where available and resolves its user ID to a current client. |
+| `RegisterEdictAllocatedListener` | `EdictAllocatedManager` | `(nEdictIndex)` | The engine allocated an edict. Requires the engine's VSP 003 edict callbacks or a newer compatible interface. |
+| `RegisterEdictFreedListener` | `EdictFreedManager` | `(unEdictAddress)` | The engine is freeing an edict. Requires the VSP 003 edict callbacks or a newer compatible interface. The `bigint` address identifies the edict at notification time. Discard it before later native access. |
 | `RegisterNetworkIDValidatedListener` | `NetworkIDValidatedManager` | `(strUserName, strNetworkID)` | Steam/network identity validation completed. |
-| `RegisterQueryCVarValueFinishedListener` | `QueryCVarValueFinishedManager` | `(nQueryCookie, nClientIndex, nQueryStatus, strCVarName, strCVarValue)` | Client CVar query completed; the automatic VSP producer is absent on `darkm`. |
+| `RegisterQueryCVarValueFinishedListener` | `QueryCVarValueFinishedManager` | `(nQueryCookie, nClientIndex, nQueryStatus, strCVarName, strCVarValue)` | Reports completion of a client CVar query on branches that expose the VSP producer. The `darkm` branch omits it. |
 | `RegisterPluginLoadingListener` | `PluginLoadingManager` | `(strPluginName)` | Before the new plugin context executes. |
 | `RegisterPluginLoadedListener` | `PluginLoadedManager` | `(strPluginName)` | After successful execution and registry insertion. |
 | `RegisterPluginUnloadingListener` | `PluginUnloadingManager` | `(strPluginName)` | Before callback/context removal. |
 | `RegisterPluginUnloadedListener` | `PluginUnloadedManager` | `(strPluginName)` | After context and registry removal. |
 | `RegisterServerOutputListener` | `ServerOutputManager` | `(nSeverity, strMessage)` | Tier0 logging output when that SDK/runtime exposes the logging listener API. |
-| `RegisterEntityOutputListener` | `EntityOutputManager` | `(strOutputName, ActivatorEntity, CallerEntity, OutputValue, flDelaySeconds, EntityOutputContext)` | Managed Detours pre-hook on `CBaseEntityOutput::FireOutput`. |
+| `RegisterEntityOutputListener` | `EntityOutputManager` | `(strOutputName, ActivatorEntity, CallerEntity, OutputValue, flDelaySeconds, EntityOutputContext)` | Managed Detours pre-hook on `CBaseEntityOutput::FireOutput`. Dispatch requires a named output and a resolved caller. `ActivatorEntity` can be `null`. |
+| `RegisterEntityCreatedListener` | `EntityCreatedManager` | `(Entity)` | The game adds the entity to its entity list. |
+| `RegisterNetworkedEntityCreatedListener` | `NetworkedEntityCreatedManager` | `(Entity)` | The same notification for an entity in a networked slot. |
+| `RegisterEntityPreSpawnedListener` | `EntityPreSpawnedManager` | `(Entity)` | Before a resolved entity `Spawn` implementation runs. |
+| `RegisterNetworkedEntityPreSpawnedListener` | `NetworkedEntityPreSpawnedManager` | `(Entity)` | The same pre-spawn notification for a networked slot. |
+| `RegisterEntitySpawnedListener` | `EntitySpawnedManager` | `(Entity)` | The game announces that the entity spawned. |
+| `RegisterNetworkedEntitySpawnedListener` | `NetworkedEntitySpawnedManager` | `(Entity)` | The same post-spawn notification for a networked slot. |
+| `RegisterEntityDeletedListener` | `EntityDeletedManager` | `(Entity)` | The game announces removal from its entity list. |
+| `RegisterNetworkedEntityDeletedListener` | `NetworkedEntityDeletedManager` | `(Entity)` | The same removal notification for a networked slot. |
+| `RegisterPlayerRunCommandListener` | `PlayerRunCommandManager` | `(Player, UserCommand, CommandEdit)` | Before the engine runs the command. See [editing player commands](#editing-player-commands). |
+| `RegisterPlayerPostRunCommandListener` | `PlayerPostRunCommandManager` | `(Player, UserCommand)` | After the original command processing returns. |
+| `RegisterVersionUpdateListener` | `VersionUpdateManager` | `(strCurrentVersion, strLatestVersion)` | After the startup check verifies and announces a newer stable release. Installation is manual. |
 
-The plugin being loaded cannot receive its own `PluginLoading` event because its context does not exist yet. It can register during execution and receive its own `PluginLoaded`. An unloading plugin receives `PluginUnloading`, but its removed context cannot receive `PluginUnloaded`.
+`PluginLoading` is emitted before the new context exists. A plugin that subscribes during execution can receive its own `PluginLoaded`. On teardown, `PluginUnloading` is sent before context removal, and the remaining contexts can receive `PluginUnloaded` afterward.
 
 ### Map and client state example
+
+Track active client indexes for the current level. Clear that state on map initialization and end, and release every subscription in the plugin's `Unload` export.
 
 ```js
 const {
@@ -462,10 +516,10 @@ const {
 const { Player } = require("players/entity");
 const { LogInfo } = require("core/logger");
 
-const g_setActivePlayerIndexes = new Set();
+const setActivePlayerIndexes = new Set();
 
 function HandleLevelInitialization(strMapName) {
-	g_setActivePlayerIndexes.clear();
+	setActivePlayerIndexes.clear();
 	LogInfo(`Initializing ${strMapName}.`);
 }
 
@@ -475,27 +529,29 @@ function HandleServerActivate(vecEdictIndexes, nEdictCount, nMaximumClients) {
 }
 
 function HandleClientActive(nClientIndex) {
-	g_setActivePlayerIndexes.add(nClientIndex);
+	setActivePlayerIndexes.add(nClientIndex);
 
 	const CurrentPlayer = Player(nClientIndex);
 	if ((CurrentPlayer === null) || !CurrentPlayer.Say("SourceJS is ready.")) {
 		throw new Error(`Failed to greet active player #${nClientIndex}.`);
 	}
+
+	LogInfo(`Active clients tracked: ${setActivePlayerIndexes.size}.`);
 }
 
 function HandleClientDisconnect(nClientIndex) {
-	g_setActivePlayerIndexes.delete(nClientIndex);
+	setActivePlayerIndexes.delete(nClientIndex);
 }
 
 function HandleLevelEnd() {
-	g_setActivePlayerIndexes.clear();
+	setActivePlayerIndexes.clear();
 }
 
-const g_vecListenerSubscriptions = [];
+const vecListenerSubscriptions = [];
 
 function UnloadPlugin() {
 	const vecCleanupFailures = [];
-	for (const ListenerSubscription of g_vecListenerSubscriptions) {
+	for (const ListenerSubscription of vecListenerSubscriptions) {
 		if (ListenerSubscription.Disposed) {
 			continue;
 		}
@@ -515,11 +571,11 @@ function UnloadPlugin() {
 }
 
 try {
-	g_vecListenerSubscriptions.push(RegisterLevelInitListener(HandleLevelInitialization));
-	g_vecListenerSubscriptions.push(RegisterServerActivateListener(HandleServerActivate));
-	g_vecListenerSubscriptions.push(RegisterClientActiveListener(HandleClientActive));
-	g_vecListenerSubscriptions.push(RegisterClientDisconnectListener(HandleClientDisconnect));
-	g_vecListenerSubscriptions.push(RegisterLevelEndListener(HandleLevelEnd));
+	vecListenerSubscriptions.push(RegisterLevelInitListener(HandleLevelInitialization));
+	vecListenerSubscriptions.push(RegisterServerActivateListener(HandleServerActivate));
+	vecListenerSubscriptions.push(RegisterClientActiveListener(HandleClientActive));
+	vecListenerSubscriptions.push(RegisterClientDisconnectListener(HandleClientDisconnect));
+	vecListenerSubscriptions.push(RegisterLevelEndListener(HandleLevelEnd));
 } catch (RegistrationError) {
 	try {
 		UnloadPlugin();
@@ -530,10 +586,12 @@ try {
 	throw RegistrationError;
 }
 
-module.exports = { UnloadPlugin };
+module.exports = { Unload: UnloadPlugin };
 ```
 
 ### Edict and identity example
+
+Log allocations by index and use the address from a free notification only as a diagnostic value. The CVar query log records its status and name while omitting the client's value.
 
 ```js
 const {
@@ -544,10 +602,8 @@ const {
 } = require("listeners");
 const { LogInfo } = require("core/logger");
 
-const g_setAllocatedEdictIndexes = new Set();
-
 function HandleEdictAllocated(nEdictIndex) {
-	g_setAllocatedEdictIndexes.add(nEdictIndex);
+	LogInfo(`Allocated edict Index=${nEdictIndex}.`);
 }
 
 function HandleEdictFreed(unEdictAddress) {
@@ -563,11 +619,11 @@ function HandleQueryCVarValueFinished(nQueryCookie, nClientIndex, nQueryStatus, 
 	LogInfo(`QueryCVarValueFinished QueryCookie=${nQueryCookie}, ClientIndex=${nClientIndex}, CVarName=${strCVarName}, QueryStatus=${nQueryStatus}.`);
 }
 
-const g_vecListenerSubscriptions = [];
+const vecListenerSubscriptions = [];
 
 function UnloadPlugin() {
 	const vecCleanupFailures = [];
-	for (const ListenerSubscription of g_vecListenerSubscriptions) {
+	for (const ListenerSubscription of vecListenerSubscriptions) {
 		if (ListenerSubscription.Disposed) {
 			continue;
 		}
@@ -587,10 +643,10 @@ function UnloadPlugin() {
 }
 
 try {
-	g_vecListenerSubscriptions.push(RegisterEdictAllocatedListener(HandleEdictAllocated));
-	g_vecListenerSubscriptions.push(RegisterEdictFreedListener(HandleEdictFreed));
-	g_vecListenerSubscriptions.push(RegisterNetworkIDValidatedListener(HandleNetworkIDValidated));
-	g_vecListenerSubscriptions.push(RegisterQueryCVarValueFinishedListener(HandleQueryCVarValueFinished));
+	vecListenerSubscriptions.push(RegisterEdictAllocatedListener(HandleEdictAllocated));
+	vecListenerSubscriptions.push(RegisterEdictFreedListener(HandleEdictFreed));
+	vecListenerSubscriptions.push(RegisterNetworkIDValidatedListener(HandleNetworkIDValidated));
+	vecListenerSubscriptions.push(RegisterQueryCVarValueFinishedListener(HandleQueryCVarValueFinished));
 } catch (RegistrationError) {
 	try {
 		UnloadPlugin();
@@ -601,17 +657,17 @@ try {
 	throw RegistrationError;
 }
 
-module.exports = { UnloadPlugin };
+module.exports = { Unload: UnloadPlugin };
 ```
 
 ## Client connection control
 
-`RegisterClientConnectListener(ListenerCallback)` receives one mutable context:
+The callback passed to `RegisterClientConnectListener()` receives one mutable context.
 
 | Member | Type | Meaning |
 | --- | --- | --- |
 | `Allowed` | `boolean` | Current connection decision. |
-| `ClientIndex` | `number` | Safe-integer entity index forwarded by VSP; the bridge preserves signed sentinel values. |
+| `ClientIndex` | `number` | Safe-integer entity index forwarded by VSP, including signed sentinel values. |
 | `PlayerName` | `string` | Requested player name. |
 | `NetworkAddress` | `string` | Remote network address text. |
 | `MaximumRejectLength` | `number` | Non-negative safe-integer native rejection-buffer capacity in bytes, including the terminating NUL. The native message may be truncated to fit. |
@@ -619,13 +675,13 @@ module.exports = { UnloadPlugin };
 | `AcceptClientConnection()` | function | Resets the decision to allowed, clears the message, and returns `true`. |
 | `RejectClientConnection(strMessage = "")` | function | Rejects, stores the message, and returns `false`. |
 
-A callback can use the context methods or return `false`, `0`, a rejection string (including `""`), or an object. For an object result, exactly `Allowed: false` rejects, and any string `RejectMessage` also rejects, even with `Allowed: true`. Unknown result properties and other primitive results are ignored; they are not validation errors.
+A callback can use the context methods or return `false`, `0`, a rejection string (including `""`), or an object. An object with `Allowed: false` or any string `RejectMessage` rejects the connection. Other result properties and primitive values are ignored.
 
-One context is shared across the snapshot of this manager's callbacks. Rejection is sticky: a later `AcceptClientConnection()` cannot undo an earlier rejection. The last non-empty rejection message is retained, so a later empty message does not erase it. Keep writable decision fields boolean/string; arbitrary field mutations can break the bridge's expected types.
+One context is shared across the manager's callback snapshot. Once a callback rejects, the final decision stays rejected. The last non-empty rejection message is retained. On rejection without a custom reason, SourceJS writes `Connection rejected by SourceJS.` when the engine supplies a writable buffer. Keep `Allowed` boolean and `RejectMessage` a string.
 
-The native bridge decodes `(nClientIndex, strPlayerName, strNetworkAddress, unMaximumRejectLength)` before constructing the context. The ordinary `ClientConnectManager.NotifyListeners(...)` method does not construct it or aggregate connection decisions. Manual channel emission is not an engine connection attempt. Decide synchronously; returned promises and later mutations of a retained context cannot postpone or change the VSP decision.
+The native bridge decodes `(nClientIndex, strPlayerName, strNetworkAddress, unMaximumRejectLength)` before constructing the context and aggregating decisions. `ClientConnectManager.NotifyListeners(...)` passes the supplied arguments directly to callbacks. VSP uses the decision made synchronously during its connection callback.
 
-Object property names are case-sensitive PascalCase; legacy lowercase spellings are not recognized.
+Decision property names are case-sensitive. This example applies custom checks when `sv_password` has a value.
 
 ```js
 const { GetConVar } = require("cvars");
@@ -648,37 +704,37 @@ function HandleClientConnect(ClientConnectContext) {
 	return true;
 }
 
-const g_ClientConnectionListenerSubscription = RegisterClientConnectListener(HandleClientConnect);
+const ClientConnectionListenerSubscription = RegisterClientConnectListener(HandleClientConnect);
 
 function UnloadPlugin() {
-	if (!g_ClientConnectionListenerSubscription.DisposeListener()) {
+	if (!ClientConnectionListenerSubscription.DisposeListener()) {
 		throw new Error("Client-connect subscription cleanup failed.");
 	}
 }
 
-module.exports = { UnloadPlugin };
+module.exports = { Unload: UnloadPlugin };
 ```
 
-Do not throw intentionally to reject a client. Native callback exceptions are logged and do not provide a rejection message.
+Use a context method or return value to reject a connection. The native dispatcher logs callback exceptions separately.
 
 ## Server output control
 
-`RegisterServerOutputListener(ListenerCallback)` activates the native logging hook lazily through the first low-level `ServerOutput` registration. For automatic engine output, its specialized bridge calls a snapshot of the manager callbacks with `(nSeverity, strMessage)`, where severity is an integer. A manually emitted envelope forwards its `Arguments` positionally without validating argument count, severity, or message types. Exactly `false` or `0` blocks the line; any other result, including a promise, does not block it. Rejection is sticky across the completed callbacks.
+`RegisterServerOutputListener(ListenerCallback)` activates the native logging hook on the first low-level `ServerOutput` registration when available. The bridge calls a snapshot with `(nSeverity, strMessage)` for automatic output. A manually emitted envelope passes its `Arguments` directly. Only an explicit `false` or `0` blocks the line, and a later callback cannot undo that decision.
 
-A thrown high-level callback aborts that manager's aggregation; the native runtime logs the bridge exception and continues other low-level registrations, without applying that failed bridge's decision. Do not throw as an intentional suppression mechanism. Ordinary `ServerOutputManager.NotifyListeners(...)` returns a callback count, not the aggregate output decision. Automatic output requires a loaded, initialized runtime and available Tier0 logging functions; unlike usual VSP callbacks, its producer does not check the paused flag.
+A thrown callback aborts its manager's aggregation. The native runtime logs the exception and continues other low-level registrations, discarding the failed bridge's decision. `ServerOutputManager.NotifyListeners(...)` returns the number of callbacks invoked. Automatic output requires a loaded, initialized runtime and the Tier0 logging functions, and remains active during an application pause.
 
-The native input converter preserves narrow bytes. In a wide-character SDK build, it preserves ASCII code units and replaces each non-ASCII code unit with `?`; this compatibility mapping is not Unicode-to-UTF-8 conversion.
+The native converter preserves narrow bytes. In a wide-character SDK build it copies ASCII code units and replaces every other code unit with `?`.
 
-Automatic interception is suspended while a `ServerOutput` callback or the ordinary Tier0 listeners run, so logging from them does not recursively invoke this bridge. Removing or replacing the last listener during dispatch changes the requested hook state; native restoration applies its final state after dispatch, including blocked output and contained callback failures.
+The runtime suspends interception during the callbacks and ordinary Tier0 dispatch to prevent recursive entry. Removing or replacing the last listener during dispatch changes the requested hook state. Native restoration applies that final state after dispatch, including when output was blocked or a callback threw.
 
 ```js
 const { OutputReturn } = require("core");
 const { RegisterServerOutputListener } = require("listeners");
 
-const g_vecSuppressedServerOutputPrefixes = ["Unknown command: sourcejs_internal_", "Ignoring unreasonable position"];
+const vecSuppressedServerOutputPrefixes = ["Unknown command: sourcejs_internal_", "Ignoring unreasonable position"];
 
 function HandleServerOutput(nSeverity, strMessage) {
-	for (const strPrefix of g_vecSuppressedServerOutputPrefixes) {
+	for (const strPrefix of vecSuppressedServerOutputPrefixes) {
 		if (strMessage.startsWith(strPrefix)) {
 			return OutputReturn.BLOCK;
 		}
@@ -687,37 +743,39 @@ function HandleServerOutput(nSeverity, strMessage) {
 	return OutputReturn.CONTINUE;
 }
 
-const g_ServerOutputListenerSubscription = RegisterServerOutputListener(HandleServerOutput);
+const ServerOutputListenerSubscription = RegisterServerOutputListener(HandleServerOutput);
 
 function UnloadPlugin() {
-	if (!g_ServerOutputListenerSubscription.DisposeListener()) {
+	if (!ServerOutputListenerSubscription.DisposeListener()) {
 		throw new Error("Server-output subscription cleanup failed.");
 	}
 }
 
-module.exports = { UnloadPlugin };
+module.exports = { Unload: UnloadPlugin };
 ```
 
-Logging from this callback reaches ordinary Tier0 listeners while automatic interception is suspended; it does not recursively notify this bridge. Keep callback work short and avoid application-level logging feedback loops. On SDKs or runtime builds without the Tier0 logging listener functions, the manager remains usable as an explicit channel but receives no automatic engine output.
+The example returns `OutputReturn.BLOCK` for matching prefixes. On builds without the Tier0 listener functions, use the manager as an explicit event channel.
 
 ## Entity outputs
 
-`EntityOutputListenerManager` extends `ListenerManager` with `AutoBridge: false`, a read/write `EntityOutputHook` field, and `InitializeListenerManager()` / `FinalizeListenerManager()` methods. The first managed listener creates or reuses the module-scoped `entities/outputs` Detours hook; the last removes that whole shared hook. Coordinate lifecycle ownership with direct `entities/outputs` subscribers: manager teardown can remove their callbacks too.
+`EntityOutputListenerManager` extends `ListenerManager` with `AutoBridge: false`, a read/write `EntityOutputHook` field, and initialization and finalization methods. The first managed listener creates or reuses the module-scoped `entities/outputs` Detours hook. Removing the last listener tears down the entire shared hook, including callbacks installed directly through `entities/outputs`. Coordinate ownership when using both APIs.
 
 | Use | Example |
 | --- | --- |
 | Inspect the existing manager without starting another hook. Import both symbols from `listeners`. | `const bUsesSharedOutputHook = EntityOutputManager instanceof EntityOutputListenerManager;` |
 
-The hook callback decodes the output context and skips an output whose name cannot be resolved, including one whose caller resolves to `null`. This is not a low-level `EntityOutput` runtime bridge. Native hook creation/registration may throw. Managed initialization enables `CreateEntityFireOutputHook()` rollback of a native record created by that attempt: successful rollback leaves no managed hook and the manager is empty and retryable. An existing cached or native hook is never removed by failed initialization, preserving foreign subscribers. If removal of a new record also fails, `AggregateError` contains the registration failure first and cleanup failure second, and the shared hook remains available for explicit `RemoveEntityFireOutputHook()` cleanup. An empty manager or null `EntityOutputHook` field therefore is not proof that no shared hook exists. Successful last-listener teardown still removes the entire shared hook as described above.
+The Detours callback decodes the output context and forwards outputs with a resolved caller and name directly to the manager. Hook creation or registration can throw.
+
+On failed initialization, `CreateEntityFireOutputHook()` attempts to roll back a native record created by that attempt. Successful rollback leaves the manager empty and retryable. Existing cached or native hooks retain their subscribers. If rollback also fails, `AggregateError` reports both failures in attempt order. The shared hook can remain installed even when `EntityOutputHook` is null. Use `RemoveEntityFireOutputHook()` for explicit cleanup when the hook is yours to remove.
 
 The callback arguments are:
 
 1. `strOutputName`: resolved output name such as `OnTrigger`.
 2. `ActivatorEntity`: live Entity or `null`.
-3. `CallerEntity`: live Entity that owns the resolved output; the automatic manager skips unresolved callers rather than invoking this callback with `null`.
-4. `OutputValue`: decoded Variant snapshot record with `Address`, `TypeID`, `Type`, and `Value`, or `null` when `ValueAddress` is `0n`. The record is not a writable native view; its `Address` remains callback-lifetime only.
+3. `CallerEntity`: live Entity that owns the resolved output.
+4. `OutputValue`: decoded Variant snapshot with `Address`, `TypeID`, `Type`, and `Value`, or `null` when `ValueAddress` is `0n`. Its address is borrowed for the callback.
 5. `flDelaySeconds`: finite delay in seconds.
-6. `EntityOutputContext`: decoded low-level record with `bigint` `OutputAddress`, `ValueAddress`, `ActivatorAddress`, and `CallerAddress`, normalized `Arguments`, and the values above. These process-local address snapshots do not extend native-object lifetimes; do not retain them for later dereference.
+6. `EntityOutputContext`: decoded low-level record with `bigint` `OutputAddress`, `ValueAddress`, `ActivatorAddress`, and `CallerAddress`, normalized `Arguments`, and the values above. Treat its addresses as process-local values borrowed for the callback.
 
 ```js
 const { LogInfo } = require("core/logger");
@@ -743,79 +801,90 @@ function HandleEntityOutput(strOutputName, ActivatorEntity, CallerEntity, Output
 	LogInfo(`OutputAddress=0x${EntityOutputContext.OutputAddress.toString(16).toUpperCase()}, ValueAddress=0x${EntityOutputContext.ValueAddress.toString(16).toUpperCase()}, VariantType=${strVariantType}.`);
 }
 
-const g_EntityOutputListenerSubscription = RegisterEntityOutputListener(HandleEntityOutput);
+const EntityOutputListenerSubscription = RegisterEntityOutputListener(HandleEntityOutput);
 
 function UnloadPlugin() {
-	if (!g_EntityOutputListenerSubscription.DisposeListener()) {
+	if (!EntityOutputListenerSubscription.DisposeListener()) {
 		throw new Error("Entity-output subscription cleanup failed.");
 	}
 }
 
-module.exports = { UnloadPlugin };
+module.exports = { Unload: UnloadPlugin };
 ```
 
-This high-level listener observes outputs. Use [`entities/outputs`](entities-outputs.md) or [`memory/hooks`](memory-hooks.md) when the callback must alter raw arguments, call the trampoline, or suppress the original output.
+For raw argument changes, trampoline calls, or output suppression, see the native hook contracts. [Entity outputs](entities-outputs.md) | [Memory hooks](memory-hooks.md)
 
-## Explicit channels
+## Transmission hook and model cache
 
-The following manager/decorator pairs are part of the SourceJS listener vocabulary but currently have no automatic VSP producer in this module. A subsystem, extension, or plugin must call `ListenerManager.NotifyListeners(...)` for local live values or `ListenerManager.EmitListenerEvent(...)` for serialized cross-context values. Ordinary `ListenerManager` does not aggregate blocking return values.
-
-| Decorator exports | Manager exports | Conventional callback arguments |
+| API | Callback | Behavior |
 | --- | --- | --- |
-| `RegisterCombinerPreCacheListener` | `CombinerPreCacheManager` | `(strType, DataHandle)` |
-| `RegisterConVarChangedListener` | `ConVarChangedManager` | `(ConVar, strOldValue)` |
-| `RegisterDataLoadedListener` | `DataLoadedManager` | `(strType, DataHandle)` |
-| `RegisterDataUnloadedListener` | `DataUnloadedManager` | `(strType, DataHandle)` |
-| `RegisterEntityPreSpawnedListener` | `EntityPreSpawnedManager` | `(Entity)` |
-| `RegisterNetworkedEntityPreSpawnedListener` | `NetworkedEntityPreSpawnedManager` | `(Entity)` |
-| `RegisterEntityCreatedListener` | `EntityCreatedManager` | `(Entity)` |
-| `RegisterNetworkedEntityCreatedListener` | `NetworkedEntityCreatedManager` | `(Entity)` |
-| `RegisterEntitySpawnedListener` | `EntitySpawnedManager` | `(Entity)` |
-| `RegisterNetworkedEntitySpawnedListener` | `NetworkedEntitySpawnedManager` | `(Entity)` |
-| `RegisterEntityDeletedListener` | `EntityDeletedManager` | `(Entity)` |
-| `RegisterNetworkedEntityDeletedListener` | `NetworkedEntityDeletedManager` | `(Entity)` |
-| `RegisterEntityCollisionListener` | `EntityCollisionManager` | `(Entity, OtherEntity)` |
-| `RegisterEntityTransmitListener` | `EntityTransmitManager` | `(Player, Entity)` |
-| `RegisterPlayerCollisionListener` | `PlayerCollisionManager` | `(Player, OtherEntity)` |
-| `RegisterPlayerTransmitListener` | `PlayerTransmitManager` | `(Player, OtherPlayer)` |
-| `RegisterPlayerRunCommandListener` | `PlayerRunCommandManager` | `(Player, UserCommand)` |
-| `RegisterPlayerPostRunCommandListener` | `PlayerPostRunCommandManager` | `(Player, UserCommand)` |
-| `RegisterButtonStateChangedListener` | `ButtonStateChangedManager` | `(Player, nPreviousButtons, nCurrentButtons)` |
-| `RegisterVersionUpdateListener` | `VersionUpdateManager` | `(strCurrentVersion, strLatestVersion)` |
+| `entities/transmit.AddTransmitHook` | `(Player, Entity)` | Called synchronously from `CheckTransmit` for each candidate selected for a recipient. Return exactly `false` to remove the candidate from that recipient's transmit bitset. |
+| `RegisterDataLoadedListener` | `(strType, unHandle)` | The engine's model-cache notifier reports a load. |
+| `RegisterDataUnloadedListener` | `(strType, unHandle)` | The engine's model-cache notifier reports an impending unload. |
+| `RegisterCombinerPreCacheListener` | `(strType, unHandle)` | The model combiner requests pre-cache, when the active SDK declares `IMDLCacheNotify::OnCombinerPreCache`. |
 
-This local entity-cache example preserves a live Entity without serializing it. Its publisher helpers are explicit same-context integration points; call them from the owning subsystem:
+`AddTransmitHook()` returns a registration with `Remove()`, which returns `true` after removal or `false` when no registration was removed. The callback receives frozen identity records with `Index`, the serial-bearing unsigned `Handle`, and `Networked: true`. The plugin context owns the registration. Call `Remove()` when disabling the feature.
+
+Transmission control runs after the original `CheckTransmit` call selects the candidates. Returning `false` clears the current candidate only for the current recipient. The wrapper skips malformed payloads, and the runtime logs thrown callbacks. Both cases preserve transmission from that registration. Keep this synchronous hook short.
+
+```js
+const { AddTransmitHook } = require("entities/transmit");
+
+const TransmitHook = AddTransmitHook((Player, Entity) => {
+	return !((Player.Index === 2) && (Entity.Index === 4));
+});
+
+function Unload() {
+	if (!TransmitHook.Remove()) {
+		throw new Error("Transmit hook cleanup failed.");
+	}
+}
+
+module.exports = { Unload };
+```
+
+Model-cache data types include `StudioHeader`, `StudioHardware`, and `VCollide`. The engine owns the cache entry identified by `unHandle`, which may already be unavailable by the time a deferred callback runs. `CombinerPreCache` requires SDK support for the combiner callback. The runtime logs a warning when it cannot resolve a native provider.
+
+## Entity lifecycle
+
+These notifications run on the game thread. For an entity that goes through all phases, delivery follows creation, pre-spawn, spawn notification, then deletion. A networked notification follows its corresponding general notification. Spawn events depend on the phases the entity actually reaches.
+
+`Entity` is a frozen identity snapshot. `Address` is a process-local `bigint`. `Handle` is the unsigned SDK handle including its serial. `ClassName` is the engine classname, `Networked` identifies a networked slot, and `Index` is the edict index or `-1` for a non-networked entity. An edict may still be unready at creation or already detached at deletion. Treat the address as a callback-lifetime value.
+
+Automatic delivery requires the SDK and GameData to expose the entity list. Pre-spawn delivery also requires a `Spawn` descriptor. SourceJS installs that hook when an entity is created while pre-spawn listeners exist. A mid-map subscription receives future notifications from available producers. These callbacks observe the engine operation.
+
+Track class names by their serial-bearing handles in the current level. Log deletion of an entity observed by the creation listener, then clear the inventory on level end.
 
 ```js
 const {
-	NetworkedEntityCreatedManager,
-	NetworkedEntityDeletedManager,
+	RegisterLevelEndListener,
 	RegisterNetworkedEntityCreatedListener,
 	RegisterNetworkedEntityDeletedListener,
 } = require("listeners");
+const { LogInfo } = require("core/logger");
 
-const g_mapLiveEntities = new Map();
+const mapClassNamesByHandle = new Map();
 
 function HandleNetworkedEntityCreated(Entity) {
-	g_mapLiveEntities.set(Entity.Index, Entity);
+	mapClassNamesByHandle.set(Entity.Handle, Entity.ClassName);
 }
 
 function HandleNetworkedEntityDeleted(Entity) {
-	g_mapLiveEntities.delete(Entity.Index);
+	const strClassName = mapClassNamesByHandle.get(Entity.Handle);
+	if (mapClassNamesByHandle.delete(Entity.Handle)) {
+		LogInfo(`Tracked entity removed Handle=0x${Entity.Handle.toString(16).toUpperCase()} ClassName=${strClassName}.`);
+	}
 }
 
-function PublishNetworkedEntityCreated(Entity) {
-	return NetworkedEntityCreatedManager.NotifyListeners(Entity);
+function HandleLevelEnd() {
+	mapClassNamesByHandle.clear();
 }
 
-function PublishNetworkedEntityDeleted(Entity) {
-	return NetworkedEntityDeletedManager.NotifyListeners(Entity);
-}
+const vecListenerSubscriptions = [];
 
-const g_vecListenerSubscriptions = [];
-
-function UnloadPlugin() {
+function Unload() {
 	const vecCleanupFailures = [];
-	for (const ListenerSubscription of g_vecListenerSubscriptions) {
+	for (const ListenerSubscription of vecListenerSubscriptions) {
 		if (ListenerSubscription.Disposed) {
 			continue;
 		}
@@ -829,7 +898,7 @@ function UnloadPlugin() {
 		}
 	}
 
-	g_mapLiveEntities.clear();
+	HandleLevelEnd();
 
 	if (vecCleanupFailures.length > 0) {
 		throw new AggregateError(vecCleanupFailures, "Listener subscription cleanup failed.");
@@ -837,11 +906,12 @@ function UnloadPlugin() {
 }
 
 try {
-	g_vecListenerSubscriptions.push(RegisterNetworkedEntityCreatedListener(HandleNetworkedEntityCreated));
-	g_vecListenerSubscriptions.push(RegisterNetworkedEntityDeletedListener(HandleNetworkedEntityDeleted));
+	vecListenerSubscriptions.push(RegisterNetworkedEntityCreatedListener(HandleNetworkedEntityCreated));
+	vecListenerSubscriptions.push(RegisterNetworkedEntityDeletedListener(HandleNetworkedEntityDeleted));
+	vecListenerSubscriptions.push(RegisterLevelEndListener(HandleLevelEnd));
 } catch (RegistrationError) {
 	try {
-		UnloadPlugin();
+		Unload();
 	} catch (CleanupError) {
 		throw new AggregateError([RegistrationError, CleanupError], "Listener setup and cleanup failed.");
 	}
@@ -849,12 +919,60 @@ try {
 	throw RegistrationError;
 }
 
-module.exports = { UnloadPlugin };
+module.exports = { Unload };
 ```
 
-These are explicit channels, not automatic engine hooks. Use the owning `entities`, `players`, `cvars`, or `memory/hooks` APIs when engine interception is required.
+## Player command events
 
-## Button transitions
+Both player command events run synchronously on the game thread. They require `CUserCmd` in the active SDK and a description of `CBasePlayer.RunCommand`. SourceJS installs hooks when it sees subscribed listeners and a live player with a matching server function. Each hook reports subsequent commands.
+
+`UserCommand` is a frozen snapshot with `CommandNumber`, `TickCount`, `Buttons`, `ForwardMove`, `SideMove`, `UpMove`, and frozen `ViewAngles` with `Pitch`, `Yaw`, and `Roll`. The pre- and post-command hooks capture separate snapshots. Use `CommandEdit` during pre-command delivery to change supported fields. Listener return values are ignored. The live `Player` wrapper is scoped to the current connection and level.
+
+### Editing player commands
+
+The third argument of a native pre-run callback is a `CommandEdit` editor. `GetSnapshot()` returns a fresh frozen snapshot with earlier edits applied. The original `UserCommand` snapshot retains its capture-time values. Post-run callbacks receive the final capture.
+
+| Method | Effect |
+| --- | --- |
+| `SetButtons(nMask)` | Replace the complete 32-bit button mask. |
+| `AddButtons(nMask)` | Set the specified bits, preserving the others. |
+| `ClearButtons(nMask)` | Clear the specified bits, preserving the others. |
+| `SetViewAngles(Angles)` | Set `Pitch`, `Yaw`, and `Roll` in degrees. |
+| `SetMove(flForwardMove, flSideMove, flUpMove)` | Set all three movement components in engine units per second. |
+| `SetForwardMove(flForwardMove)`, `SetSideMove(flSideMove)`, `SetUpMove(flUpMove)` | Set only the named movement component. |
+| `SetImpulse(unImpulse)` | Set the SDK impulse byte (0–255). |
+| `SetWeaponSelection(unWeaponSelect, unWeaponSubtype = 0)` | Request selection of an existing weapon. The index and subtype are non-negative signed 32-bit integers. Index `0` clears the request. |
+| `SetMouseDelta(nMouseDeltaX, nMouseDeltaY)` | Set the two signed 16-bit mouse delta fields independently of `ViewAngles`. |
+| `GetSnapshot()` | Read the effective command, including prior successful edits. |
+
+Angles and movement must be finite and representable as SDK floats. Other setters require integers in their respective SDK field ranges. Button masks accept signed or unsigned 32-bit representations. Snapshots expose `CommandNumber`, `TickCount`, `Buttons`, `ForwardMove`, `SideMove`, `UpMove`, `ViewAngles`, `Impulse`, `WeaponSelect`, `WeaponSubtype`, `MouseDeltaX`, `MouseDeltaY`, and `RandomSeed`. Edits are limited to the fields in the setter table.
+
+Setters return `undefined` and apply before the original engine call. A setter validates all of its arguments before committing. Successful earlier edits persist if a later callback throws, and later listeners can see or overwrite earlier edits. Use the editor synchronously before the callback returns. An editor retained past callback return throws, including after an `await`. Live edit access comes from a native pre-run callback.
+
+```js
+const { RegisterPlayerRunCommandListener } = require("listeners");
+const { IN_JUMP } = require("players/constants");
+
+if (!Number.isInteger(IN_JUMP) || (IN_JUMP === 0)) {
+	throw new Error("The current SDK does not expose IN_JUMP.");
+}
+
+function PrePlayerRunCommand(CurrentPlayer, UserCommand, CommandEdit) {
+	CommandEdit.ClearButtons(IN_JUMP);
+}
+
+const JumpSubscription = RegisterPlayerRunCommandListener(PrePlayerRunCommand);
+
+function Unload() {
+	if (!JumpSubscription.DisposeListener()) {
+		throw new Error("Could not dispose the no-jump listener.");
+	}
+}
+
+module.exports = { Unload };
+```
+
+The example disposes its subscription on unload. The client can briefly predict a jump locally, while the server processes the command with the jump bit cleared. [No-jump plugin](../../examples/plugins/disabled/no-jump/README.md)
 
 `ButtonStatus` is frozen:
 
@@ -863,49 +981,26 @@ These are explicit channels, not automatic engine hooks. Use the owning `entitie
 | `ButtonStatus.RELEASED` | `0` |
 | `ButtonStatus.PRESSED` | `1` |
 
-`GetButtonCombinationStatus(nPreviousButtons, nCurrentButtons, nButtonCombination)` requires safe integers and uses JavaScript's signed 32-bit bitwise operations. Pass a bitwise-generated signed combination mask when bit 31 is set. It returns `ButtonStatus.PRESSED` when every bit in `nButtonCombination` changed from incomplete to present, `ButtonStatus.RELEASED` when it changed from present to incomplete, and `null` otherwise.
+`GetButtonCombinationStatus(nPreviousButtons, nCurrentButtons, nButtonCombination)` is a pure helper for comparing command button masks. It requires safe integers and uses JavaScript's signed 32-bit bitwise operations. Pass a bitwise-generated signed combination mask when bit 31 is set. It returns `ButtonStatus.PRESSED` when every bit in `nButtonCombination` changed from incomplete to present, `ButtonStatus.RELEASED` when it changed from present to incomplete, and `null` otherwise. Use `RegisterPlayerRunCommandListener` or `RegisterPlayerPostRunCommandListener` when command snapshots are needed.
 
 ```js
 const {
 	ButtonStatus,
 	GetButtonCombinationStatus,
-	RegisterButtonStateChangedListener,
 } = require("listeners");
 const { PlayerButtons } = require("players/constants");
 
-const g_nJumpAttackButtonCombination = PlayerButtons.Jump | PlayerButtons.Attack;
+const nJumpAttackButtonCombination = PlayerButtons.Jump | PlayerButtons.Attack;
 
-function HandleButtonStateChanged(Player, nPreviousButtons, nCurrentButtons) {
-	const nButtonStatus = GetButtonCombinationStatus(nPreviousButtons, nCurrentButtons, g_nJumpAttackButtonCombination);
-	let strMessage = null;
-	if (nButtonStatus === ButtonStatus.PRESSED) {
-		strMessage = "Jump + attack pressed.";
-
-	} else if (nButtonStatus === ButtonStatus.RELEASED) {
-		strMessage = "Jump + attack released.";
-	}
-
-	if ((strMessage !== null) && !Player.Say(strMessage)) {
-		throw new Error(`Failed to send button state to player #${Player.Index}.`);
-	}
+const nButtonStatus = GetButtonCombinationStatus(0, nJumpAttackButtonCombination, nJumpAttackButtonCombination);
+if (nButtonStatus !== ButtonStatus.PRESSED) {
+	throw new Error("Button combination helper did not detect a pressed combination.");
 }
-
-const g_ButtonStateChangedListenerSubscription = RegisterButtonStateChangedListener(HandleButtonStateChanged);
-
-function UnloadPlugin() {
-	if (!g_ButtonStateChangedListenerSubscription.DisposeListener()) {
-		throw new Error("Button-state subscription cleanup failed.");
-	}
-}
-
-module.exports = { UnloadPlugin };
 ```
-
-`RegisterButtonStateChangedListener` is an explicit-channel factory until an owning run-command subsystem publishes this event.
 
 ## Complete export inventory
 
-The module has exactly 91 exports: nine core exports plus 41 manager/decorator pairs. It installs no renamed compatibility aliases.
+The module exports 11 core entries and 36 manager/decorator pairs, for 83 exports total.
 
 ### Core exports
 
@@ -913,23 +1008,24 @@ The module has exactly 91 exports: nine core exports plus 41 manager/decorator p
 | --- | --- | --- |
 | `ButtonStatus` | frozen object | `{ RELEASED, PRESSED }` |
 | [`ListenerManager`](#listenermanager) | class | `new ListenerManager(strEventName, ManagerOptions = {})` |
-| `EntityOutputListenerManager` | class | `new EntityOutputListenerManager()` |
+| [`EntityOutputListenerManager`](#entity-outputs) | class | `new EntityOutputListenerManager()` |
 | [`ListenerManagerDecorator`](#listenermanagerdecorator) | class | `new ListenerManagerDecorator(ListenerManagerValue, ListenerCallback)` |
 | [`RegisterListener`](#registerlistenerstreventname-callback) | function | `RegisterListener(strEventName, Callback)` |
 | [`UnregisterListener`](#unregisterlistenerstreventname-callback) | function | `UnregisterListener(strEventName, Callback)` |
 | [`EmitListenerEvent`](#emitlistenereventstreventname-payload--) | function | `EmitListenerEvent(strEventName, Payload = "")` |
 | [`GetListenerCount`](#getlistenercountstreventname) | function | `GetListenerCount(strEventName)` |
-| `GetButtonCombinationStatus` | function | `GetButtonCombinationStatus(nPreviousButtons, nCurrentButtons, nButtonCombination)` |
+| [`ListMCPListenerRecordsJSON`](#listmcplistenerrecordsjson) | function | `ListMCPListenerRecordsJSON()` |
+| [`RemoveMCPListenerJSON`](#removemcplistenerjsonstrlistenerid) | function | `RemoveMCPListenerJSON(strListenerID)` |
+| [`GetButtonCombinationStatus`](#editing-player-commands) | function | `GetButtonCombinationStatus(nPreviousButtons, nCurrentButtons, nButtonCombination)` |
 
 ### Manager and decorator pairs
 
-Every decorator has the signature `RegisterNameListener(ListenerCallback)` and immediately returns a `ListenerManagerDecorator` after successful registration. Each manager export is a read-only getter returning the same live singleton `ListenerManager`, except `EntityOutputManager`, whose instance is an `EntityOutputListenerManager`. Getter exports are enumerable and configurable; the manager's documented writable fields are separate from export access.
+Each registration function takes one `ListenerCallback` and returns a `ListenerManagerDecorator` after registering it. Manager exports are enumerable, configurable, read-only getters. Each returns the same live instance on repeated access. The `EntityOutputManager` instance uses the `EntityOutputListenerManager` subclass.
 
-The examples use named imports from `listeners`. Supply a synchronous `ListenerCallback` matching the event signature above. Retain the returned subscription for the feature lifetime, then call `Subscription.DisposeListener()` on the game thread. Read `ListenerCount` for diagnostics; it includes other listeners on the same manager.
+Import the manager and registration function you need from `listeners`. Supply a synchronous callback matching that event's signature. Retain the subscription for the feature's lifetime and call `DisposeListener()` on the game thread. `ListenerCount` includes every callback on that manager.
 
 | Decorator exports | Manager exports | Event name | Example |
 | --- | --- | --- | --- |
-| `RegisterButtonStateChangedListener` | `ButtonStateChangedManager` | `ButtonStateChanged` | `const Subscription = RegisterButtonStateChangedListener(ListenerCallback);` `const unListenerCount = ButtonStateChangedManager.ListenerCount;` |
 | `RegisterClientActiveListener` | `ClientActiveManager` | `ClientActive` | `const Subscription = RegisterClientActiveListener(ListenerCallback);` `const unListenerCount = ClientActiveManager.ListenerCount;` |
 | `RegisterClientConnectListener` | `ClientConnectManager` | `ClientConnect` | `const Subscription = RegisterClientConnectListener(ListenerCallback);` `const unListenerCount = ClientConnectManager.ListenerCount;` |
 | `RegisterClientDisconnectListener` | `ClientDisconnectManager` | `ClientDisconnect` | `const Subscription = RegisterClientDisconnectListener(ListenerCallback);` `const unListenerCount = ClientDisconnectManager.ListenerCount;` |
@@ -942,13 +1038,11 @@ The examples use named imports from `listeners`. Supply a synchronous `ListenerC
 | `RegisterDataUnloadedListener` | `DataUnloadedManager` | `DataUnloaded` | `const Subscription = RegisterDataUnloadedListener(ListenerCallback);` `const unListenerCount = DataUnloadedManager.ListenerCount;` |
 | `RegisterEdictAllocatedListener` | `EdictAllocatedManager` | `EdictAllocated` | `const Subscription = RegisterEdictAllocatedListener(ListenerCallback);` `const unListenerCount = EdictAllocatedManager.ListenerCount;` |
 | `RegisterEdictFreedListener` | `EdictFreedManager` | `EdictFreed` | `const Subscription = RegisterEdictFreedListener(ListenerCallback);` `const unListenerCount = EdictFreedManager.ListenerCount;` |
-| `RegisterEntityCollisionListener` | `EntityCollisionManager` | `EntityCollision` | `const Subscription = RegisterEntityCollisionListener(ListenerCallback);` `const unListenerCount = EntityCollisionManager.ListenerCount;` |
 | `RegisterEntityCreatedListener` | `EntityCreatedManager` | `EntityCreated` | `const Subscription = RegisterEntityCreatedListener(ListenerCallback);` `const unListenerCount = EntityCreatedManager.ListenerCount;` |
 | `RegisterEntityDeletedListener` | `EntityDeletedManager` | `EntityDeleted` | `const Subscription = RegisterEntityDeletedListener(ListenerCallback);` `const unListenerCount = EntityDeletedManager.ListenerCount;` |
 | `RegisterEntityOutputListener` | `EntityOutputManager` | `EntityOutput` | `const Subscription = RegisterEntityOutputListener(ListenerCallback);` `const unListenerCount = EntityOutputManager.ListenerCount;` |
 | `RegisterEntityPreSpawnedListener` | `EntityPreSpawnedManager` | `EntityPreSpawned` | `const Subscription = RegisterEntityPreSpawnedListener(ListenerCallback);` `const unListenerCount = EntityPreSpawnedManager.ListenerCount;` |
 | `RegisterEntitySpawnedListener` | `EntitySpawnedManager` | `EntitySpawned` | `const Subscription = RegisterEntitySpawnedListener(ListenerCallback);` `const unListenerCount = EntitySpawnedManager.ListenerCount;` |
-| `RegisterEntityTransmitListener` | `EntityTransmitManager` | `EntityTransmit` | `const Subscription = RegisterEntityTransmitListener(ListenerCallback);` `const unListenerCount = EntityTransmitManager.ListenerCount;` |
 | `RegisterLevelEndListener` | `LevelEndManager` | `LevelEnd` | `const Subscription = RegisterLevelEndListener(ListenerCallback);` `const unListenerCount = LevelEndManager.ListenerCount;` |
 | `RegisterLevelInitListener` | `LevelInitManager` | `LevelInit` | `const Subscription = RegisterLevelInitListener(ListenerCallback);` `const unListenerCount = LevelInitManager.ListenerCount;` |
 | `RegisterLevelShutdownListener` | `LevelShutdownManager` | `LevelShutdown` | `const Subscription = RegisterLevelShutdownListener(ListenerCallback);` `const unListenerCount = LevelShutdownManager.ListenerCount;` |
@@ -957,10 +1051,8 @@ The examples use named imports from `listeners`. Supply a synchronous `ListenerC
 | `RegisterNetworkedEntityDeletedListener` | `NetworkedEntityDeletedManager` | `NetworkedEntityDeleted` | `const Subscription = RegisterNetworkedEntityDeletedListener(ListenerCallback);` `const unListenerCount = NetworkedEntityDeletedManager.ListenerCount;` |
 | `RegisterNetworkedEntityPreSpawnedListener` | `NetworkedEntityPreSpawnedManager` | `NetworkedEntityPreSpawned` | `const Subscription = RegisterNetworkedEntityPreSpawnedListener(ListenerCallback);` `const unListenerCount = NetworkedEntityPreSpawnedManager.ListenerCount;` |
 | `RegisterNetworkedEntitySpawnedListener` | `NetworkedEntitySpawnedManager` | `NetworkedEntitySpawned` | `const Subscription = RegisterNetworkedEntitySpawnedListener(ListenerCallback);` `const unListenerCount = NetworkedEntitySpawnedManager.ListenerCount;` |
-| `RegisterPlayerCollisionListener` | `PlayerCollisionManager` | `PlayerCollision` | `const Subscription = RegisterPlayerCollisionListener(ListenerCallback);` `const unListenerCount = PlayerCollisionManager.ListenerCount;` |
 | `RegisterPlayerPostRunCommandListener` | `PlayerPostRunCommandManager` | `PlayerPostRunCommand` | `const Subscription = RegisterPlayerPostRunCommandListener(ListenerCallback);` `const unListenerCount = PlayerPostRunCommandManager.ListenerCount;` |
 | `RegisterPlayerRunCommandListener` | `PlayerRunCommandManager` | `PlayerRunCommand` | `const Subscription = RegisterPlayerRunCommandListener(ListenerCallback);` `const unListenerCount = PlayerRunCommandManager.ListenerCount;` |
-| `RegisterPlayerTransmitListener` | `PlayerTransmitManager` | `PlayerTransmit` | `const Subscription = RegisterPlayerTransmitListener(ListenerCallback);` `const unListenerCount = PlayerTransmitManager.ListenerCount;` |
 | `RegisterPluginLoadedListener` | `PluginLoadedManager` | `PluginLoaded` | `const Subscription = RegisterPluginLoadedListener(ListenerCallback);` `const unListenerCount = PluginLoadedManager.ListenerCount;` |
 | `RegisterPluginLoadingListener` | `PluginLoadingManager` | `PluginLoading` | `const Subscription = RegisterPluginLoadingListener(ListenerCallback);` `const unListenerCount = PluginLoadingManager.ListenerCount;` |
 | `RegisterPluginUnloadedListener` | `PluginUnloadedManager` | `PluginUnloaded` | `const Subscription = RegisterPluginUnloadedListener(ListenerCallback);` `const unListenerCount = PluginUnloadedManager.ListenerCount;` |
@@ -971,21 +1063,22 @@ The examples use named imports from `listeners`. Supply a synchronous `ListenerC
 | `RegisterTickListener` | `TickManager` | `Tick` | `const Subscription = RegisterTickListener(ListenerCallback);` `const unListenerCount = TickManager.ListenerCount;` |
 | `RegisterVersionUpdateListener` | `VersionUpdateManager` | `VersionUpdate` | `const Subscription = RegisterVersionUpdateListener(ListenerCallback);` `const unListenerCount = VersionUpdateManager.ListenerCount;` |
 
-The practical pattern for every row is identical:
+This example registers a callback, reads the manager's current count, and disposes the subscription.
 
 ```js
 const { ClientPutInServerManager, RegisterClientPutInServerListener } = require("listeners");
 const { LogInfo } = require("core/logger");
 
-const g_RunClientPutInServerExample = () => {
+const RunClientPutInServerExample = () => {
 	function HandleClientPutInServer(nClientIndex, strPlayerName) {
 		LogInfo(`${strPlayerName} entered as entity ${nClientIndex}.`);
 	}
 
 	const ClientPutInServerListenerSubscription = RegisterClientPutInServerListener(HandleClientPutInServer);
 	const vecFailures = [];
+
 	try {
-		LogInfo(`EventName=${ClientPutInServerManager.EventName}.`);
+		LogInfo(`EventName=${ClientPutInServerManager.EventName} ListenerCount=${ClientPutInServerManager.ListenerCount}.`);
 	} catch (Failure) {
 		vecFailures.push(Failure);
 	}
@@ -1007,20 +1100,19 @@ const g_RunClientPutInServerExample = () => {
 	}
 };
 
-g_RunClientPutInServerExample();
+RunClientPutInServerExample();
 ```
 
 ## Ownership and errors
 
-- Event names, callbacks, constructor options, payload envelopes, and button values have documented type checks. Specialized client/output callbacks recognize only their listed decision forms; unsupported return values can be ignored rather than rejected. Do not substitute arbitrary values into writable context fields.
-- High-level native payloads must be valid JSON objects with their own `Arguments` array; inherited properties are not payload data. Malformed producer payloads throw at the manager bridge.
-- Registering the same manager callback twice or removing an unknown manager callback throws. Low-level `UnregisterListener()` instead returns `false` for an unknown callback.
-- `NotifyListeners()` and `EmitListenerEvent()` dispatch synchronously and do not await callback promises. A long callback can stall its engine producer; returning a promise cannot defer a connection or output decision.
-- Native dispatch logs a bridge exception and continues other low-level registrations, not the remaining high-level callbacks inside that failed bridge. Direct `NotifyListeners()` propagates a throw and stops its snapshot at that callback.
-- `GetAllListeners()` returns a point-in-time copy of callback identities. `ListenerCallbacks`, `ListenerCount`, `Empty`, and iteration remain live.
-- Native addresses exposed by this module are process-local JavaScript `bigint` values; do not treat them as portable identifiers or live object references. Do not retain an edict address for dereference after its freed callback returns.
-- Attach subscriptions as each registration succeeds and roll them back if later setup fails. Dispose all owned subscriptions when a feature is disabled, collecting failures so cleanup can be retried. Use `ClearListeners()` only when the caller owns the whole manager; it can partially complete before throwing. Coordinate shared entity-output-hook teardown with direct subscribers.
+- Use the documented decision values and field types in connection and output callbacks. Those decisions are made synchronously on the engine callback's thread.
+- The manager bridge requires a JSON object with an own `Arguments` array and throws on malformed payloads.
+- A manager rejects duplicate registration and unknown removal with errors. Low-level `UnregisterListener()` returns `false` when no callback matches.
+- Keep callbacks short and handle their returned Promises explicitly. Direct `NotifyListeners()` stops and propagates a throw. Native dispatch logs the bridge failure and proceeds to other low-level registrations.
+- `GetAllListeners()` returns a copy of callback identities. `ListenerCallbacks`, `ListenerCount`, `Empty`, and iteration reflect the live manager.
+- Treat addresses as process-local `bigint` values scoped to the corresponding engine object's lifetime. Use a freed edict address only for diagnostics.
+- Retain each subscription as soon as registration succeeds. On setup failure or feature shutdown, attempt cleanup of all owned subscriptions and collect any failures. Use `ClearListeners()` when you own the whole manager and account for partial completion on error. Coordinate teardown of the shared entity-output hook with direct subscribers.
 
 ## Related modules
 
-Related modules are [`listeners/tick`](listeners-tick.md), [`events`](events.md), [`entities/outputs`](entities-outputs.md), [`memory/hooks`](memory-hooks.md), and [`plugins`](plugins.md).
+See the references for [tick scheduling](listeners-tick.md), [game events](events.md), [entity outputs](entities-outputs.md), [native hooks](memory-hooks.md), and [plugin lifecycle](plugins.md).

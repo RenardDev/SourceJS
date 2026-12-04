@@ -1,8 +1,7 @@
 {
 	"Name": "api-world-objects",
 	"Entry": "index.js",
-	"Autoload": false,
-	"Version": "1.0.0",
-	"Author": "SourceJS",
+	"Version": "0.4.0",
+	"Author": "RenardDev",
 	"Description": "Entity, player, hitbox, weapon, engine, mathlib, memory, Steam and netchannel examples."
 }

@@ -77,7 +77,7 @@ const g_NativeConfiguration = {
 	ReadTextFile(strFilePath) {
 		return g_mapVirtualFiles.get(RequirePath(strFilePath)) ?? "";
 	},
-	Root: "cfg/sourcejs",
+	Root: "addons/sourcejs/configs",
 	WriteTextFile(strFilePath, strText) {
 		RequirePath(strFilePath);
 

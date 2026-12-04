@@ -42,13 +42,15 @@ const { LoadPlugin, PrintPlugins, UnloadPlugin } = require("core/command/plugin"
 | [`DisablePlugin`](#disableplugin) | Function | `DisablePlugin(PluginSelector)` |
 | [`EnablePlugin`](#enableplugin) | Function | `EnablePlugin(PluginSelector)` |
 | [`LoadPlugin`](#loadplugin) | Function | `LoadPlugin(strPluginName)` |
-| [`PrintPlugins`](#printplugins) | Function | `PrintPlugins()` |
+| [`PrintPlugins`](#printplugins) | Function | `PrintPlugins()` logs and returns the array of native plugin-list lines. |
 | [`ReloadAllPlugins`](#reloadallplugins) | Function | `ReloadAllPlugins()` |
 | [`ReloadPlugin`](#reloadplugin) | Function | `ReloadPlugin(PluginSelector)` |
 | [`UnloadAllPlugins`](#unloadallplugins) | Function | `UnloadAllPlugins()` |
 | [`UnloadPlugin`](#unloadplugin) | Function | `UnloadPlugin(PluginSelector)` |
 
 ## Examples
+
+The repository stores `hello` as a disabled example. [Hello example](../../examples/plugins/disabled/hello/plugin.json)
 
 ### `DisablePlugin`
 
@@ -60,13 +62,13 @@ function IsHelloPluginRecord(PluginRecord) {
 	return (PluginRecord.Name === "hello") && PluginRecord.Loaded && PluginRecord.Enabled;
 }
 
-const g_HelloPluginRecord = GetPluginRecords().find(IsHelloPluginRecord);
-if (!g_HelloPluginRecord) {
+const HelloPluginRecord = GetPluginRecords().find(IsHelloPluginRecord);
+if (!HelloPluginRecord) {
 	throw new Error("The hello example plugin must be loaded and enabled.");
 }
 
 // DisablePlugin unloads the plugin; EnablePlugin loads it again, so runtime state is not preserved.
-if (!DisablePlugin(g_HelloPluginRecord.Index)) {
+if (!DisablePlugin(HelloPluginRecord.Index)) {
 	throw new Error("Unable to disable the hello plugin.");
 }
 
@@ -89,8 +91,8 @@ function IsHelloPluginRecord(PluginRecord) {
 	return (PluginRecord.Name === "hello") && PluginRecord.Loaded && PluginRecord.Enabled;
 }
 
-const g_bHelloPluginLoaded = GetPluginRecords().some(IsHelloPluginRecord);
-if (!g_bHelloPluginLoaded) {
+const bHelloPluginLoadedAndEnabled = GetPluginRecords().some(IsHelloPluginRecord);
+if (!bHelloPluginLoadedAndEnabled) {
 	throw new Error("The hello example plugin must be loaded and enabled before this example runs.");
 }
 
@@ -114,8 +116,8 @@ function IsHelloPluginRecord(PluginRecord) {
 	return PluginRecord.Name === "hello";
 }
 
-const g_ExistingPluginRecord = GetPluginRecords().find(IsHelloPluginRecord);
-if (g_ExistingPluginRecord) {
+const ExistingPluginRecord = GetPluginRecords().find(IsHelloPluginRecord);
+if (ExistingPluginRecord) {
 	throw new Error("The hello plugin already has a manager record; choose a plugin absent from GetPluginRecords() for this example.");
 }
 
@@ -142,13 +144,13 @@ console.log(`Plugin command module: ${MODULE_NAME}`);
 
 ### `PrintPlugins`
 
-Returns the native list lines, including `"No plugins loaded."` when empty; the array length is not a plugin count.
+The native list includes `"No plugins loaded."` when the manager has no records. Use `GetPluginRecords().length` to count records.
 
 ```js
 const { PrintPlugins } = require("core/command/plugin");
 
-const g_vecPluginLines = PrintPlugins();
-console.log(`Plugin list returned ${g_vecPluginLines.length} lines.`);
+const vecPluginLines = PrintPlugins();
+console.log(`Plugin list returned ${vecPluginLines.length} lines.`);
 ```
 
 ### `ReloadAllPlugins`
@@ -161,14 +163,14 @@ function GetPluginRecordName(PluginRecord) {
 	return PluginRecord.Name;
 }
 
-const g_bReloadAllCompleted = ReloadAllPlugins();
-if (!g_bReloadAllCompleted) {
+const bReloadAllCompleted = ReloadAllPlugins();
+if (!bReloadAllCompleted) {
 	throw new Error("The native reload-all call did not complete.");
 }
 
-const g_vecPluginRecordNames = GetPluginRecords().map(GetPluginRecordName);
-const g_strPluginRecordNames = (g_vecPluginRecordNames.length > 0) ? g_vecPluginRecordNames.join(", ") : "none";
-console.log(`Plugin records after reload-all: ${g_strPluginRecordNames}.`);
+const vecPluginRecordNames = GetPluginRecords().map(GetPluginRecordName);
+const strPluginRecordNames = (vecPluginRecordNames.length > 0) ? vecPluginRecordNames.join(", ") : "none";
+console.log(`Plugin records after reload-all: ${strPluginRecordNames}.`);
 ```
 
 ### `ReloadPlugin`
@@ -181,13 +183,13 @@ function IsHelloPluginRecord(PluginRecord) {
 	return (PluginRecord.Name === "hello") && PluginRecord.Loaded && PluginRecord.Enabled;
 }
 
-const g_HelloPluginRecord = GetPluginRecords().find(IsHelloPluginRecord);
-if (!g_HelloPluginRecord) {
+const HelloPluginRecord = GetPluginRecords().find(IsHelloPluginRecord);
+if (!HelloPluginRecord) {
 	throw new Error("The hello example plugin must be loaded and enabled.");
 }
 
 // ReloadPlugin unloads first; runtime state is lost and a failed load does not restore it.
-if (!ReloadPlugin(g_HelloPluginRecord.Index)) {
+if (!ReloadPlugin(HelloPluginRecord.Index)) {
 	throw new Error("Unable to reload the hello plugin by index.");
 }
 ```
@@ -210,8 +212,8 @@ function FindPluginRecord(strPluginName) {
 	return GetPluginRecords().find(IsNamedPluginRecord);
 }
 
-const g_vecPluginRecordNames = GetPluginRecords().map(GetPluginRecordName);
-const g_vecPluginRestoreFailures = [];
+const vecPluginRecordNames = GetPluginRecords().map(GetPluginRecordName);
+const vecPluginRestoreFailures = [];
 
 // Run only in an isolated environment: loading again does not restore runtime state.
 try {
@@ -220,14 +222,14 @@ try {
 		throw new Error("The native unload-all call did not complete.");
 	}
 } finally {
-	for (const strPluginName of g_vecPluginRecordNames) {
+	for (const strPluginName of vecPluginRecordNames) {
 		if (!FindPluginRecord(strPluginName) && !LoadPlugin(strPluginName)) {
-			g_vecPluginRestoreFailures.push(strPluginName);
+			vecPluginRestoreFailures.push(strPluginName);
 		}
 	}
 
-	if (g_vecPluginRestoreFailures.length > 0) {
-		throw new Error(`Unable to reload plugins: ${g_vecPluginRestoreFailures.join(", ")}.`);
+	if (vecPluginRestoreFailures.length > 0) {
+		throw new Error(`Unable to reload plugins: ${vecPluginRestoreFailures.join(", ")}.`);
 	}
 }
 ```
@@ -242,13 +244,13 @@ function IsHelloPluginRecord(PluginRecord) {
 	return (PluginRecord.Name === "hello") && PluginRecord.Loaded && PluginRecord.Enabled;
 }
 
-const g_HelloPluginRecord = GetPluginRecords().find(IsHelloPluginRecord);
-if (!g_HelloPluginRecord) {
+const HelloPluginRecord = GetPluginRecords().find(IsHelloPluginRecord);
+if (!HelloPluginRecord) {
 	throw new Error("The hello example plugin must be loaded and enabled.");
 }
 
 // Loading again starts fresh; it does not restore the previous runtime state.
-if (!UnloadPlugin(g_HelloPluginRecord.Index)) {
+if (!UnloadPlugin(HelloPluginRecord.Index)) {
 	throw new Error("Unable to unload the hello plugin by index.");
 }
 
@@ -263,7 +265,7 @@ try {
 
 ### Registered commands
 
-Requiring the module installs these nine case-sensitive command paths:
+Requiring the module installs nine case-sensitive command paths.
 
 | Command | Operation |
 | --- | --- |
@@ -284,14 +286,14 @@ handlers use only the first remaining argument.
 const { CORE_COMMAND } = require("core/command");
 const { MODULE_NAME } = require("core/command/plugin");
 
-const g_bListCommandHandled = CORE_COMMAND.RunCommand("sjs plugins list");
-if (!g_bListCommandHandled) {
+const bListCommandHandled = CORE_COMMAND.RunCommand("sjs plugins list");
+if (!bListCommandHandled) {
 	throw new Error(`Unable to run the plugin-list command registered by ${MODULE_NAME}.`);
 }
 
 // Reloading unloads the plugin and discards its runtime state.
-const g_bReloadCommandHandled = CORE_COMMAND.RunCommand("sjs plugins reload hello");
-if (!g_bReloadCommandHandled) {
+const bReloadCommandHandled = CORE_COMMAND.RunCommand("sjs plugins reload hello");
+if (!bReloadCommandHandled) {
 	throw new Error(`Unable to run the plugin-reload command registered by ${MODULE_NAME}.`);
 }
 
@@ -311,8 +313,8 @@ console.log("Plugin list and reload commands were handled.");
   cleanup can replace an earlier exception.
 - These wrappers log after the native operation. Logging or lifecycle callbacks can throw after state has changed; a thrown
   exception is not proof that no change occurred. Inspect current records and diagnostics before retrying.
-- `UnloadAllPlugins()` attempts to unload every currently loaded plugin. Its native binding returns `true` after the bulk call
-  without aggregating individual unload failures. The wrapper logs completion of the pass, not success for every plugin.
+- `UnloadAllPlugins()` snapshots the current plugin-record names and attempts to unload each one. The native binding returns
+  `true` when the bulk call returns normally. Check the manager records for individual outcomes.
 - `ReloadAllPlugins()` unloads the current set and then runs normal auto-load discovery. Disabled plugins and plugins whose
   manifests set `"Autoload": false` are not loaded by that discovery pass; the native binding also returns `true` after the bulk
   call without aggregating individual failures. The wrapper logs completion of this enabled-plugin reload pass.

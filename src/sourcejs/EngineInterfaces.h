@@ -52,6 +52,29 @@ namespace SourceJS {
 	inline constexpr int kSourceJSOwnedCommandFlag = static_cast<int>(static_cast<unsigned int>(1) << 31);
 	inline constexpr int kSourceJSClientCommandFlags = kSourceJSOwnedCommandFlag | FCVAR_GAMEDLL;
 
+	namespace Detail {
+
+		template <typename T>
+		constexpr bool kSourceSDKEdictLookupMissing = false;
+
+		// Requires both interfaces and an index already checked against maxEntities.
+		template <typename TEngineServer, typename TGlobalVariables>
+		edict_t* FindSourceSDKEdictByIndex(TEngineServer* const pEngineServer, TGlobalVariables* const pGlobalVariables, const int nEntityIndex) {
+			if constexpr (requires(TEngineServer* const pServer) { pServer->PEntityOfEntIndex(nEntityIndex); }) {
+				return pEngineServer->PEntityOfEntIndex(nEntityIndex);
+			} else if constexpr (requires(TGlobalVariables* const pServerGlobalVariables) { pServerGlobalVariables->pEdicts; }) {
+				if (!pGlobalVariables->pEdicts) {
+					return nullptr;
+				}
+
+				return pGlobalVariables->pEdicts + nEntityIndex;
+			} else {
+				static_assert(kSourceSDKEdictLookupMissing<TEngineServer>, "The selected Source SDK branch does not expose edict lookup by index.");
+			}
+		}
+
+	} // namespace Detail
+
 	// Not thread-safe; serialize lifecycle, registration and interface access.
 	// Engine interfaces and commands are borrowed; the engine/caller owns their lifetime.
 	// Unregister commands before destruction; do not keep interface addresses past disconnect.
@@ -86,8 +109,23 @@ namespace SourceJS {
 		ICvar* GetCVar() const noexcept;
 		CGlobalVars* GetGlobalVariables() const noexcept;
 		edict_t* GetEdict(const int nEntityIndex) const;
+
+		// Keep the checked SDK lookup in this template so fixture SDK types can be substituted.
+		template <typename TEngineServer = IVEngineServer, typename TGlobalVariables = CGlobalVars>
+		edict_t* GetEdictForEntityHandle(const int nEntityIndex) const {
+			TEngineServer* const pEngine = m_pEngine;
+			TGlobalVariables* const pGlobalVariables = m_pGlobalVariables;
+			if (!pEngine || !pGlobalVariables || (nEntityIndex < 0) || (nEntityIndex >= pGlobalVariables->maxEntities)) {
+				return nullptr;
+			}
+
+			return Detail::FindSourceSDKEdictByIndex(pEngine, pGlobalVariables, nEntityIndex);
+		}
+
 		// A non-null edict must belong to the current server's edict array.
 		int GetEdictIndex(edict_t const* const pEdict) const noexcept;
+
+		// Copies arguments on legacy console SDKs. Other SDKs return an empty vector.
 		std::vector<std::string> GetCurrentCommandArguments() const;
 		ConCommandBase* FindCommandBase(std::string const& strCommandName) const noexcept;
 		std::vector<std::string> const& GetInterfaceNames() const noexcept;

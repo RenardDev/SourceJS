@@ -70,13 +70,13 @@ function AssertTeamContracts(strSource) {
 	g_Assert.ok(!strNamedMap.includes("LocalNumbersByName->Set("));
 
 	const strNumberedMap = ExtractFunction(strSource, "v8::Local<v8::Object> MakePlayerTeamNamesByNumber(");
-	g_Assert.match(strNumberedMap, /if \(!v8::Integer::New\(pIsolate, TeamNameEntry\.first\)->ToString\(LocalContext\)\.ToLocal\(&LocalNumber\)\) \{\s*return \{\};/);
+	g_Assert.match(strNumberedMap, /if \(!v8::Integer::New\(pIsolate, TeamNameEntry\.first\)->ToString\(LocalContext\)\.ToLocal\(&LocalNumberKey\)\) \{\s*return \{\};/);
 	g_Assert.match(strNumberedMap, /if \(LocalName\.IsEmpty\(\)\) \{\s*return \{\};/);
-	g_Assert.ok(strNumberedMap.includes("LocalNamesByNumber->CreateDataProperty(LocalContext, LocalNumber, LocalName)"));
+	g_Assert.ok(strNumberedMap.includes("LocalNamesByNumber->CreateDataProperty(LocalContext, LocalNumberKey, LocalName)"));
 	g_Assert.ok(!strNumberedMap.includes("LocalNamesByNumber->Set("));
 
 	const strManagers = ExtractFunction(strSource, "v8::Local<v8::Array> MakePlayerTeamManagerArray(");
-	g_Assert.ok(strManagers.includes("vecManagerNames.size() > kMaximumManagerNameCount"));
+	g_Assert.ok(strManagers.includes("unManagerNameCount > kMaximumManagerNameCount"));
 	g_Assert.match(strManagers, /if \(LocalManagerName\.IsEmpty\(\)\) \{\s*return \{\};/);
 	g_Assert.ok(strManagers.includes("LocalManagerNameArray->CreateDataProperty("));
 	g_Assert.ok(!strManagers.includes("LocalManagerNameArray->Set("));
@@ -100,7 +100,7 @@ function AssertTeamContracts(strSource) {
 	g_Assert.match(strProfile, /if \(LocalProfileName\.IsEmpty\(\)\) \{\s*return;/);
 
 	const strIndex = ExtractFunction(strSource, "bool GetEntityIndexFromValue(");
-	g_Assert.match(strIndex, /} catch \(\.\.\.\) \{\s*if \(IndexTryCatch\.HasCaught\(\)\) \{\s*IndexTryCatch\.ReThrow\(\);\s*}\s*throw;/);
+	g_Assert.match(strIndex, /} catch \(\.\.\.\) \{\s*if \(IndexConversionFailure\.HasCaught\(\)\) \{\s*IndexConversionFailure\.ReThrow\(\);\s*}\s*throw;/);
 }
 
 function AssertRegression(strSignature, strOriginal, strReplacement, unIndentationLevel = 2) {
@@ -122,10 +122,10 @@ AssertTeamContracts(g_strSource);
 AssertRegression("v8::Local<v8::Object> MakePlayerTeamNumbersByName(", "if (LocalName.IsEmpty())", "if (false)", 2);
 AssertRegression("v8::Local<v8::Object> MakePlayerTeamNumbersByName(", "MakeString(pIsolate, TeamNumberEntry.first)", "MakeString(pIsolate, TeamNumberEntry.first.c_str())", 2);
 AssertRegression("v8::Local<v8::Object> MakePlayerTeamNumbersByName(", "LocalNumbersByName->CreateDataProperty(", "LocalNumbersByName->Set(", 2);
-AssertRegression("v8::Local<v8::Object> MakePlayerTeamNamesByNumber(", "->ToString(LocalContext).ToLocal(&LocalNumber)", "->ToString(LocalContext).ToLocal(&IgnoredNumber)");
+AssertRegression("v8::Local<v8::Object> MakePlayerTeamNamesByNumber(", "->ToString(LocalContext).ToLocal(&LocalNumberKey)", "->ToString(LocalContext).ToLocal(&IgnoredNumberKey)");
 AssertRegression("v8::Local<v8::Object> MakePlayerTeamNamesByNumber(", "if (LocalName.IsEmpty())", "if (false)");
 AssertRegression("v8::Local<v8::Object> MakePlayerTeamNamesByNumber(", "LocalNamesByNumber->CreateDataProperty(", "LocalNamesByNumber->Set(");
-AssertRegression("v8::Local<v8::Array> MakePlayerTeamManagerArray(", "vecManagerNames.size() > kMaximumManagerNameCount", "false");
+AssertRegression("v8::Local<v8::Array> MakePlayerTeamManagerArray(", "unManagerNameCount > kMaximumManagerNameCount", "false");
 AssertRegression("v8::Local<v8::Array> MakePlayerTeamManagerArray(", "if (LocalManagerName.IsEmpty())", "if (false)");
 AssertRegression("v8::Local<v8::Array> MakePlayerTeamManagerArray(", "LocalManagerNameArray->CreateDataProperty(", "LocalManagerNameArray->Set(");
 AssertRegression("void GetTeamDataCallback(", "SetRecordProperty(", "SetValue(");
@@ -137,6 +137,6 @@ for (const strName of g_vecTeamCallbacks) {
 }
 
 AssertRegression("void GetTeamProfileCallback(", "if (LocalProfileName.IsEmpty())", "if (false)");
-AssertRegression("bool GetEntityIndexFromValue(", "if (IndexTryCatch.HasCaught()) {\n\t\t\t\t\tIndexTryCatch.ReThrow();\n\t\t\t\t}\n\n\t\t\t\tthrow;", "throw;");
+AssertRegression("bool GetEntityIndexFromValue(", "if (IndexConversionFailure.HasCaught()) {\n\t\t\t\t\tIndexConversionFailure.ReThrow();\n\t\t\t\t}\n\n\t\t\t\tthrow;", "throw;");
 
 console.log("[smoke] Team data source contracts and " + g_unRegressionCount + " negative regressions passed; native V8/runtime-data execution is a separate check");

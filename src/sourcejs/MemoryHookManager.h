@@ -59,26 +59,26 @@ namespace SourceJS {
 
 	typedef enum _HOOK_TYPE : int {
 		HOOKTYPE_PRE = 0,
-		HOOKTYPE_POST
+		HOOKTYPE_POST = 1
 	} HOOK_TYPE, *PHOOK_TYPE;
 
 	typedef enum _DATA_TYPE : int {
 		DATA_TYPE_VOID = 0,
-		DATA_TYPE_BOOL,
-		DATA_TYPE_CHAR,
-		DATA_TYPE_UCHAR,
-		DATA_TYPE_SHORT,
-		DATA_TYPE_USHORT,
-		DATA_TYPE_INT,
-		DATA_TYPE_UINT,
-		DATA_TYPE_LONG,
-		DATA_TYPE_ULONG,
-		DATA_TYPE_LONG_LONG,
-		DATA_TYPE_ULONG_LONG,
-		DATA_TYPE_FLOAT,
-		DATA_TYPE_DOUBLE,
-		DATA_TYPE_ADDRESS,
-		DATA_TYPE_STRING
+		DATA_TYPE_BOOL = 1,
+		DATA_TYPE_CHAR = 2,
+		DATA_TYPE_UCHAR = 3,
+		DATA_TYPE_SHORT = 4,
+		DATA_TYPE_USHORT = 5,
+		DATA_TYPE_INT = 6,
+		DATA_TYPE_UINT = 7,
+		DATA_TYPE_LONG = 8,
+		DATA_TYPE_ULONG = 9,
+		DATA_TYPE_LONG_LONG = 10,
+		DATA_TYPE_ULONG_LONG = 11,
+		DATA_TYPE_FLOAT = 12,
+		DATA_TYPE_DOUBLE = 13,
+		DATA_TYPE_ADDRESS = 14,
+		DATA_TYPE_STRING = 15
 	} DATA_TYPE, *PDATA_TYPE;
 
 	struct MemoryHookSignature {
@@ -115,6 +115,8 @@ namespace SourceJS {
 #endif
 
 	struct MemoryHookPostFrame {
+		MemoryHookPostFrame() noexcept;
+
 		int m_nHookID;
 		void* m_pReturnSlot;
 		void* m_pReturnAddress;
@@ -127,6 +129,8 @@ namespace SourceJS {
 	};
 
 	struct MemoryHookRecord {
+		MemoryHookRecord();
+
 		int m_nID;
 		void* m_pAddress;
 		void* m_pThunk;
@@ -152,21 +156,28 @@ namespace SourceJS {
 		bool IsInitialized() const noexcept;
 
 	public:
-		// Creation outputs distinguish a new native record from an existing or reentrant record.
+		// Creation returns the hook ID, or zero on failure. The optional output is true only for a newly installed record.
 		// A nonzero native dispatch address uses the same ABI as the ordinary raw hook bridge.
 		int CreateFunction(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions, bool* const pbRecordCreatedOut = nullptr, const std::uintptr_t unDispatchAddress = 0);
 		int CreateVTable(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions, bool* const pbRecordCreatedOut = nullptr);
+
 		// Optional output becomes true once the native call completes; earlier failures leave it unchanged.
 		v8::Local<v8::Value> CallFunction(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions, bool* const pbNativeCallCompletedOut = nullptr);
+
 		bool AddCallback(const int nHookID, const HOOK_TYPE HookType, v8::Local<v8::Function> const LocalFunction);
 		bool RemoveCallback(const int nHookID, const HOOK_TYPE HookType, v8::Local<v8::Function> const LocalFunction);
 		bool Remove(const int nHookID);
 		void RemoveContext(v8::Local<v8::Context> const LocalContext);
 		bool RemoveAll() noexcept;
+
 		bool HandleHook(const int nHookID, Detours::Hook::PRAW_CONTEXT const pRawContext);
 		void* HandlePostHook(void* const pReturnSlot, PMemoryHookPostContext const pPostContext) noexcept;
+
 		v8::Local<v8::Object> MakeHookObject(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, const int nHookID, bool const* const pbRecordCreated = nullptr);
+		bool HasHook(const int nHookID) noexcept;
+		bool HasHookAtAddress(const std::uintptr_t unAddress) noexcept;
 		v8::Local<v8::Array> GetHooks(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext) const;
+
 		void SetDisabled(const bool bDisabled) noexcept;
 		bool IsDisabled() const noexcept;
 
@@ -177,29 +188,37 @@ namespace SourceJS {
 	private:
 		std::shared_ptr<MemoryHookRecord> FindRecord(const int nHookID) noexcept;
 		std::shared_ptr<MemoryHookRecord> FindRecord(void const* const pAddress) noexcept;
+
 		std::vector<MemoryHookCallbackRecord> CopyCallbacks(const int nHookID, const HOOK_TYPE HookType, v8::Isolate* const pIsolate) const;
-		MemoryHookSignature BuildSignature(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions) const;
+		bool HasCallbacks(const int nHookID, const HOOK_TYPE HookType) const noexcept;
+		void ResetCallbacks(const int nHookID) noexcept;
+
 		void* ReadAddress(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions, char const* const pszName) const;
 		void* ReadVTableAddress(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions) const;
 		DATA_TYPE ReadDataType(v8::Isolate* const pIsolate, v8::Local<v8::Value> const LocalValue) const;
 		std::vector<DATA_TYPE> ReadArgumentTypes(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions) const;
+		MemoryHookSignature BuildSignature(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions) const;
+
 		void* CreateThunk(const int nHookID, std::size_t& unThunkSizeOut, const std::uintptr_t unDispatchAddress = 0) const noexcept;
 		void* CreatePostThunk(std::size_t& unThunkSizeOut) const;
 		void ReleaseThunk(void* const pThunk, const std::size_t unThunkSize) const noexcept;
+
+		// The returned slot is borrowed from the active native frame.
+		std::uintptr_t* GetStackSlot(Detours::Hook::PRAW_CONTEXT const pRawContext, const std::size_t unOffset) const noexcept;
+		std::uint64_t ReadArgumentRaw(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, const int nArgumentIndex) const noexcept;
+		void WriteArgumentRaw(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, const int nArgumentIndex, const std::uint64_t unValue) const noexcept;
+		void CaptureArguments(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, std::vector<std::uint64_t>& vecArgumentsOut) const;
+
 		v8::Local<v8::Value> MakeDataTypeValue(const DATA_TYPE DataType, const std::uint64_t unDataValue, v8::Isolate* const pIsolate) const;
 		v8::Local<v8::Value> GetArgumentValue(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, const int nArgumentIndex, v8::Isolate* const pIsolate) const;
 		v8::Local<v8::Value> GetReturnValue(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, v8::Isolate* const pIsolate) const;
-		std::uint64_t ReadArgumentRaw(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, const int nArgumentIndex) const noexcept;
-		void WriteArgumentRaw(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, const int nArgumentIndex, const std::uint64_t unValue) const noexcept;
-		std::uintptr_t* GetStackSlot(Detours::Hook::PRAW_CONTEXT const pRawContext, const std::size_t unOffset) const noexcept;
-		bool HasCallbacks(const int nHookID, const HOOK_TYPE HookType) const noexcept;
-		void CaptureArguments(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext, std::vector<std::uint64_t>& vecArgumentsOut) const;
+		// The address remains valid until the hook releases its stored strings.
+		char const* StoreString(const int nHookID, std::string const& strValue);
+
 		bool InstallPostFrame(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext);
-		void RunPostCallbacks(MemoryHookRecord const& HookRecord, MemoryHookPostFrame const& PostFrame, PMemoryHookPostContext const pPostContext);
 		static void LoadReturnContext(MemoryHookPostContext const& PostContext, Detours::Hook::RAW_CONTEXT& RawContextOut) noexcept;
 		static void StoreReturnContext(Detours::Hook::RAW_CONTEXT const& RawContext, MemoryHookPostContext& PostContextOut) noexcept;
-		char const* StoreString(const int nHookID, std::string const& strValue);
-		void ResetCallbacks(const int nHookID) noexcept;
+		void RunPostCallbacks(MemoryHookRecord const& HookRecord, MemoryHookPostFrame const& PostFrame, PMemoryHookPostContext const pPostContext);
 
 	private:
 		V8Runtime* m_pV8Runtime;

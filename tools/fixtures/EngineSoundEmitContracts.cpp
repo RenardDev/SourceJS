@@ -16,7 +16,7 @@ namespace {
 		int m_nClientIndex;
 	};
 
-	constexpr char kSampleName[] = "sourcejs/menu-select.wav";
+	constexpr char kSampleName[] = "ui/menu_focus.wav";
 	constexpr int kClientIndex = 2;
 	constexpr int kChannel = 3;
 	constexpr float kVolume = 0.75f;

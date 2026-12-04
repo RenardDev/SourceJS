@@ -14,29 +14,34 @@ if (g_vecArguments.length > 0) {
 	process.exit(bShowHelp ? 0 : 2);
 }
 
-const g_strSource = g_FileSystem.readFileSync(g_Path.join(__dirname, "..", "src", "sourcejs", "modules", "ModuleBindings.cpp"), "utf8").replace(/\r\n/g, "\n");
+const g_vecOptionalEntityIndexSignatures = ["void GetEntityIndexCallback(", "void IsEntityValidCallback(", "void GetPlayerIndexCallback("];
+const g_vecEntitySelectionSignatures = ["void HasEntityInDictionaryCallback(", ...g_vecOptionalEntityIndexSignatures];
+const g_vecDictionaryArraySignatures = ["void GetEntityDictionaryKeysCallback(", "void GetEntityDictionaryValuesCallback("];
+const g_vecConversionResults = ["LocalEdict", "LocalBaseEntity", "LocalBaseHandle", "LocalIntegerHandle", "LocalAddressValue"];
 
+const g_strSource = g_FileSystem.readFileSync(g_Path.join(__dirname, "..", "src", "sourcejs", "modules", "ModuleBindings.cpp"), "utf8").replace(/\r\n/g, "\n");
 let g_unRegressionCount = 0;
 
 function ExtractFunction(strSource, strSignaturePrefix, bNormalize = true) {
-	const strDefinition = strSource.split("\n").find((strLine) => (strLine.startsWith("\t" + strSignaturePrefix) || strLine.startsWith("\t\t" + strSignaturePrefix)) && strLine.endsWith("{"));
-	g_Assert.ok(strDefinition, "Missing definition: " + strSignaturePrefix);
+	const strDefinitionLine = strSource.split("\n").find(strLine => (strLine.startsWith("\t" + strSignaturePrefix) || strLine.startsWith("\t\t" + strSignaturePrefix))
+		&& strLine.endsWith("{"));
+	g_Assert.ok(strDefinitionLine, "Missing definition: " + strSignaturePrefix);
 
-	const strIndentation = strDefinition.match(/^\t+/)[0];
-	const nStart = strSource.indexOf(strDefinition);
-	const nEnd = strSource.indexOf("\n" + strIndentation + "}\n", nStart);
-	g_Assert.ok((nStart >= 0) && (nEnd > nStart), "Missing definition boundary: " + strSignaturePrefix);
+	const strIndentation = strDefinitionLine.match(/^\t+/)[0];
+	const nDefinitionStart = strSource.indexOf(strDefinitionLine);
+	const nDefinitionEnd = strSource.indexOf("\n" + strIndentation + "}\n", nDefinitionStart);
+	g_Assert.ok((nDefinitionStart >= 0) && (nDefinitionEnd > nDefinitionStart), "Missing definition boundary: " + strSignaturePrefix);
 
-	const strOwner = strSource.slice(nStart, nEnd);
+	const strDefinition = strSource.slice(nDefinitionStart, nDefinitionEnd);
 	if (!bNormalize || (strIndentation === "\t")) {
-		return strOwner;
+		return strDefinition;
 	}
 
-	return strOwner.split("\n").map((strLine) => strLine.startsWith(strIndentation) ? "\t" + strLine.slice(strIndentation.length) : strLine).join("\n");
+	return strDefinition.split("\n").map(strLine => strLine.startsWith(strIndentation) ? ("\t" + strLine.slice(strIndentation.length)) : strLine).join("\n");
 }
 
 function AssertEntityHelperContracts(strSource) {
-	for (const strSignaturePrefix of ["void HasEntityInDictionaryCallback(", "void GetEntityIndexCallback(", "void IsEntityValidCallback(", "void GetPlayerIndexCallback("]) {
+	for (const strSignaturePrefix of g_vecEntitySelectionSignatures) {
 		const strCallback = ExtractFunction(strSource, strSignaturePrefix);
 		g_Assert.match(strCallback, /if \([^\n]*!GetEntityIndexFromValue\([^\n]+\)\) \{\s*return;/);
 		g_Assert.ok(!strCallback.includes("GetValueIndex("));
@@ -47,7 +52,7 @@ function AssertEntityHelperContracts(strSource) {
 		}
 	}
 
-	for (const strSignaturePrefix of ["void GetEntityIndexCallback(", "void IsEntityValidCallback(", "void GetPlayerIndexCallback("]) {
+	for (const strSignaturePrefix of g_vecOptionalEntityIndexSignatures) {
 		const strCallback = ExtractFunction(strSource, strSignaturePrefix);
 		g_Assert.ok(strCallback.includes("int nEntityIndex = kInvalidEntityIndex;"));
 		g_Assert.match(strCallback, /if \(\(CallbackInformation.Length\(\) > k(?:Entity|Player)ArgumentIndex\) && !GetEntityIndexFromValue\(/);
@@ -56,7 +61,7 @@ function AssertEntityHelperContracts(strSource) {
 	const strMembership = ExtractFunction(strSource, "void HasEntityInDictionaryCallback(");
 	g_Assert.match(strMembership, /if \(!RequireEntityGlobals\([^\n]+\)\) \{\s*return;/);
 
-	for (const strSignaturePrefix of ["void GetEntityDictionaryKeysCallback(", "void GetEntityDictionaryValuesCallback("]) {
+	for (const strSignaturePrefix of g_vecDictionaryArraySignatures) {
 		const strCallback = ExtractFunction(strSource, strSignaturePrefix);
 		g_Assert.match(strCallback, /if \(!CollectEntityIndices\([^\n]+\)\) \{\s*return;/);
 		g_Assert.match(strCallback, /if \(LocalEntityDictionary(?:Keys|Values)\.IsEmpty\(\)\) \{\s*return;/);
@@ -67,14 +72,14 @@ function AssertEntityHelperContracts(strSource) {
 	g_Assert.ok(!strEntries.includes("->Set("));
 	g_Assert.ok(strEntries.includes("vecEntityIndices.size() > kMaximumEntryCount"));
 	g_Assert.match(strEntries, /if \(LocalEntityIndex\.IsEmpty\(\) \|\| LocalEntity\.IsEmpty\(\)\) \{\s*return;/);
-	g_Assert.equal((strEntries.match(/if \(MaybeSet\w+Result\.IsNothing\(\) \|\| !MaybeSet\w+Result\.FromJust\(\)\) \{\s*return;/g) ?? []).length, 3);
+	g_Assert.equal((strEntries.match(/if \(!Maybe\w+Created\.FromMaybe\(false\)\) \{\s*return;/g) ?? []).length, 3);
 
 	const strHandle = ExtractFunction(strSource, "bool GetEntityHelperUnsignedHandleFromValue(");
 	g_Assert.match(strHandle, /if \(LocalValue\.IsEmpty\(\) \|\| !LocalValue->IsUint32\(\)\) \{\s*return false;/);
 
 	const strRecord = ExtractFunction(strSource, "bool GetEntityHelperRecordUnsignedValue(");
-	g_Assert.match(strRecord, /MaybeHasKindProperty = LocalRecord->HasOwnProperty\([^\n]+\);\n\t\tif \(MaybeHasKindProperty\.IsNothing\(\) \|\| !MaybeHasKindProperty\.FromJust\(\)\) \{\s*return false;\n\t\t}\n\n\t\tv8::Maybe<bool> const MaybeHasValueProperty/);
-	g_Assert.match(strRecord, /if \(MaybeHasValueProperty\.IsNothing\(\) \|\| !MaybeHasValueProperty\.FromJust\(\)\) \{\s*return false;/);
+	g_Assert.match(strRecord, /MaybeHasKindProperty = LocalRecord->HasOwnProperty\([^\n]+\);\n\t\tif \(!MaybeHasKindProperty\.FromMaybe\(false\)\) \{\s*return false;\n\t\t}\n\n\t\tv8::Maybe<bool> const MaybeHasValueProperty/);
+	g_Assert.match(strRecord, /if \(!MaybeHasValueProperty\.FromMaybe\(false\)\) \{\s*return false;/);
 	g_Assert.ok(strRecord.includes('ValueToString(pIsolate, LocalKindValue) != pszExpectedKind'));
 	g_Assert.ok(strRecord.includes('std::strcmp(pszExpectedKind, "basehandle") == 0'));
 	g_Assert.ok(strRecord.includes('std::strcmp(pszPropertyName, "Value") == 0'));
@@ -95,7 +100,8 @@ function AssertEntityHelperContracts(strSource) {
 	g_Assert.match(strConversion, /ThrowError\(pIsolate, strErrorMessage\.c_str\(\)\);\n\t{5}ConversionFailure\.ReThrow\(\);\n\t{5}return;/);
 	g_Assert.match(strConversion, /} catch \(\.\.\.\) \{\n\t{4}if \(ConversionFailure\.HasCaught\(\)\) \{\n\t{5}ConversionFailure\.ReThrow\(\);\n\t{4}}\n\n\t{4}throw;/);
 	g_Assert.ok(strConversion.includes("!LocalConversionData->IsInt32()"));
-	for (const strResult of ["LocalEdict", "LocalBaseEntity", "LocalBaseHandle", "LocalIntegerHandle", "LocalAddressValue"]) {
+
+	for (const strResult of g_vecConversionResults) {
 		g_Assert.match(strConversion, new RegExp("if \\(" + strResult + "\\.IsEmpty\\(\\)\\) \\{\\s*return;"));
 	}
 
@@ -103,13 +109,14 @@ function AssertEntityHelperContracts(strSource) {
 }
 
 function AssertRegression(strSignaturePrefix, strOriginal, strReplacement) {
-	const strOwner = ExtractFunction(g_strSource, strSignaturePrefix);
-	g_Assert.ok(strOwner.includes(strOriginal), strOriginal);
+	const strNormalizedDefinition = ExtractFunction(g_strSource, strSignaturePrefix);
+	g_Assert.ok(strNormalizedDefinition.includes(strOriginal), strOriginal);
 
-	const strActualOwner = ExtractFunction(g_strSource, strSignaturePrefix, false);
-	const strMutatedOwner = strOwner.replace(strOriginal, strReplacement);
-	const strActualReplacement = (strActualOwner === strOwner) ? strMutatedOwner : strMutatedOwner.split("\n").map((strLine) => strLine.startsWith("\t") ? "\t" + strLine : strLine).join("\n");
-	const strMutatedSource = g_strSource.replace(strActualOwner, () => strActualReplacement);
+	const strOriginalDefinition = ExtractFunction(g_strSource, strSignaturePrefix, false);
+	const strMutatedDefinition = strNormalizedDefinition.replace(strOriginal, strReplacement);
+	const strReplacementDefinition = (strOriginalDefinition === strNormalizedDefinition) ? strMutatedDefinition
+		: strMutatedDefinition.split("\n").map(strLine => strLine.startsWith("\t") ? ("\t" + strLine) : strLine).join("\n");
+	const strMutatedSource = g_strSource.replace(strOriginalDefinition, () => strReplacementDefinition);
 	g_Assert.notEqual(strMutatedSource, g_strSource, "Mutation must alter the actual native definition: " + strSignaturePrefix);
 	g_Assert.throws(() => AssertEntityHelperContracts(strMutatedSource), g_Assert.AssertionError, strOriginal);
 	++g_unRegressionCount;
@@ -117,17 +124,17 @@ function AssertRegression(strSignaturePrefix, strOriginal, strReplacement) {
 
 AssertEntityHelperContracts(g_strSource);
 
-for (const strSignaturePrefix of ["void HasEntityInDictionaryCallback(", "void GetEntityIndexCallback(", "void IsEntityValidCallback(", "void GetPlayerIndexCallback("]) {
+for (const strSignaturePrefix of g_vecEntitySelectionSignatures) {
 	AssertRegression(strSignaturePrefix, "!GetEntityIndexFromValue(", "GetEntityIndexFromValue(");
 }
 
-for (const strSignaturePrefix of ["void GetEntityIndexCallback(", "void IsEntityValidCallback(", "void GetPlayerIndexCallback("]) {
+for (const strSignaturePrefix of g_vecOptionalEntityIndexSignatures) {
 	AssertRegression(strSignaturePrefix, "int nEntityIndex = kInvalidEntityIndex;", "int nEntityIndex = 0;");
 }
 
 AssertRegression("void HasEntityInDictionaryCallback(", "!RequireEntityGlobals(", "RequireEntityGlobals(");
 
-for (const strSignaturePrefix of ["void GetEntityDictionaryKeysCallback(", "void GetEntityDictionaryValuesCallback("]) {
+for (const strSignaturePrefix of g_vecDictionaryArraySignatures) {
 	AssertRegression(strSignaturePrefix, "!CollectEntityIndices(", "CollectEntityIndices(");
 }
 
@@ -137,10 +144,10 @@ AssertRegression("void GetEntityDictionaryEntriesCallback(", "LocalEntryPair->Cr
 AssertRegression("void GetEntityDictionaryEntriesCallback(", "LocalEntryArray->CreateDataProperty(", "LocalEntryArray->Set(");
 AssertRegression("void GetEntityDictionaryEntriesCallback(", "vecEntityIndices.size() > kMaximumEntryCount", "vecEntityIndices.size() >= kMaximumEntryCount");
 AssertRegression("void GetEntityDictionaryEntriesCallback(", "LocalEntityIndex.IsEmpty() || LocalEntity.IsEmpty()", "LocalEntityIndex.IsEmpty()");
-AssertRegression("void GetEntityDictionaryEntriesCallback(", "MaybeSetEntityResult.IsNothing() || !MaybeSetEntityResult.FromJust()", "false");
+AssertRegression("void GetEntityDictionaryEntriesCallback(", "!MaybeEntityCreated.FromMaybe(false)", "false");
 AssertRegression("bool GetEntityHelperUnsignedHandleFromValue(", "!LocalValue->IsUint32()", "!LocalValue->IsNumber()");
-AssertRegression("bool GetEntityHelperRecordUnsignedValue(", "MaybeHasKindProperty.IsNothing() || !MaybeHasKindProperty.FromJust()", "false");
-AssertRegression("bool GetEntityHelperRecordUnsignedValue(", "MaybeHasValueProperty.IsNothing() || !MaybeHasValueProperty.FromJust()", "false");
+AssertRegression("bool GetEntityHelperRecordUnsignedValue(", "!MaybeHasKindProperty.FromMaybe(false)", "false");
+AssertRegression("bool GetEntityHelperRecordUnsignedValue(", "!MaybeHasValueProperty.FromMaybe(false)", "false");
 AssertRegression("bool GetEntityHelperRecordUnsignedValue(", "ValueToString(pIsolate, LocalKindValue) != pszExpectedKind", "false");
 AssertRegression("bool GetEntityHelperRecordUnsignedValue(", "!LocalPropertyValue->IsUint32()", "!LocalPropertyValue->IsNumber()");
 AssertRegression("bool GetEntityHelperRecordUnsignedValue(", "GetAddressSizedUnsignedIntegerFromValue(LocalPropertyValue, unValueOut)", "GetValueUnsignedInteger(LocalPropertyValue, unValueOut)");
@@ -152,7 +159,7 @@ AssertRegression("void ConvertEntityHelperValueCallback(", "ConversionFailure(pI
 AssertRegression("void ConvertEntityHelperValueCallback(", "if (ConversionFailure.HasCaught()) {\n\t\t\t\t\tConversionFailure.ReThrow();\n\t\t\t\t}\n\n\t\t\t\tthrow;", "throw;");
 AssertRegression("void ConvertEntityHelperValueCallback(", "!LocalConversionData->IsInt32()", "!LocalConversionData->IsNumber()");
 
-for (const strResult of ["LocalEdict", "LocalBaseEntity", "LocalBaseHandle", "LocalIntegerHandle", "LocalAddressValue"]) {
+for (const strResult of g_vecConversionResults) {
 	AssertRegression("void ConvertEntityHelperValueCallback(", "if (" + strResult + ".IsEmpty())", "if (false)");
 }
 

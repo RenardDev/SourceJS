@@ -1,8 +1,8 @@
 # `require("memory/helpers")`
 
-> Warning: This is a dense, low-level memory reference. AI agents should use the contents list and process one section at a time. An incorrect address, type, array length, virtual-table index, or calling convention can corrupt the server process. Verify the selected SDK ABI before reading, writing, or calling engine memory.
+> Use the contents list to review this reference one section at a time. Verify the selected SDK ABI before accessing engine memory. The caller must supply valid addresses, types, lengths, virtual-table indexes, and calling conventions.
 
-`memory/helpers` is the shared implementation layer used by [`memory`](memory.md), [`memory/manager`](memory-manager.md), and typed packages. It exposes exact BigInt address arithmetic, native typed access, non-owning address views, declarative-data conversion, and ABI call helpers. Prefer a typed package whenever one already owns the engine operation.
+`memory/helpers` provides `bigint` address arithmetic, typed memory access, borrowed address views, declarative-data conversion, and native call helpers. It is shared by [`memory`](memory.md), [`memory/manager`](memory-manager.md), and typed packages. Use it when the operation requires managing a native layout or address directly.
 
 ## Contents
 
@@ -15,54 +15,57 @@
 
 ## Contract
 
-- Stored and returned addresses are non-negative JavaScript `BigInt` values. Native operations check their numeric width and reject `0n` where required. Numbers, strings, and wrapper objects are not address inputs. `Address()` and the `BaseAddress` constructor normalize omitted, `undefined`, or `null` inputs to `0n`; that default does not authorize dereferencing it. These checks do not prove that memory is mapped, readable, writable, or still alive; the caller must ensure that the entire accessed range remains valid.
-- Address arithmetic and typed-access helpers borrow their target memory. `ArrayView.Set()` may allocate native storage for an empty native-type address-array slot when an owning `CustomType` supplies its `AllocatedAddresses` tracking set. Pair direct allocations from [`memory.Allocate()`](memory.md#allocation-and-object-conversion) with `memory.Deallocate()` in a `finally` block.
+- Stored and returned addresses are nonnegative JavaScript `bigint` values within the native address width. `Address()` and the `BaseAddress` constructor normalize omitted, `undefined`, or `null` input to the null address `0n`. Operations that access memory require a valid effective address. The caller must ensure that the entire range is live and has the required access permissions.
+- Address arithmetic and typed-access helpers borrow their target memory. If an owning `CustomType` supplies its `AllocatedAddresses` set, `ArrayView.Set()` can allocate and track storage for an empty slot in an array of addresses to native values. Pair direct allocations from [`memory.Allocate()`](memory.md#allocation-and-object-conversion) with `memory.Deallocate()` in a `finally` block.
 - `ArrayView` and `BaseAddress` are live views. Their reads and writes reach the referenced memory immediately.
-- `ArrayView` requires an explicit `unArrayLength` for iteration and materialization. Omitting it still permits indexed `At()` and `Set()` access.
+- `ArrayView` requires an explicit `unArrayLength` for iteration and `ToArray()`. With an unknown length, `At()` and `Set()` still accept nonnegative safe integer indexes. The caller is responsible for the upper bound.
 - `MemberFunction` calls the supplied native address synchronously. Its ABI metadata must match the selected SDK exactly.
-- Native V8 validation errors propagate directly. This module does not replace absent operations with fallback results.
+- Validation failures and native V8 errors propagate to the caller.
 
 ## Import
+
+Use the native size for the selected type when allocating storage. In this example `BaseAddress` borrows the allocation, `Write()` stores one integer, and `Read()` retrieves it before the caller frees the memory.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { BaseAddress, Type } = require("memory/helpers");
 
-const g_unAllocatedMemoryAddress = Allocate(Type.GetDataTypeSize(Type.Int));
-if ((typeof g_unAllocatedMemoryAddress !== "bigint") || (g_unAllocatedMemoryAddress <= 0n)) {
+const nExpectedIntegerValue = 123;
+const unAllocatedMemoryAddress = Allocate(Type.GetDataTypeSize(Type.Int));
+if ((typeof unAllocatedMemoryAddress !== "bigint") || (unAllocatedMemoryAddress <= 0n)) {
 	throw new Error("memory/helpers import check could not allocate memory.");
 }
 
-const g_vecImportErrors = [];
+const vecImportErrors = [];
 try {
-	const IntegerAddress = new BaseAddress(g_unAllocatedMemoryAddress);
-	if (!IntegerAddress.Write(Type.Int, 123) || (IntegerAddress.Read(Type.Int) !== 123)) {
+	const IntegerAddress = new BaseAddress(unAllocatedMemoryAddress);
+	if (!IntegerAddress.Write(Type.Int, nExpectedIntegerValue) || (IntegerAddress.Read(Type.Int) !== nExpectedIntegerValue)) {
 		throw new Error("memory/helpers import check failed.");
 	}
 } catch (ImportError) {
-	g_vecImportErrors.push(ImportError);
+	vecImportErrors.push(ImportError);
 } finally {
 	try {
-		if (!Deallocate(g_unAllocatedMemoryAddress)) {
+		if (!Deallocate(unAllocatedMemoryAddress)) {
 			throw new Error("memory/helpers import allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecImportErrors.push(CleanupError);
+		vecImportErrors.push(CleanupError);
 	}
 }
 
-if (g_vecImportErrors.length === 1) {
-	throw g_vecImportErrors[0];
+if (vecImportErrors.length === 1) {
+	throw vecImportErrors[0];
 }
 
-if (g_vecImportErrors.length > 1) {
-	throw new AggregateError(g_vecImportErrors, "memory/helpers import and allocation cleanup failed.");
+if (vecImportErrors.length > 1) {
+	throw new AggregateError(vecImportErrors, "memory/helpers import and allocation cleanup failed.");
 }
 ```
 
 ## Exports
 
-The module exposes 41 named CommonJS properties. It has no `default` or `ModuleName` export, string-backed address wrappers, or compatibility aliases.
+The module exposes 41 named CommonJS properties. Use the export names below when destructuring `require("memory/helpers")`.
 
 | Export | Kind | Signature or value |
 | --- | --- | --- |
@@ -116,53 +119,56 @@ The module exposes 41 named CommonJS properties. It has no `default` or `ModuleN
 
 `DataKey` exposes `Binary`, `ServerCheck`, `Size`, `Offset`, `TypeName`, `Length`, `Level`, `Accessor`, `AccessorOffset`, `Arguments`, `ReturnType`, `Convention`, `Identifier`, and `Documentation` for declarative manager records.
 
-The named `Type` and `DataKey` properties listed above are writable and configurable, unlike the frozen exported inventories. Keep their canonical values unchanged while other packages rely on them.
+`DATA_TYPES`, `CALLING_CONVENTIONS`, and `TYPE_SIZES` are frozen snapshots. The named `Type` and `DataKey` properties are writable and configurable. Other packages rely on their canonical values.
 
 ## Classes
 
 | Class | Live state and ownership | Public members |
 | --- | --- | --- |
 | [`ArrayView`](#arrayview) | Live view over contiguous values or address slots; the base address is borrowed, while separately allocated element addresses may be tracked in `AllocatedAddresses`. | `Address`, `Null`, `TypeManager`, `AddressArray`, `TypeName`, `Length`, `AllocatedAddresses`, `AddressValues`, `GetOffset()`, `At()`, `Set()`, `Add()`, `Subtract()`, `ToArray()`, `Keys()`, `Values()`, `Entries()`, `ForEach()`, `[Symbol.iterator]()`, and inherited address methods. |
-| [`BaseAddress`](#baseaddress) | Non-owning BigInt address view. | `Address`, `Null`, `HasAddress()`, `Add()`, `Subtract()`, `Read()`, `Write()`, `ReadAddress()`, `WriteAddress()`, `valueOf()`, and `toString()`. |
-| [`DataKey`](#datakey) | Static declarative-data utility; do not instantiate it. | Nine conversion methods plus the key constants listed above. |
+| [`BaseAddress`](#baseaddress) | Borrowed `bigint` address view. | `Address`, `Null`, `HasAddress()`, `Add()`, `Subtract()`, `Read()`, `Write()`, `ReadAddress()`, `WriteAddress()`, `valueOf()`, `toString()`, and the static lifecycle helper `RebindAddress()`. |
+| [`DataKey`](#datakey) | Static declarative-data utility. | Nine conversion methods plus the key constants listed above. |
 | [`KeyError`](#keyerror) | Ordinary `Error` subclass for a required missing data key. | `name`, `message`, and standard `Error` members. |
 | [`MemberFunction`](#memberfunction) | Non-owning synchronous callable over one native function address and context. | `TypeManager`, `ReturnType`, `FunctionAddress`, `ThisObject`, `ArgumentTypes`, `Convention`, and `Call()`. |
-| [`Type`](#type) | Static native-type utility; do not instantiate it. | Type constants, `NormalizeDataType()`, `IsNativeDataType()`, and `GetDataTypeSize()`. |
+| [`Type`](#type) | Static native-type utility. | Type constants, `NormalizeDataType()`, `IsNativeDataType()`, and `GetDataTypeSize()`. |
 
 ## API
 
 ### `ArrayView`
 
-`new ArrayView(TypeManager, bIsAddressArray, strTypeName, unAddressValue, unArrayLength = null, setAllocatedAddresses = null, mapAddressValues = new Map())` creates a non-owning live view. `false` stores values inline; `true` stores one address per slot. `setAllocatedAddresses` is the owner-provided set that tracks native element storage allocated for address-array slots; `mapAddressValues` retains custom objects assigned to address slots. Direct views create their own retention map by default; manager-created address-array views share the owning object's collections. Reading custom elements requires a manager with `Convert()`; inline custom elements also require `GetClass()` and a positive `TypeSize` for offset calculation. Construction stores metadata without resolving custom classes.
+`new ArrayView(TypeManager, bIsAddressArray, strTypeName, unAddressValue, unArrayLength = null, setAllocatedAddresses = null, mapAddressValues = new Map())` creates a live view over borrowed storage. Set `bIsAddressArray` to `false` for inline values or `true` for one native address per slot. The optional `setAllocatedAddresses` tracks native elements allocated on behalf of an owner. The `mapAddressValues` map keeps assigned custom objects reachable. Direct construction creates a fresh map by default. Manager-created address-array views share these collections with the owner.
 
-`Address`, `Null`, and the ArrayView metadata properties are read-only getters backed by private storage; there are no public `m_*` fields or aliases. The declared length is fixed at construction; create another view when a different bound is needed. `AllocatedAddresses` returns the supplied owner set or `null`; `AddressValues` returns the live retention map. Neither collection is copied or frozen. Keeping a view alive does not keep its borrowed native allocation valid.
+The constructor stores metadata. Reading a custom element requires a `TypeManager` with `Convert()`. Inline custom elements also require `GetClass()` with a positive `TypeSize` for computing offsets. Pass `null` as `TypeManager` for native values. The `Length` getter is fixed at construction, with `null` for an unknown length. `AllocatedAddresses` exposes the owner's live set or `null`. `AddressValues` exposes the live retention map. Both getters are read-only. The caller must keep the entire referenced range valid while using the view.
 
-`ArrayView.Add(nAddressOffset)` and `ArrayView.Subtract(nAddressOffset)` return a new `ArrayView` at the byte-shifted address, preserving `TypeManager`, `AddressArray`, `TypeName`, `Length`, and the identities of `AllocatedAddresses` and `AddressValues`. They do not change the original view or allocate or free native storage. The declared length is not reduced by the shift; ensure the entire shifted range is valid before reading or writing it.
+`ArrayView.Add(nAddressOffset)` and `ArrayView.Subtract(nAddressOffset)` return a new `ArrayView` at the shifted byte address. The new view retains `TypeManager`, `AddressArray`, `TypeName`, `Length`, and the identities of `AllocatedAddresses` and `AddressValues`. The original view and native allocation are unaffected by the shift. Validate the entire shifted range before access because the declared length stays the same.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ArrayView, Type } = require("memory/helpers");
 
-const g_unArrayLength = 3;
-const g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Int) * g_unArrayLength);
-if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+const vecExpectedValues = [100, 200, 300];
+const unArrayLength = vecExpectedValues.length;
+const unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Int) * unArrayLength);
+if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 	throw new Error("ArrayView allocation returned an invalid address.");
 }
 
-const g_vecArrayViewErrors = [];
+const vecArrayViewErrors = [];
 try {
-	const IntegerArrayView = new ArrayView(null, false, Type.Int, g_unStorageAddress, g_unArrayLength);
-	if (IntegerArrayView.Set(0, 100) !== IntegerArrayView) {
+	const IntegerArrayView = new ArrayView(null, false, Type.Int, unStorageAddress, unArrayLength);
+	if (IntegerArrayView.Set(0, vecExpectedValues[0]) !== IntegerArrayView) {
 		throw new Error("ArrayView.Set() did not return its receiver.");
 	}
 
-	IntegerArrayView.Set(1, 200);
-	IntegerArrayView.Set(2, 300);
+	IntegerArrayView.Set(1, vecExpectedValues[1]);
+	IntegerArrayView.Set(2, vecExpectedValues[2]);
 
 	const vecCurrentValues = IntegerArrayView.ToArray();
-	const vecExpectedValues = [100, 200, 300];
+	if (vecCurrentValues.length !== unArrayLength) {
+		throw new Error("ArrayView.ToArray() returned an incorrect length.");
+	}
 
-	if (IntegerArrayView.At(1) !== 200) {
+	if (IntegerArrayView.At(1) !== vecExpectedValues[1]) {
 		throw new Error("ArrayView did not expose the written live value.");
 	}
 
@@ -172,86 +178,92 @@ try {
 		}
 	}
 } catch (ArrayViewError) {
-	g_vecArrayViewErrors.push(ArrayViewError);
+	vecArrayViewErrors.push(ArrayViewError);
 } finally {
 	try {
-		if (!Deallocate(g_unStorageAddress)) {
+		if (!Deallocate(unStorageAddress)) {
 			throw new Error("ArrayView allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecArrayViewErrors.push(CleanupError);
+		vecArrayViewErrors.push(CleanupError);
 	}
 }
 
-if (g_vecArrayViewErrors.length === 1) {
-	throw g_vecArrayViewErrors[0];
+if (vecArrayViewErrors.length === 1) {
+	throw vecArrayViewErrors[0];
 }
 
-if (g_vecArrayViewErrors.length > 1) {
-	throw new AggregateError(g_vecArrayViewErrors, "ArrayView operation and allocation cleanup failed.");
+if (vecArrayViewErrors.length > 1) {
+	throw new AggregateError(vecArrayViewErrors, "ArrayView operation and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress`
 
-`new BaseAddress(unAddress = 0n)` wraps a BigInt address without taking ownership; omitted or nullish inputs produce `0n`. `Address` and `Null` are read-only getters. Arithmetic returns another non-owning instance of the same class, while typed access reaches native memory immediately.
+`new BaseAddress(unAddress = 0n)` wraps a borrowed `bigint` address. Omitted or nullish input gives `0n`. The read-only `Address` getter returns the address, and `Null` reports whether it is zero. `Add()` and `Subtract()` construct a new view using the receiver's constructor. Subclasses with a different constructor signature must supply their own arithmetic methods. Reads and writes go directly to the referenced storage.
 
-Address storage is private: `m_unAddress` and `m_bNull` are not public fields or aliases. `BaseAddress.RebindAddress(AddressValue, unAddress)` is the explicit lifecycle operation used internally after allocation changes. It normalizes the new address like the constructor and returns `undefined`; invalid input leaves the old address intact. It does not allocate, free memory, transfer ownership, or update owner metadata. Ordinary callers should use their owner's `Reallocate()`/`Deallocate()` lifecycle rather than retargeting an owned wrapper manually.
+`BaseAddress.RebindAddress(AddressValue, unAddress)` is the lifecycle helper used internally after allocation changes. It takes an existing `BaseAddress` instance, validates and normalizes the address as construction does, and returns `undefined`. Invalid input throws before assignment. The helper only changes the view's stored address. Use the owning object's `Reallocate()` and `Deallocate()` methods when allocation state needs to change.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { BaseAddress, Type } = require("memory/helpers");
 
-const g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Int));
-if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+const nExpectedIntegerValue = 150;
+const unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Int));
+if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 	throw new Error("BaseAddress allocation returned an invalid address.");
 }
 
-const g_vecBaseAddressErrors = [];
+const vecBaseAddressErrors = [];
 try {
-	const StorageAddress = new BaseAddress(g_unStorageAddress);
+	const StorageAddress = new BaseAddress(unStorageAddress);
 	if (!StorageAddress.HasAddress()) {
 		throw new Error("BaseAddress allocation returned a null address.");
 	}
 
-	if (!StorageAddress.Write(Type.Int, 150)) {
+	if (!StorageAddress.Write(Type.Int, nExpectedIntegerValue)) {
 		throw new Error("BaseAddress write failed.");
 	}
 
-	if ((StorageAddress.Address !== g_unStorageAddress) || !StorageAddress.HasAddress() || (StorageAddress.Read(Type.Int) !== 150) || (StorageAddress.toString() !== `0x${g_unStorageAddress.toString(16)}`)) {
+	if (
+		(StorageAddress.Address !== unStorageAddress)
+		|| !StorageAddress.HasAddress()
+		|| (StorageAddress.Read(Type.Int) !== nExpectedIntegerValue)
+		|| (StorageAddress.toString() !== `0x${unStorageAddress.toString(16)}`)
+	) {
 		throw new Error("BaseAddress live state is inconsistent.");
 	}
 } catch (BaseAddressError) {
-	g_vecBaseAddressErrors.push(BaseAddressError);
+	vecBaseAddressErrors.push(BaseAddressError);
 } finally {
 	try {
-		if (!Deallocate(g_unStorageAddress)) {
+		if (!Deallocate(unStorageAddress)) {
 			throw new Error("BaseAddress allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecBaseAddressErrors.push(CleanupError);
+		vecBaseAddressErrors.push(CleanupError);
 	}
 }
 
-if (g_vecBaseAddressErrors.length === 1) {
-	throw g_vecBaseAddressErrors[0];
+if (vecBaseAddressErrors.length === 1) {
+	throw vecBaseAddressErrors[0];
 }
 
-if (g_vecBaseAddressErrors.length > 1) {
-	throw new AggregateError(g_vecBaseAddressErrors, "BaseAddress operation and allocation cleanup failed.");
+if (vecBaseAddressErrors.length > 1) {
+	throw new AggregateError(vecBaseAddressErrors, "BaseAddress operation and allocation cleanup failed.");
 }
 ```
 
 ### `CALLING_CONVENTIONS`
 
-This frozen list describes the convention names accepted by the native ABI parser. It is an inventory, not a promise that every convention is valid on every architecture.
+This frozen array lists the recognized calling-convention strings. Names are case-sensitive. Before a native call, confirm that the selected convention matches the target function and is supported on the current architecture.
 
 ```js
 const { CALLING_CONVENTIONS, NormalizeConvention } = require("memory/helpers");
 
-const g_strConvention = NormalizeConvention("cdecl");
-if (!CALLING_CONVENTIONS.includes(g_strConvention)) {
-	throw new Error(`The runtime does not expose ${g_strConvention}.`);
+const strConvention = NormalizeConvention("cdecl");
+if (!CALLING_CONVENTIONS.includes(strConvention)) {
+	throw new Error(`The runtime does not expose ${strConvention}.`);
 }
 
 if (!Object.isFrozen(CALLING_CONVENTIONS) || (new Set(CALLING_CONVENTIONS).size !== CALLING_CONVENTIONS.length)) {
@@ -261,39 +273,44 @@ if (!Object.isFrozen(CALLING_CONVENTIONS) || (new Set(CALLING_CONVENTIONS).size 
 
 ### `DataKey`
 
-`DataKey` is a static key and conversion utility used by [`ParseData()`](#parsedata) and [`memory/manager`](memory-manager.md). Its key values match their PascalCase member names, such as `"Offset"` and `"ReturnType"`; lowercase and camelCase key aliases are not provided. Native type-discriminator values remain compact lowercase strings. It provides nine conversion methods. This example converts one real function descriptor shape into ordered constructor values.
+`DataKey` provides keys and converters for [`ParseData()`](#parsedata) and [`memory/manager`](memory-manager.md). Each key's string value matches its exact PascalCase name, such as `"Offset"` or `"ReturnType"`. Use compact lowercase strings for native type discriminators. This example parses a sample descriptor into constructor arguments in the order of the four supplied key descriptors.
 
 ```js
 const { DataKey, ParseData } = require("memory/helpers");
 
-const g_Definitions = {
-	TakeDamage: {
-		Offset: "0x130",
+const Definitions = {
+	ExampleFunction: {
+		Offset: "0x20",
 		Arguments: ["address", "float"],
 		ReturnType: "bool",
 		Convention: "thiscall",
 	},
 };
 
-const [[g_strFunctionName, g_vecConstructorArguments]] = ParseData(null, g_Definitions, [
+const [[strFunctionName, vecConstructorArguments]] = ParseData(null, Definitions, [
 	[DataKey.Offset, DataKey.AsInt64],
 	[DataKey.Arguments, DataKey.AsArguments, []],
 	[DataKey.ReturnType, DataKey.AsReturnType, "void"],
 	[DataKey.Convention, DataKey.AsConvention, "thiscall"],
 ]);
 
-if (g_strFunctionName !== "TakeDamage") {
+if (strFunctionName !== "ExampleFunction") {
 	throw new Error("ParseData() returned an unexpected descriptor row.");
 }
 
-if ((g_vecConstructorArguments[0] !== 0x130n) || (g_vecConstructorArguments[1].join(",") !== "address,float") || (g_vecConstructorArguments[2] !== "bool") || (g_vecConstructorArguments[3] !== "thiscall")) {
+if (
+	(vecConstructorArguments[0] !== 0x20n)
+	|| (vecConstructorArguments[1].join(",") !== "address,float")
+	|| (vecConstructorArguments[2] !== "bool")
+	|| (vecConstructorArguments[3] !== "thiscall")
+) {
 	throw new Error("DataKey conversion methods produced unexpected values.");
 }
 ```
 
 ### `DATA_TYPES`
 
-`DATA_TYPES` includes callable-only `void`; use `TYPE_SIZES` to distinguish types that occupy storage.
+`DATA_TYPES` is a frozen array of native type names. It includes `"void"` for function returns. Use `TYPE_SIZES` when allocating storage because it contains only types with a positive byte size.
 
 ```js
 const { DATA_TYPES, TYPE_SIZES } = require("memory/helpers");
@@ -307,7 +324,8 @@ for (const strTypeName of DATA_TYPES) {
 		continue;
 	}
 
-	if (!Number.isSafeInteger(TYPE_SIZES[strTypeName]) || (TYPE_SIZES[strTypeName] <= 0)) {
+	const unTypeSize = TYPE_SIZES[strTypeName];
+	if (!Number.isSafeInteger(unTypeSize) || (unTypeSize <= 0)) {
 		throw new Error(`Invalid native storage size for ${strTypeName}.`);
 	}
 }
@@ -315,37 +333,39 @@ for (const strTypeName of DATA_TYPES) {
 
 ### `KeyError`
 
-Use `KeyError` when a named layout or descriptor key is absent. The class is exported so callers can distinguish schema failures from native address failures.
+`new KeyError(strErrorMessage)` creates an `Error` with `name` set to `"KeyError"` and the supplied message. `ParseData()` uses this class for missing required descriptor keys. Callers can catch it to handle an incomplete layout separately from a native address error.
 
 ```js
 const { KeyError } = require("memory/helpers");
 
-let g_CaughtError = null;
-
 function RequireLayout(MemoryLayouts, strLayoutName) {
-	if (!Object.prototype.hasOwnProperty.call(MemoryLayouts, strLayoutName)) {
+	if (!Object.hasOwn(MemoryLayouts, strLayoutName)) {
 		throw new KeyError(`Unknown memory layout: ${strLayoutName}`);
 	}
 
 	return MemoryLayouts[strLayoutName];
 }
 
+const strMissingLayoutName = "CBaseEntity";
+let CaughtError = null;
 try {
-	RequireLayout({}, "CBaseEntity");
+	RequireLayout({}, strMissingLayoutName);
 } catch (CaughtLayoutError) {
-	g_CaughtError = CaughtLayoutError;
+	CaughtError = CaughtLayoutError;
 }
 
-if (!(g_CaughtError instanceof KeyError) || (g_CaughtError.name !== "KeyError") || !g_CaughtError.message.includes("CBaseEntity")) {
+if (!(CaughtError instanceof KeyError) || (CaughtError.name !== "KeyError") || !CaughtError.message.includes(strMissingLayoutName)) {
 	throw new Error("Missing layout did not throw the expected KeyError.");
 }
 ```
 
 ### `MemberFunction`
 
-`MemberFunction` is normally produced by `TypeManager.VirtualFunction()`. It can also bind a verified function address directly. This branch-neutral example calls the `CreateInterface` export from `server` and compares the result with SourceJS's connected-interface registry.
+`MemberFunction` wraps a borrowed native function address. `TypeManager.VirtualFunction()` supplies one for an existing engine object. Direct construction takes a type manager, return type, function address, receiver, argument types, and calling convention. `Call(...vecArgumentValues)` requires exactly one value for each argument type. It returns the native result or converts a custom return address through `TypeManager.Convert()`.
 
-Its ABI metadata is stored privately, without public `m_*` fields or aliases. Edit it through `TypeManager`, `ReturnType`, `FunctionAddress`, `ThisObject`, `ArgumentTypes`, and `Convention`; the existing setters keep their validation. `ArgumentTypes` retains the supplied live array rather than copying or freezing it.
+The writable metadata properties are `TypeManager`, `ReturnType`, `FunctionAddress`, `ThisObject`, `ArgumentTypes`, and `Convention`. `ArgumentTypes` retains the supplied array, and `Call()` validates its current contents. Use a function address and receiver only while their native storage remains valid.
+
+The example requires the `server` module's `CreateInterface` export and a connected `ServerGameDLL` interface. It compares the address returned by the export with the corresponding registry entry.
 
 ```js
 const { Convention } = require("memory");
@@ -353,92 +373,108 @@ const { GetAllInterfaceNames, GetInterfaceRecord } = require("interfaces");
 const { MemberFunction, Type } = require("memory/helpers");
 const { GetBinarySymbol } = require("memory/manager");
 
-const g_vecInterfaceNames = GetAllInterfaceNames();
-const g_unCreateInterfaceAddress = GetBinarySymbol("server", "CreateInterface");
-let g_strServerGameDLLInterfaceName = "";
+const vecInterfaceNames = GetAllInterfaceNames();
+const unCreateInterfaceAddress = GetBinarySymbol("server", "CreateInterface");
+let strServerGameDLLInterfaceName = "";
 
-for (const strInterfaceName of g_vecInterfaceNames) {
+for (const strInterfaceName of vecInterfaceNames) {
 	if (strInterfaceName.startsWith("ServerGameDLL")) {
-		g_strServerGameDLLInterfaceName = strInterfaceName;
+		strServerGameDLLInterfaceName = strInterfaceName;
 		break;
 	}
 }
 
-if ((g_strServerGameDLLInterfaceName === "") || (typeof g_unCreateInterfaceAddress !== "bigint") || (g_unCreateInterfaceAddress <= 0n)) {
+if (
+	(strServerGameDLLInterfaceName === "")
+	|| (typeof unCreateInterfaceAddress !== "bigint")
+	|| (unCreateInterfaceAddress <= 0n)
+) {
 	throw new Error("The selected SDK did not expose CreateInterface or connect ServerGameDLL.");
 }
 
-const g_CreateInterfaceFunction = new MemberFunction(null, Type.Address, g_unCreateInterfaceAddress, null, [Type.StringAddress, Type.Address], Convention.Cdecl);
-const g_unResolvedInterfaceAddress = g_CreateInterfaceFunction.Call(g_strServerGameDLLInterfaceName, 0n);
-const g_InterfaceRecord = GetInterfaceRecord(g_strServerGameDLLInterfaceName);
-if ((g_InterfaceRecord === null) || !g_InterfaceRecord.Available || (g_InterfaceRecord.Name !== g_strServerGameDLLInterfaceName) || (typeof g_InterfaceRecord.Address !== "bigint") || (g_InterfaceRecord.Address <= 0n)) {
+const CreateInterfaceFunction = new MemberFunction(null, Type.Address, unCreateInterfaceAddress, null, [Type.StringAddress, Type.Address], Convention.Cdecl);
+const unResolvedInterfaceAddress = CreateInterfaceFunction.Call(strServerGameDLLInterfaceName, 0n);
+
+const InterfaceRecord = GetInterfaceRecord(strServerGameDLLInterfaceName);
+if (
+	(InterfaceRecord === null)
+	|| !InterfaceRecord.Available
+	|| (InterfaceRecord.Name !== strServerGameDLLInterfaceName)
+	|| (typeof InterfaceRecord.Address !== "bigint")
+	|| (InterfaceRecord.Address <= 0n)
+) {
 	throw new Error("GetInterfaceRecord() returned an invalid ServerGameDLL record.");
 }
 
-const g_unRegisteredInterfaceAddress = g_InterfaceRecord.Address;
-if ((g_unResolvedInterfaceAddress !== g_unRegisteredInterfaceAddress) || (g_CreateInterfaceFunction.FunctionAddress !== g_unCreateInterfaceAddress) || (g_CreateInterfaceFunction.Convention !== Convention.Cdecl)) {
-	throw new Error(`CreateInterface returned an unexpected address for ${g_strServerGameDLLInterfaceName}.`);
+const unRegisteredInterfaceAddress = InterfaceRecord.Address;
+if (
+	(unResolvedInterfaceAddress !== unRegisteredInterfaceAddress)
+	|| (CreateInterfaceFunction.FunctionAddress !== unCreateInterfaceAddress)
+	|| (CreateInterfaceFunction.Convention !== Convention.Cdecl)
+) {
+	throw new Error(`CreateInterface returned an unexpected address for ${strServerGameDLLInterfaceName}.`);
 }
 ```
 
 ### `NO_DEFAULT`
 
-`NO_DEFAULT` marks a declarative field as required. `ParseData()` validates and captures key descriptors immediately, but a missing field raises `KeyError` only when the returned iterator advances to that field. It does not fabricate a value.
+`NO_DEFAULT` is the exported symbol for a required declarative field. Supply it as the third descriptor entry or omit that entry. `ParseData()` validates descriptors immediately. A missing required key raises `KeyError` when the returned iterator processes the corresponding definition.
 
 ```js
 const { DataKey, KeyError, NO_DEFAULT, ParseData } = require("memory/helpers");
 
-let g_CaughtError = null;
-
+const ParsedData = ParseData(null, { Health: {} }, [[DataKey.Offset, DataKey.AsInt64, NO_DEFAULT]]);
+let CaughtError = null;
 try {
-	ParseData(null, { Health: {} }, [[DataKey.Offset, DataKey.AsInt64, NO_DEFAULT]]).next();
+	ParsedData.next();
 } catch (CaughtParseError) {
-	g_CaughtError = CaughtParseError;
+	CaughtError = CaughtParseError;
 }
 
-if (!(g_CaughtError instanceof KeyError) || !g_CaughtError.message.includes(DataKey.Offset)) {
+if (!(CaughtError instanceof KeyError) || !CaughtError.message.includes(DataKey.Offset)) {
 	throw new Error("Required declarative field did not throw KeyError.");
 }
 ```
 
 ### `ADDRESS_SIZE`
 
-`ADDRESS_SIZE` is `4` in x86 builds and `8` in x86_64 builds. Use it for address-table offsets instead of hardcoding an architecture width.
+`ADDRESS_SIZE` is the native address width in bytes. It is `4` on x86 and `8` on x86_64. This example uses it to size a two-entry address table and compute the byte offset of the second slot. The caller owns all three allocations.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ADDRESS_SIZE, ReadAddress, WriteAddress } = require("memory/helpers");
 
-const g_unAddressCount = 2;
-const g_unPlaceholderByteCount = 1;
-let g_unFirstAddress = 0n;
-let g_unSecondAddress = 0n;
-let g_unAddressTableAddress = 0n;
+const unAddressCount = 2;
+const unPlaceholderByteCount = 1;
+let unFirstAddress = 0n;
+let unSecondAddress = 0n;
+let unAddressTableAddress = 0n;
 
 function IsInvalidMemoryAddress(unAddress) {
 	return (typeof unAddress !== "bigint") || (unAddress <= 0n);
 }
 
-const g_vecAddressTableErrors = [];
+const vecAddressTableErrors = [];
 try {
-	g_unFirstAddress = Allocate(g_unPlaceholderByteCount);
-	g_unSecondAddress = Allocate(g_unPlaceholderByteCount);
-	g_unAddressTableAddress = Allocate(ADDRESS_SIZE * g_unAddressCount);
-	if (![4, 8].includes(ADDRESS_SIZE) || [g_unFirstAddress, g_unSecondAddress, g_unAddressTableAddress].some(IsInvalidMemoryAddress)) {
+	unFirstAddress = Allocate(unPlaceholderByteCount);
+	unSecondAddress = Allocate(unPlaceholderByteCount);
+	unAddressTableAddress = Allocate(ADDRESS_SIZE * unAddressCount);
+	if (![4, 8].includes(ADDRESS_SIZE) || [unFirstAddress, unSecondAddress, unAddressTableAddress].some(IsInvalidMemoryAddress)) {
 		throw new Error("Address-table allocation failed.");
 	}
 
-	if (!WriteAddress(g_unAddressTableAddress, g_unFirstAddress, 0n) || !WriteAddress(g_unAddressTableAddress, g_unSecondAddress, BigInt(ADDRESS_SIZE))) {
+	const unSecondSlotOffset = BigInt(ADDRESS_SIZE);
+	if (!WriteAddress(unAddressTableAddress, unFirstAddress, 0n) || !WriteAddress(unAddressTableAddress, unSecondAddress, unSecondSlotOffset)) {
 		throw new Error("Address-table write failed.");
 	}
 
-	if ((ReadAddress(g_unAddressTableAddress, 0n) !== g_unFirstAddress) || (ReadAddress(g_unAddressTableAddress, BigInt(ADDRESS_SIZE)) !== g_unSecondAddress)) {
+	if ((ReadAddress(unAddressTableAddress, 0n) !== unFirstAddress) || (ReadAddress(unAddressTableAddress, unSecondSlotOffset) !== unSecondAddress)) {
 		throw new Error("Address-table readback failed.");
 	}
 } catch (AddressTableError) {
-	g_vecAddressTableErrors.push(AddressTableError);
+	vecAddressTableErrors.push(AddressTableError);
 } finally {
-	for (const unAddress of [g_unAddressTableAddress, g_unSecondAddress, g_unFirstAddress]) {
+	for (const unAddress of [unAddressTableAddress, unSecondAddress, unFirstAddress]) {
 		if (IsInvalidMemoryAddress(unAddress)) {
 			continue;
 		}
@@ -448,139 +484,152 @@ try {
 				throw new Error("Address-table allocation cleanup failed.");
 			}
 		} catch (CleanupError) {
-			g_vecAddressTableErrors.push(CleanupError);
+			vecAddressTableErrors.push(CleanupError);
 		}
 	}
 }
 
-if (g_vecAddressTableErrors.length === 1) {
-	throw g_vecAddressTableErrors[0];
+if (vecAddressTableErrors.length === 1) {
+	throw vecAddressTableErrors[0];
 }
 
-if (g_vecAddressTableErrors.length > 1) {
-	throw new AggregateError(g_vecAddressTableErrors, "Address-table operation and allocation cleanup failed.");
+if (vecAddressTableErrors.length > 1) {
+	throw new AggregateError(vecAddressTableErrors, "Address-table operation and allocation cleanup failed.");
 }
 ```
 
 ### `Type`
 
-`Type` is a static utility for storage-capable native type names. Use `NormalizeDataType()` at configuration boundaries, `IsNativeDataType()` before selecting a native accessor, and `GetDataTypeSize()` when calculating allocation or field offsets. Do not construct `Type`.
+`Type` groups static constants and operations for native storage types. `IsNativeDataType(strTypeName)` tests a string for exact membership. `NormalizeDataType(strTypeName)` validates the same spelling and returns it, or throws `TypeError` for an invalid type. `GetDataTypeSize(strTypeName)` returns the validated type's size in bytes.
 
 ```js
 const { Type } = require("memory/helpers");
 
-const g_strDataTypeName = Type.NormalizeDataType(Type.Int);
-if (!Type.IsNativeDataType(g_strDataTypeName)) {
-	throw new Error(`${g_strDataTypeName} is not a native storage type.`);
+const strDataTypeName = Type.NormalizeDataType(Type.Int);
+if (!Type.IsNativeDataType(strDataTypeName)) {
+	throw new Error(`${strDataTypeName} is not a native storage type.`);
 }
 
-if ((g_strDataTypeName !== Type.Int) || (Type.GetDataTypeSize(g_strDataTypeName) !== 4) || Type.IsNativeDataType("void")) {
+if ((strDataTypeName !== Type.Int) || (Type.GetDataTypeSize(strDataTypeName) !== 4) || Type.IsNativeDataType("void")) {
 	throw new Error("Type normalization or storage metadata is inconsistent.");
 }
 ```
 
 ### `TYPE_SIZES`
 
-`TYPE_SIZES` is the frozen native storage-size table for the running SourceJS architecture. Its address entry agrees with `ADDRESS_SIZE`; never assume that an address is four bytes in a package that can run on x86_64.
+`TYPE_SIZES` is a frozen object mapping native storage type names to byte sizes for the running build. `TYPE_SIZES.address` equals `ADDRESS_SIZE`. Use this table when calculating storage sizes for packages that run on multiple platforms or architectures.
 
 ```js
 const { ADDRESS_SIZE, TYPE_SIZES, Type } = require("memory/helpers");
 
-if (!Object.isFrozen(TYPE_SIZES) || (TYPE_SIZES[Type.Int] !== 4) || (TYPE_SIZES[Type.Address] !== ADDRESS_SIZE) || ![4, 8].includes(ADDRESS_SIZE)) {
+if (
+	!Object.isFrozen(TYPE_SIZES)
+	|| (TYPE_SIZES[Type.Int] !== 4)
+	|| (TYPE_SIZES[Type.Address] !== ADDRESS_SIZE)
+	|| ![4, 8].includes(ADDRESS_SIZE)
+) {
 	throw new Error("TYPE_SIZES does not match the current architecture.");
 }
 ```
 
 ### `Add`
 
-`Add(unAddressValue, nAddressOffset?)` performs checked address arithmetic and returns a BigInt address without taking ownership. The optional offset is a signed 64-bit `BigInt`; omitted or nullish offsets default to `0n`. A negative value subtracts from the address. The result must still fit the current architecture's address width. Derive field or array-element addresses from an allocation, then free only the original allocation.
+`Add(unAddressValue, nAddressOffset?)` returns `unAddressValue + nAddressOffset` as a `bigint`. The optional byte offset must fit a signed 64-bit integer and defaults to `0n` when omitted or nullish. Negative offsets move toward lower addresses. A result outside the native address width throws. The result borrows the original storage. Keep any derived field address inside the allocation and free the allocation by its original address.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { Add, ReadInt, Type, WriteInt } = require("memory/helpers");
 
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_unIntegerCount = 2;
-let g_unIntegerValuesAddress = 0n;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const unIntegerCount = 2;
+const unSecondIntegerOffset = BigInt(unIntegerByteCount);
+const nFirstInteger = 17;
+const nSecondInteger = 29;
+let unIntegerValuesAddress = 0n;
 
-const g_vecAddressArithmeticErrors = [];
+const vecAddressArithmeticErrors = [];
 try {
-	g_unIntegerValuesAddress = Allocate(g_unIntegerByteCount * g_unIntegerCount);
-	if ((typeof g_unIntegerValuesAddress !== "bigint") || (g_unIntegerValuesAddress <= 0n)) {
+	unIntegerValuesAddress = Allocate(unIntegerByteCount * unIntegerCount);
+	if ((typeof unIntegerValuesAddress !== "bigint") || (unIntegerValuesAddress <= 0n)) {
 		throw new Error("Address-arithmetic allocation failed.");
 	}
 
-	const unSecondIntegerAddress = Add(g_unIntegerValuesAddress, BigInt(g_unIntegerByteCount));
-	if ((unSecondIntegerAddress !== (g_unIntegerValuesAddress + BigInt(g_unIntegerByteCount))) || !WriteInt(g_unIntegerValuesAddress, 17) || !WriteInt(unSecondIntegerAddress, 29)) {
+	const unSecondIntegerAddress = Add(unIntegerValuesAddress, unSecondIntegerOffset);
+	if (
+		(unSecondIntegerAddress !== (unIntegerValuesAddress + unSecondIntegerOffset))
+		|| !WriteInt(unIntegerValuesAddress, nFirstInteger)
+		|| !WriteInt(unSecondIntegerAddress, nSecondInteger)
+	) {
 		throw new Error("Address arithmetic or writes failed.");
 	}
 
-	if ((ReadInt(g_unIntegerValuesAddress) !== 17) || (ReadInt(unSecondIntegerAddress) !== 29)) {
+	if ((ReadInt(unIntegerValuesAddress) !== nFirstInteger) || (ReadInt(unSecondIntegerAddress) !== nSecondInteger)) {
 		throw new Error("Address-arithmetic readback failed.");
 	}
 } catch (AddressArithmeticError) {
-	g_vecAddressArithmeticErrors.push(AddressArithmeticError);
+	vecAddressArithmeticErrors.push(AddressArithmeticError);
 } finally {
 	try {
-		if ((typeof g_unIntegerValuesAddress === "bigint") && (g_unIntegerValuesAddress > 0n) && !Deallocate(g_unIntegerValuesAddress)) {
+		if ((typeof unIntegerValuesAddress === "bigint") && (unIntegerValuesAddress > 0n) && !Deallocate(unIntegerValuesAddress)) {
 			throw new Error("Address-arithmetic allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecAddressArithmeticErrors.push(CleanupError);
+		vecAddressArithmeticErrors.push(CleanupError);
 	}
 }
 
-if (g_vecAddressArithmeticErrors.length === 1) {
-	throw g_vecAddressArithmeticErrors[0];
+if (vecAddressArithmeticErrors.length === 1) {
+	throw vecAddressArithmeticErrors[0];
 }
 
-if (g_vecAddressArithmeticErrors.length > 1) {
-	throw new AggregateError(g_vecAddressArithmeticErrors, "Address-arithmetic operation and allocation cleanup failed.");
+if (vecAddressArithmeticErrors.length > 1) {
+	throw new AggregateError(vecAddressArithmeticErrors, "Address-arithmetic operation and allocation cleanup failed.");
 }
 ```
 
 ### `Compare`
 
-`Compare(unLeftAddress, unRightAddress, unByteCount)` wraps native `memcmp`. A result of zero means all bytes are equal; any non-zero result means they differ. `unByteCount` must be a positive safe-integer `Number` or a positive `BigInt`, fitting the native address width. Both non-null BigInt address ranges must be readable. Both complete ranges must fit the native address width; an overflowing range is rejected before native access. This arithmetic check does not prove mapping, readability, or storage lifetime.
+`Compare(unLeftAddress, unRightAddress, unByteCount)` returns the signed `number` result of native `memcmp`. Zero means the ranges match. The sign of a nonzero result reflects the order of the first differing unsigned bytes. `unByteCount` accepts a positive safe-integer `number` or a positive `bigint` within the native size limit. Both starting addresses must be nonzero `bigint` values. Arithmetic overflow is rejected before access. The caller must ensure both complete ranges are live and readable.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { Compare, Type, WriteInt } = require("memory/helpers");
 
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-let g_unLeftMemoryAddress = 0n;
-let g_unRightMemoryAddress = 0n;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const nInitialValue = 42;
+let unLeftMemoryAddress = 0n;
+let unRightMemoryAddress = 0n;
 
 function IsInvalidMemoryAddress(unAddress) {
 	return (typeof unAddress !== "bigint") || (unAddress <= 0n);
 }
 
-const g_vecComparisonErrors = [];
+const vecComparisonErrors = [];
 try {
-	g_unLeftMemoryAddress = Allocate(g_unIntegerByteCount);
-	g_unRightMemoryAddress = Allocate(g_unIntegerByteCount);
-	if ([g_unLeftMemoryAddress, g_unRightMemoryAddress].some(IsInvalidMemoryAddress)) {
+	unLeftMemoryAddress = Allocate(unIntegerByteCount);
+	unRightMemoryAddress = Allocate(unIntegerByteCount);
+	if ([unLeftMemoryAddress, unRightMemoryAddress].some(IsInvalidMemoryAddress)) {
 		throw new Error("Byte-comparison allocation failed.");
 	}
 
-	if (!WriteInt(g_unLeftMemoryAddress, 42) || !WriteInt(g_unRightMemoryAddress, 42)) {
+	if (!WriteInt(unLeftMemoryAddress, nInitialValue) || !WriteInt(unRightMemoryAddress, nInitialValue)) {
 		throw new Error("Byte-comparison initial writes failed.");
 	}
 
-	const nEqualComparisonResult = Compare(g_unLeftMemoryAddress, g_unRightMemoryAddress, g_unIntegerByteCount);
+	const nEqualComparisonResult = Compare(unLeftMemoryAddress, unRightMemoryAddress, unIntegerByteCount);
 
-	if (!WriteInt(g_unRightMemoryAddress, 7)) {
+	if (!WriteInt(unRightMemoryAddress, 7)) {
 		throw new Error("Byte-comparison changed write failed.");
 	}
 
-	const nChangedComparisonResult = Compare(g_unLeftMemoryAddress, g_unRightMemoryAddress, g_unIntegerByteCount);
+	const nChangedComparisonResult = Compare(unLeftMemoryAddress, unRightMemoryAddress, unIntegerByteCount);
 	if ((nEqualComparisonResult !== 0) || (nChangedComparisonResult === 0)) {
 		throw new Error("Compare() did not distinguish equal and changed byte ranges.");
 	}
 } catch (ComparisonError) {
-	g_vecComparisonErrors.push(ComparisonError);
+	vecComparisonErrors.push(ComparisonError);
 } finally {
-	for (const unAddress of [g_unRightMemoryAddress, g_unLeftMemoryAddress]) {
+	for (const unAddress of [unRightMemoryAddress, unLeftMemoryAddress]) {
 		if (IsInvalidMemoryAddress(unAddress)) {
 			continue;
 		}
@@ -590,51 +639,56 @@ try {
 				throw new Error("Byte-comparison allocation cleanup failed.");
 			}
 		} catch (CleanupError) {
-			g_vecComparisonErrors.push(CleanupError);
+			vecComparisonErrors.push(CleanupError);
 		}
 	}
 }
 
-if (g_vecComparisonErrors.length === 1) {
-	throw g_vecComparisonErrors[0];
+if (vecComparisonErrors.length === 1) {
+	throw vecComparisonErrors[0];
 }
 
-if (g_vecComparisonErrors.length > 1) {
-	throw new AggregateError(g_vecComparisonErrors, "Byte-comparison operation and allocation cleanup failed.");
+if (vecComparisonErrors.length > 1) {
+	throw new AggregateError(vecComparisonErrors, "Byte-comparison operation and allocation cleanup failed.");
 }
 ```
 
 ### `Copy`
 
-`Copy(unSourceAddress, unDestinationAddress, unByteCount)` performs native `memcpy` and returns `true` on success. `unByteCount` must be a positive safe-integer `Number` or a positive `BigInt`, fitting the native address width. Both non-null BigInt addresses must cover valid readable/writable ranges of that size, and both complete ranges must fit the native address width. Overflowing or overlapping ranges, including identical non-empty ranges, are rejected before native access. These checks do not prove mapping, access rights, or storage lifetime. Use [`Move()`](#move) when overlap is possible.
+`Copy(unSourceAddress, unDestinationAddress, unByteCount)` copies bytes with native `memcpy` and returns `true` on success. Both addresses must be nonzero `bigint` values. The size must be a positive safe-integer `number` or a positive `bigint` within the native size limit. Overflowing and overlapping ranges, including two identical ranges, throw before the copy. The caller must keep the entire source readable and the destination writable through the call. Use [`Move()`](#move) for overlapping ranges.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { Copy, ReadInt, Type, WriteInt } = require("memory/helpers");
 
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-let g_unSourceMemoryAddress = 0n;
-let g_unDestinationMemoryAddress = 0n;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const nSourceValue = 9001;
+let unSourceMemoryAddress = 0n;
+let unDestinationMemoryAddress = 0n;
 
 function IsInvalidMemoryAddress(unAddress) {
 	return (typeof unAddress !== "bigint") || (unAddress <= 0n);
 }
 
-const g_vecCopyErrors = [];
+const vecCopyErrors = [];
 try {
-	g_unSourceMemoryAddress = Allocate(g_unIntegerByteCount);
-	g_unDestinationMemoryAddress = Allocate(g_unIntegerByteCount);
-	if ([g_unSourceMemoryAddress, g_unDestinationMemoryAddress].some(IsInvalidMemoryAddress)) {
+	unSourceMemoryAddress = Allocate(unIntegerByteCount);
+	unDestinationMemoryAddress = Allocate(unIntegerByteCount);
+	if ([unSourceMemoryAddress, unDestinationMemoryAddress].some(IsInvalidMemoryAddress)) {
 		throw new Error("Byte-copy allocation failed.");
 	}
 
-	if (!WriteInt(g_unSourceMemoryAddress, 9001) || !Copy(g_unSourceMemoryAddress, g_unDestinationMemoryAddress, g_unIntegerByteCount) || (ReadInt(g_unDestinationMemoryAddress) !== 9001)) {
+	if (
+		!WriteInt(unSourceMemoryAddress, nSourceValue)
+		|| !Copy(unSourceMemoryAddress, unDestinationMemoryAddress, unIntegerByteCount)
+		|| (ReadInt(unDestinationMemoryAddress) !== nSourceValue)
+	) {
 		throw new Error("Copy() did not reproduce the source bytes.");
 	}
 } catch (CopyError) {
-	g_vecCopyErrors.push(CopyError);
+	vecCopyErrors.push(CopyError);
 } finally {
-	for (const unAddress of [g_unDestinationMemoryAddress, g_unSourceMemoryAddress]) {
+	for (const unAddress of [unDestinationMemoryAddress, unSourceMemoryAddress]) {
 		if (IsInvalidMemoryAddress(unAddress)) {
 			continue;
 		}
@@ -644,23 +698,23 @@ try {
 				throw new Error("Byte-copy allocation cleanup failed.");
 			}
 		} catch (CleanupError) {
-			g_vecCopyErrors.push(CleanupError);
+			vecCopyErrors.push(CleanupError);
 		}
 	}
 }
 
-if (g_vecCopyErrors.length === 1) {
-	throw g_vecCopyErrors[0];
+if (vecCopyErrors.length === 1) {
+	throw vecCopyErrors[0];
 }
 
-if (g_vecCopyErrors.length > 1) {
-	throw new AggregateError(g_vecCopyErrors, "Byte-copy operation and allocation cleanup failed.");
+if (vecCopyErrors.length > 1) {
+	throw new AggregateError(vecCopyErrors, "Byte-copy operation and allocation cleanup failed.");
 }
 ```
 
 ### `GetDataTypeSize`
 
-`GetDataTypeSize(strDataType)` returns the selected architecture's storage size for one canonical native type. It rejects `void`, custom class names, and unknown aliases because they do not have a helper-owned native storage size.
+`GetDataTypeSize(strDataType)` returns the positive byte size of a canonical native storage type for the running build. It raises `TypeError` for a non-string value or a name absent from `TYPE_SIZES`, including `"void"` and custom class names.
 
 ```js
 const { GetDataTypeSize, Type } = require("memory/helpers");
@@ -672,119 +726,133 @@ if ((GetDataTypeSize(Type.Int) !== 4) || (GetDataTypeSize(Type.Double) !== 8) ||
 
 ### `Difference`
 
-`Difference(unLeftAddress, unRightAddress)` returns the signed `int64` BigInt byte distance `unLeftAddress - unRightAddress` and throws if the result is outside the `int64` range. Derive an offset from it only when both addresses belong to the same allocation or native object.
+`Difference(unLeftAddress, unRightAddress)` returns `unLeftAddress - unRightAddress` in bytes as a signed `bigint`. Both addresses must fit the native address width, and the difference must fit a signed 64-bit integer. Use addresses within the same allocation or native object when deriving a relative field offset.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { Add, Difference } = require("memory/helpers");
 
-const g_unStorageByteCount = 16;
-const g_nFieldAddressOffset = 0x0Cn;
-let g_unStorageAddress = 0n;
+const unStorageByteCount = 16;
+const nFieldAddressOffset = 0x0Cn;
+let unStorageAddress = 0n;
 
-const g_vecAddressDifferenceErrors = [];
+const vecAddressDifferenceErrors = [];
 try {
-	g_unStorageAddress = Allocate(g_unStorageByteCount);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unStorageByteCount);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Address-difference allocation failed.");
 	}
 
-	const unFieldMemoryAddress = Add(g_unStorageAddress, g_nFieldAddressOffset);
-	if (Difference(unFieldMemoryAddress, g_unStorageAddress) !== g_nFieldAddressOffset) {
+	const unFieldMemoryAddress = Add(unStorageAddress, nFieldAddressOffset);
+	if (
+		(Difference(unFieldMemoryAddress, unStorageAddress) !== nFieldAddressOffset)
+		|| (Difference(unStorageAddress, unFieldMemoryAddress) !== -nFieldAddressOffset)
+	) {
 		throw new Error("Difference() returned the wrong byte offset.");
 	}
 } catch (AddressDifferenceError) {
-	g_vecAddressDifferenceErrors.push(AddressDifferenceError);
+	vecAddressDifferenceErrors.push(AddressDifferenceError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Address-difference allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecAddressDifferenceErrors.push(CleanupError);
+		vecAddressDifferenceErrors.push(CleanupError);
 	}
 }
 
-if (g_vecAddressDifferenceErrors.length === 1) {
-	throw g_vecAddressDifferenceErrors[0];
+if (vecAddressDifferenceErrors.length === 1) {
+	throw vecAddressDifferenceErrors[0];
 }
 
-if (g_vecAddressDifferenceErrors.length > 1) {
-	throw new AggregateError(g_vecAddressDifferenceErrors, "Address-difference operation and allocation cleanup failed.");
+if (vecAddressDifferenceErrors.length > 1) {
+	throw new AggregateError(vecAddressDifferenceErrors, "Address-difference operation and allocation cleanup failed.");
 }
 ```
 
 ### `IsNull`
 
-`IsNull(unAddress)` returns whether a non-negative BigInt address is zero without dereferencing it. It is appropriate for nullable native results; it does not validate that a non-zero address is readable.
+`IsNull(unAddress)` takes a nonnegative `bigint` within the native address width and returns `true` for `0n` or `false` for any other accepted value. It checks the numeric address alone. For an optional value that may be `null` or `undefined`, normalize it with [`Address()`](#address) first.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { IsNull } = require("memory/helpers");
 
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
 
-const g_vecNullCheckErrors = [];
+const vecNullCheckErrors = [];
 try {
-	g_unStorageAddress = Allocate(1);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(1);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Null-check allocation failed.");
 	}
 
-	if (!IsNull(0n) || IsNull(g_unStorageAddress)) {
-		throw new Error("IsNull() classified a BigInt address incorrectly.");
+	if (!IsNull(0n) || IsNull(unStorageAddress)) {
+		throw new Error("IsNull() classified a bigint address incorrectly.");
 	}
 } catch (NullCheckError) {
-	g_vecNullCheckErrors.push(NullCheckError);
+	vecNullCheckErrors.push(NullCheckError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Null-check allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecNullCheckErrors.push(CleanupError);
+		vecNullCheckErrors.push(CleanupError);
 	}
 }
 
-if (g_vecNullCheckErrors.length === 1) {
-	throw g_vecNullCheckErrors[0];
+if (vecNullCheckErrors.length === 1) {
+	throw vecNullCheckErrors[0];
 }
 
-if (g_vecNullCheckErrors.length > 1) {
-	throw new AggregateError(g_vecNullCheckErrors, "Null-check operation and allocation cleanup failed.");
+if (vecNullCheckErrors.length > 1) {
+	throw new AggregateError(vecNullCheckErrors, "Null-check operation and allocation cleanup failed.");
 }
 ```
 
 ### `Move`
 
-`Move(unSourceAddress, unDestinationAddress, unByteCount)` performs native `memmove` and returns `true` on success. `unByteCount` must be a positive safe-integer `Number` or a positive `BigInt`, fitting the native address width. Both non-null BigInt addresses must cover valid readable/writable ranges of that size. Both complete ranges must fit the native address width; an overflowing range is rejected before native access. This arithmetic check does not prove mapping, access rights, or storage lifetime. Overlap is supported.
+`Move(unSourceAddress, unDestinationAddress, unByteCount)` copies bytes with native `memmove` and returns `true` on success. The source and destination may overlap. Both addresses must be nonzero `bigint` values. The size must be a positive safe-integer `number` or a positive `bigint` within the native size limit. Overflowing ranges throw before the copy. The caller must keep the entire source readable and the destination writable through the call.
+
+This example shifts the first two integers one slot to the right in a single allocation. The final values are `[1, 1, 2]`.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { Add, Move, ReadInt, Type, WriteInt } = require("memory/helpers");
 
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_unIntegerCount = 3;
-const g_unMovedIntegerByteCount = g_unIntegerByteCount * (g_unIntegerCount - 1);
-const g_nLastIntegerAddressOffset = BigInt(g_unMovedIntegerByteCount);
-let g_unIntegerValuesAddress = 0n;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const unIntegerCount = 3;
+const unMovedIntegerByteCount = unIntegerByteCount * (unIntegerCount - 1);
+const unSecondIntegerOffset = BigInt(unIntegerByteCount);
+const unLastIntegerOffset = BigInt(unMovedIntegerByteCount);
+let unIntegerValuesAddress = 0n;
 
-const g_vecMoveErrors = [];
+const vecMoveErrors = [];
 try {
-	g_unIntegerValuesAddress = Allocate(g_unIntegerByteCount * g_unIntegerCount);
-	if ((typeof g_unIntegerValuesAddress !== "bigint") || (g_unIntegerValuesAddress <= 0n)) {
+	unIntegerValuesAddress = Allocate(unIntegerByteCount * unIntegerCount);
+	if ((typeof unIntegerValuesAddress !== "bigint") || (unIntegerValuesAddress <= 0n)) {
 		throw new Error("Overlap-move allocation failed.");
 	}
 
-	if (!WriteInt(g_unIntegerValuesAddress, 1, 0n) || !WriteInt(g_unIntegerValuesAddress, 2, BigInt(g_unIntegerByteCount)) || !WriteInt(g_unIntegerValuesAddress, 3, g_nLastIntegerAddressOffset)) {
+	if (
+		!WriteInt(unIntegerValuesAddress, 1, 0n)
+		|| !WriteInt(unIntegerValuesAddress, 2, unSecondIntegerOffset)
+		|| !WriteInt(unIntegerValuesAddress, 3, unLastIntegerOffset)
+	) {
 		throw new Error("Overlap-move initial writes failed.");
 	}
 
-	if (!Move(g_unIntegerValuesAddress, Add(g_unIntegerValuesAddress, BigInt(g_unIntegerByteCount)), g_unMovedIntegerByteCount)) {
+	if (!Move(unIntegerValuesAddress, Add(unIntegerValuesAddress, unSecondIntegerOffset), unMovedIntegerByteCount)) {
 		throw new Error("Move() returned failure.");
 	}
 
-	const vecMovedValues = [ReadInt(g_unIntegerValuesAddress, 0n), ReadInt(g_unIntegerValuesAddress, BigInt(g_unIntegerByteCount)), ReadInt(g_unIntegerValuesAddress, g_nLastIntegerAddressOffset)];
+	const vecMovedValues = [
+		ReadInt(unIntegerValuesAddress, 0n),
+		ReadInt(unIntegerValuesAddress, unSecondIntegerOffset),
+		ReadInt(unIntegerValuesAddress, unLastIntegerOffset),
+	];
 	const vecExpectedValues = [1, 1, 2];
 	for (let unArrayIndex = 0; unArrayIndex < vecExpectedValues.length; unArrayIndex += 1) {
 		if (vecMovedValues[unArrayIndex] !== vecExpectedValues[unArrayIndex]) {
@@ -792,372 +860,389 @@ try {
 		}
 	}
 } catch (MoveError) {
-	g_vecMoveErrors.push(MoveError);
+	vecMoveErrors.push(MoveError);
 } finally {
 	try {
-		if ((typeof g_unIntegerValuesAddress === "bigint") && (g_unIntegerValuesAddress > 0n) && !Deallocate(g_unIntegerValuesAddress)) {
+		if ((typeof unIntegerValuesAddress === "bigint") && (unIntegerValuesAddress > 0n) && !Deallocate(unIntegerValuesAddress)) {
 			throw new Error("Overlap-move allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecMoveErrors.push(CleanupError);
+		vecMoveErrors.push(CleanupError);
 	}
 }
 
-if (g_vecMoveErrors.length === 1) {
-	throw g_vecMoveErrors[0];
+if (vecMoveErrors.length === 1) {
+	throw vecMoveErrors[0];
 }
 
-if (g_vecMoveErrors.length > 1) {
-	throw new AggregateError(g_vecMoveErrors, "Overlap-move operation and allocation cleanup failed.");
+if (vecMoveErrors.length > 1) {
+	throw new AggregateError(vecMoveErrors, "Overlap-move operation and allocation cleanup failed.");
 }
 ```
 
 ### `NormalizeConvention`
 
-`NormalizeConvention(strCallingConvention)` returns only an exact entry from `CALLING_CONVENTIONS`, rejecting aliases and unknown values. This validates the name, not ABI compatibility; use a convention supported by the selected architecture and native call or hook target.
+`NormalizeConvention(strCallingConvention)` returns the original string if it exactly matches an entry in `CALLING_CONVENTIONS`. It raises `TypeError` for other values. Verify that the convention fits both the current architecture and the target's ABI before calling or hooking the target.
 
 ```js
 const { Convention } = require("memory");
 const { NormalizeConvention } = require("memory/helpers");
 
-const g_strConvention = NormalizeConvention(Convention.Cdecl);
-if (g_strConvention !== Convention.Cdecl) {
+const strConvention = NormalizeConvention(Convention.Cdecl);
+if (strConvention !== Convention.Cdecl) {
 	throw new Error("NormalizeConvention() changed a canonical convention.");
 }
 ```
 
 ### `NormalizeDataType`
 
-`NormalizeDataType(strDataType)` validates and returns one canonical native storage-type name. Use it for native storage metadata passed to `Read()`, `Write()`, or a manager descriptor; it does not accept `void` or custom type names.
+`NormalizeDataType(strDataType)` validates an exact key in `TYPE_SIZES` and returns the original string. It raises `TypeError` for other values, including `"void"` and custom type names. Use it to validate native storage metadata before passing it to `Read()`, `Write()`, or a manager descriptor.
 
 ```js
 const { DataType } = require("memory");
 const { NormalizeDataType } = require("memory/helpers");
 
-const g_strDataTypeName = NormalizeDataType(DataType.Int);
-if (g_strDataTypeName !== DataType.Int) {
+const strDataTypeName = NormalizeDataType(DataType.Int);
+if (strDataTypeName !== DataType.Int) {
 	throw new Error("NormalizeDataType() changed a canonical data type.");
 }
 ```
 
 ### `ParseData`
 
-`ParseData(TypeManager, Definitions, vecKeyDescriptors)` returns a lazy iterator that transforms each own enumerable named definition into ordered constructor arguments. A key descriptor is `[strPropertyName, ValueConverter, DefaultValue = NO_DEFAULT]`; omitting the default makes the property mandatory. Platform-specific properties such as `OffsetWindows` and `OffsetLinux` take precedence over `Offset`. The `Definitions` root is validated and descriptor tuples are normalized to snapshots when the iterator is created; definition records remain live and are read lazily as each row is consumed.
+`ParseData(TypeManager, Definitions, vecKeyDescriptors)` returns an iterator yielding `[strDefinitionName, vecConstructorArguments]` for each own enumerable definition. It validates `Definitions` and takes a shallow snapshot of the key descriptors immediately. Definition records remain live and are read as the iterator advances.
+
+Each descriptor is `[strPropertyName, ValueConverter, DefaultValue?]`. The argument order follows the descriptor order. For each value, the iterator looks for an own platform-specific property such as `OffsetWindows` or `OffsetLinux`, then the own common property `Offset`, then the default. Omitting the default or using `NO_DEFAULT` makes a missing key raise `KeyError`. The iterator calls `ValueConverter(TypeManager, Value)` unless `Object.is(Value, DefaultValue)` is true, in which case it uses the value directly.
 
 ```js
 const { DataKey, ParseData } = require("memory/helpers");
 
-const g_Definitions = {
-	TakeDamage: {
+const Definitions = {
+	ExampleFunction: {
 		Binary: "server",
-		Identifier: "55 8B EC",
-		Offset: "0x130",
+		Identifier: "10 20 30",
+		Offset: "0x20",
 		ServerCheck: "true",
 	},
 };
 
-const [[g_strFunctionName, g_vecConstructorArguments]] = ParseData(null, g_Definitions, [
+const [[strFunctionName, vecConstructorArguments]] = ParseData(null, Definitions, [
 	[DataKey.Binary, DataKey.AsString],
 	[DataKey.Identifier, DataKey.AsIdentifier],
 	[DataKey.Offset, DataKey.AsInt64, 0n],
 	[DataKey.ServerCheck, DataKey.AsBoolean, false],
 ]);
 
-const g_vecExpectedArguments = ["server", "\\x55\\x8B\\xEC", 0x130n, true];
+const vecExpectedArguments = ["server", "\\x10\\x20\\x30", 0x20n, true];
 
-if (g_strFunctionName !== "TakeDamage") {
+if (strFunctionName !== "ExampleFunction") {
 	throw new Error("ParseData() produced an unexpected descriptor row.");
 }
 
 function IsExpectedArgument(ArgumentValue, unArgumentIndex) {
-	return ArgumentValue === g_vecExpectedArguments[unArgumentIndex];
+	return ArgumentValue === vecExpectedArguments[unArgumentIndex];
 }
 
-if ((g_vecConstructorArguments.length !== g_vecExpectedArguments.length) || !g_vecConstructorArguments.every(IsExpectedArgument)) {
+if ((vecConstructorArguments.length !== vecExpectedArguments.length) || !vecConstructorArguments.every(IsExpectedArgument)) {
 	throw new Error("ParseData() produced unexpected constructor arguments.");
 }
 ```
 
 ### `Address`
 
-`Address(unAddress = 0n)` validates and returns a target-width BigInt address; omitted or nullish input becomes `0n`. It does not allocate or dereference, and a non-zero result is not proof that the address is mapped or readable.
+`Address(unAddress = 0n)` returns the original nonnegative `bigint` if it fits the native address width. An omitted, `undefined`, or `null` input returns `0n`. Invalid input throws. The function checks only the numeric address and leaves the referenced memory untouched.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { Address } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecAddressErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(1);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(1);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Address-normalization allocation failed.");
 	}
 
-	if ((Address() !== 0n) || (Address(g_unStorageAddress) !== g_unStorageAddress)) {
-		throw new Error("Address() changed a valid BigInt address.");
+	if ((Address() !== 0n) || (Address(null) !== 0n) || (Address(unStorageAddress) !== unStorageAddress)) {
+		throw new Error("Address() changed a valid bigint address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Address-normalization allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressErrors.length === 1) {
+	throw vecAddressErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressErrors.length > 1) {
+	throw new AggregateError(vecAddressErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `Read`
 
-`Read(unAddress, strDataType = "address", nAddressOffset = 0n)` reads one native value from `unAddress + nAddressOffset`. The base must be a non-null BigInt address; the type defaults to `"address"` for omitted or nullish input. `nAddressOffset` is a signed 64-bit BigInt; omitted or nullish values default to `0n`, as for the typed `Read*` helpers below. Scalar reads check the entire native-width address range for arithmetic overflow and copy bytes into aligned local storage, so packed or unaligned slots are supported. The caller must still provide mapped, readable storage with a valid native representation, including valid bool and address representations. String reads require a readable null-terminated string; `"stringaddress"` first reads a native address-sized slot, returning `null` for a null address or otherwise following it as a string address. Mapping, permissions, terminator bounds, and storage lifetime are not verified. Non-nullish type names must be primitive strings; other types are rejected without coercion. Encoding or result-construction failures are rejected, and C++ exceptions are translated; operating-system access faults are not caught.
+`Read(unAddress, strDataType = "address", nAddressOffset = 0n)` reads one value at `unAddress + nAddressOffset`. The base and effective addresses must be nonzero `bigint` values within the native address width. The byte offset is a signed 64-bit `bigint`. For `Read()` and the typed read helpers, an omitted or nullish offset defaults to `0n`. An omitted or nullish type defaults to `"address"`. Pass an exact primitive string to select a type.
+
+| Type | JavaScript result |
+| --- | --- |
+| `bool` | `boolean` |
+| `char`, `uchar`, `short`, `ushort`, `int`, `uint`, `float`, `double` | `number` |
+| `long`, `ulong` | `number` for 32-bit storage or `bigint` for 64-bit storage |
+| `longlong`, `ulonglong`, `address` | `bigint` |
+| `string` | String decoded from UTF-8 bytes at the effective address |
+| `stringaddress` | String decoded from UTF-8 bytes at the address stored in the slot, or `null` if the slot contains `0n` |
+
+Fixed-size reads check the complete range for arithmetic overflow and copy bytes into aligned local storage. This supports packed slots when they contain a valid representation of the selected type. The caller must ensure the complete range remains mapped and readable. For string reads this includes the terminating null byte, and for `"stringaddress"` it also includes the address slot. Native validation and result-construction failures surface as JavaScript errors. An invalid mapping can fault the process.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, Read, Write } = require("memory/helpers");
+const { Read, Type, Write } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const nExpectedValue = -256;
+let unStorageAddress = 0n;
+const vecReadErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Int));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Int));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Generic-read allocation failed.");
 	}
 
-	if (!Write(g_unStorageAddress, Type.Int, -256) || (Read(g_unStorageAddress, Type.Int) !== -256)) {
+	if (!Write(unStorageAddress, Type.Int, nExpectedValue) || (Read(unStorageAddress, Type.Int) !== nExpectedValue)) {
 		throw new Error("Generic memory read/write did not round-trip an integer.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecReadErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Generic-read allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecReadErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecReadErrors.length === 1) {
+	throw vecReadErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecReadErrors.length > 1) {
+	throw new AggregateError(vecReadErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ReadBool`
 
-`ReadBool(unAddress, nAddressOffset = 0n)` reads the native `bool` representation and returns a JavaScript boolean.
+`ReadBool(unAddress, nAddressOffset = 0n)` reads a native `bool` at the effective byte address and returns a JavaScript `boolean`. The slot must contain a valid native `bool` representation. The address and offset follow the [rules for `Read()`](#read).
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadBool, WriteBool } = require("memory/helpers");
+const { ReadBool, Type, WriteBool } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecReadBoolErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Bool));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Bool));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Boolean allocation failed.");
 	}
 
-	if (!WriteBool(g_unStorageAddress, true) || !ReadBool(g_unStorageAddress)) {
-		throw new Error("ReadBool() did not return the written boolean.");
+	for (const bExpectedValue of [true, false]) {
+		if (!WriteBool(unStorageAddress, bExpectedValue) || (ReadBool(unStorageAddress) !== bExpectedValue)) {
+			throw new Error("ReadBool() did not return the written boolean.");
+		}
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecReadBoolErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Boolean allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecReadBoolErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecReadBoolErrors.length === 1) {
+	throw vecReadBoolErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecReadBoolErrors.length > 1) {
+	throw new AggregateError(vecReadBoolErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ReadDouble`
 
-`ReadDouble(unAddress, nAddressOffset = 0n)` reads one native double-precision floating-point value and returns a JavaScript `Number`.
+`ReadDouble(unAddress, nAddressOffset = 0n)` reads a native 64-bit `double` and returns a JavaScript `number`. The offset is measured in bytes from `unAddress`. The [range and offset rules for `Read()`](#read) apply to the eight-byte slot.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadDouble, WriteDouble } = require("memory/helpers");
+const { ReadDouble, Type, WriteDouble } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecReadDoubleErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Double));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Double));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Double allocation failed.");
 	}
 
-	if (!WriteDouble(g_unStorageAddress, Math.PI) || (ReadDouble(g_unStorageAddress) !== Math.PI)) {
+	if (!WriteDouble(unStorageAddress, Math.PI) || (ReadDouble(unStorageAddress) !== Math.PI)) {
 		throw new Error("ReadDouble() did not return the written value.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecReadDoubleErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Double allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecReadDoubleErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecReadDoubleErrors.length === 1) {
+	throw vecReadDoubleErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecReadDoubleErrors.length > 1) {
+	throw new AggregateError(vecReadDoubleErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ReadFloat`
 
-`ReadFloat(unAddress, nAddressOffset = 0n)` reads one native single-precision floating-point value and returns a JavaScript `Number`. Expect normal float32 rounding when comparing it with a JavaScript number.
+`ReadFloat(unAddress, nAddressOffset = 0n)` reads a native 32-bit `float` and returns a JavaScript `number` representing the stored value. The [range and offset rules for `Read()`](#read) apply to the four-byte slot. Use `Math.fround()` to compute the float32 value expected after writing a JavaScript number.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadFloat, WriteFloat } = require("memory/helpers");
+const { ReadFloat, Type, WriteFloat } = require("memory/helpers");
 
-const g_flExpectedFloatValue = 9.81;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const flExpectedFloatValue = 9.81;
+let unStorageAddress = 0n;
+const vecReadFloatErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Float));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Float));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Float allocation failed.");
 	}
 
-	if (!WriteFloat(g_unStorageAddress, g_flExpectedFloatValue) || (ReadFloat(g_unStorageAddress) !== Math.fround(g_flExpectedFloatValue))) {
+	if (!WriteFloat(unStorageAddress, flExpectedFloatValue) || (ReadFloat(unStorageAddress) !== Math.fround(flExpectedFloatValue))) {
 		throw new Error("ReadFloat() did not return the written float32 value.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecReadFloatErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Float allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecReadFloatErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecReadFloatErrors.length === 1) {
+	throw vecReadFloatErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecReadFloatErrors.length > 1) {
+	throw new AggregateError(vecReadFloatErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ReadInt`
 
-`ReadInt(unAddress, nAddressOffset = 0n)` reads one native signed `int` value at the supplied byte offset and returns a JavaScript `Number`.
+`ReadInt(unAddress, nAddressOffset = 0n)` reads a signed 32-bit `int` and returns a JavaScript `number`. The [range and offset rules for `Read()`](#read) apply to the four-byte slot. The example uses the size of one integer as the byte offset to read the second slot in an allocation.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadInt, WriteInt } = require("memory/helpers");
+const { ReadInt, Type, WriteInt } = require("memory/helpers");
 
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_unIntegerCount = 2;
-const g_nSecondIntegerAddressOffset = BigInt(g_unIntegerByteCount);
-const g_vecErrors = [];
-let g_unPairAddress = 0n;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const unIntegerCount = 2;
+const unSecondIntegerOffset = BigInt(unIntegerByteCount);
+const nExpectedValue = -64;
+let unPairAddress = 0n;
+const vecReadIntErrors = [];
 
 try {
-	g_unPairAddress = Allocate(g_unIntegerByteCount * g_unIntegerCount);
-	if ((typeof g_unPairAddress !== "bigint") || (g_unPairAddress <= 0n)) {
+	unPairAddress = Allocate(unIntegerByteCount * unIntegerCount);
+	if ((typeof unPairAddress !== "bigint") || (unPairAddress <= 0n)) {
 		throw new Error("Integer-pair allocation failed.");
 	}
 
-	if (!WriteInt(g_unPairAddress, -64, g_nSecondIntegerAddressOffset) || (ReadInt(g_unPairAddress, g_nSecondIntegerAddressOffset) !== -64)) {
+	if (!WriteInt(unPairAddress, nExpectedValue, unSecondIntegerOffset) || (ReadInt(unPairAddress, unSecondIntegerOffset) !== nExpectedValue)) {
 		throw new Error("ReadInt() did not return the offset value.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecReadIntErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unPairAddress === "bigint") && (g_unPairAddress > 0n) && !Deallocate(g_unPairAddress)) {
+		if ((typeof unPairAddress === "bigint") && (unPairAddress > 0n) && !Deallocate(unPairAddress)) {
 			throw new Error("Integer-pair allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecReadIntErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecReadIntErrors.length === 1) {
+	throw vecReadIntErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecReadIntErrors.length > 1) {
+	throw new AggregateError(vecReadIntErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ReadAddress`
 
-`ReadAddress(unAddress, nAddressOffset = 0n)` reads one native address slot at the byte offset and returns its BigInt value. The helper rejects a native-width range that overflows the address space and copies bytes into aligned local storage, allowing packed or unaligned slots. The caller must provide mapped, readable storage containing a valid native address representation and keep it alive throughout the call; those preconditions are not verified. The returned address is non-owning. Its optional offset follows `Read()`'s signed 64-bit BigInt contract; failed result construction and conversion errors follow the same failure boundary.
+`ReadAddress(unAddress, nAddressOffset = 0n)` reads one `ADDRESS_SIZE`-byte slot and returns the stored address as a `bigint`, including `0n` for a null slot. The [range and offset rules for `Read()`](#read) apply. The caller must keep the entire slot readable and provide a valid native address representation. The operation reads the slot alone. Ownership and lifetime of the referenced storage remain with its owner.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadAddress, WriteAddress } = require("memory/helpers");
+const { ADDRESS_SIZE, ReadAddress, WriteAddress } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unTargetAddress = 0n;
-let g_unSlotAddress = 0n;
+let unTargetAddress = 0n;
+let unSlotAddress = 0n;
+const vecReadAddressErrors = [];
 
 function IsInvalidMemoryAddress(unAddress) {
 	return (typeof unAddress !== "bigint") || (unAddress <= 0n);
 }
 
 try {
-	g_unTargetAddress = Allocate(1);
-	g_unSlotAddress = Allocate(Type.GetDataTypeSize(Type.Address));
-	if ([g_unTargetAddress, g_unSlotAddress].some(IsInvalidMemoryAddress)) {
+	unTargetAddress = Allocate(1);
+	unSlotAddress = Allocate(ADDRESS_SIZE);
+	if ([unTargetAddress, unSlotAddress].some(IsInvalidMemoryAddress)) {
 		throw new Error("Address-slot allocation failed.");
 	}
 
-	if (!WriteAddress(g_unSlotAddress, g_unTargetAddress) || (ReadAddress(g_unSlotAddress) !== g_unTargetAddress)) {
-		throw new Error("ReadAddress() did not return the written BigInt address.");
+	if (!WriteAddress(unSlotAddress, unTargetAddress) || (ReadAddress(unSlotAddress) !== unTargetAddress)) {
+		throw new Error("ReadAddress() did not return the written bigint address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecReadAddressErrors.push(OperationError);
 } finally {
-	for (const unAddress of [g_unSlotAddress, g_unTargetAddress]) {
+	for (const unAddress of [unSlotAddress, unTargetAddress]) {
 		if (IsInvalidMemoryAddress(unAddress)) {
 			continue;
 		}
@@ -1167,223 +1252,247 @@ try {
 				throw new Error("Address-slot allocation cleanup failed.");
 			}
 		} catch (CleanupError) {
-			g_vecErrors.push(CleanupError);
+			vecReadAddressErrors.push(CleanupError);
 		}
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecReadAddressErrors.length === 1) {
+	throw vecReadAddressErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecReadAddressErrors.length > 1) {
+	throw new AggregateError(vecReadAddressErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ReadUInt`
 
-`ReadUInt(unAddress, nAddressOffset = 0n)` reads one native unsigned `int` value and returns a JavaScript `Number`.
+`ReadUInt(unAddress, nAddressOffset = 0n)` reads an unsigned 32-bit `int` and returns a JavaScript `number` between `0` and `0xFFFFFFFF`. The [range and offset rules for `Read()`](#read) apply to the four-byte slot. The example uses a value above the signed 32-bit maximum to verify that the high bit is preserved.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadUInt, WriteUInt } = require("memory/helpers");
+const { ReadUInt, Type, WriteUInt } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unExpectedValue = 0xFEEDBEEF;
+let unStorageAddress = 0n;
+const vecReadUIntErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.UInt));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.UInt));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Unsigned-integer allocation failed.");
 	}
 
-	if (!WriteUInt(g_unStorageAddress, 0xFEEDBEEF) || (ReadUInt(g_unStorageAddress) !== 0xFEEDBEEF)) {
+	if (!WriteUInt(unStorageAddress, unExpectedValue) || (ReadUInt(unStorageAddress) !== unExpectedValue)) {
 		throw new Error("ReadUInt() did not return the written value.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecReadUIntErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Unsigned-integer allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecReadUIntErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecReadUIntErrors.length === 1) {
+	throw vecReadUIntErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecReadUIntErrors.length > 1) {
+	throw new AggregateError(vecReadUIntErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `SearchBytes`
 
-`SearchBytes(unAddress, BytePattern, unByteCount)` scans a readable range from a non-null BigInt address and returns the first match as a BigInt address, or `0n` when absent. `BytePattern` is a non-empty string or byte array. A string pattern is converted to UTF-8 bytes, including embedded zero bytes; use a byte array for arbitrary binary data. Array entries are converted to numbers and must be finite, integral and within `0` through `255` before native narrowing; fractions and out-of-range values are rejected without truncation or wraparound. Getter/conversion exceptions are preserved, C++ failures are translated, and a failed pattern read never starts the scan. `unByteCount` accepts a positive safe-integer Number or a positive BigInt fitting the native address width. It must be at least the encoded pattern length in bytes and keep the entire search range within the target address space. The arithmetic range check does not prove readability or storage lifetime.
+`SearchBytes(unAddress, BytePattern, unByteCount)` scans a readable range starting at a nonzero `bigint` address. It returns the first matching address as a `bigint`, or `0n` when the pattern is absent.
+
+`BytePattern` accepts a nonempty string or JavaScript array. Strings are encoded as UTF-8 and retain embedded zero bytes. For an array, each entry must convert to an integer from `0` through `255`. The function validates the entire pattern before scanning and propagates errors from getters or numeric conversion.
+
+`unByteCount` must be a positive safe-integer `number` or a positive `bigint` within the native size limit. It must be at least the encoded pattern length in bytes. Arithmetic overflow is rejected before the scan. The caller must keep the entire search range readable and alive. This example searches a buffer allocated and initialized by the plugin.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { Difference, SearchBytes, Type, Write } = require("memory/helpers");
 
-const g_vecBytePattern = [0xDE, 0xAD, 0xBE, 0xEF];
-const g_vecMemoryBytes = [0x00, 0x01, ...g_vecBytePattern, 0x02, 0x03];
-const g_nExpectedByteOffset = 0x02n;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const vecBytePattern = [0xDE, 0xAD, 0xBE, 0xEF];
+const vecMemoryBytes = [0x00, 0x01, ...vecBytePattern, 0x02, 0x03];
+const unExpectedByteOffset = 0x02n;
+let unStorageAddress = 0n;
+const vecSearchErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_vecMemoryBytes.length);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(vecMemoryBytes.length);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Byte-search allocation failed.");
 	}
 
-	for (const [unByteOffset, unByteValue] of g_vecMemoryBytes.entries()) {
-		if (!Write(g_unStorageAddress, Type.UChar, unByteValue, BigInt(unByteOffset))) {
+	for (const [unByteOffset, unByteValue] of vecMemoryBytes.entries()) {
+		if (!Write(unStorageAddress, Type.UChar, unByteValue, BigInt(unByteOffset))) {
 			throw new Error(`Byte-search write failed at offset ${unByteOffset}.`);
 		}
 	}
 
-	const unMatchedMemoryAddress = SearchBytes(g_unStorageAddress, g_vecBytePattern, g_vecMemoryBytes.length);
-	if ((unMatchedMemoryAddress !== (g_unStorageAddress + g_nExpectedByteOffset)) || (Difference(unMatchedMemoryAddress, g_unStorageAddress) !== g_nExpectedByteOffset) || (SearchBytes(g_unStorageAddress, [0xFF], g_vecMemoryBytes.length) !== 0n)) {
+	const unMatchedMemoryAddress = SearchBytes(unStorageAddress, vecBytePattern, vecMemoryBytes.length);
+	if (
+		(unMatchedMemoryAddress !== (unStorageAddress + unExpectedByteOffset))
+		|| (Difference(unMatchedMemoryAddress, unStorageAddress) !== unExpectedByteOffset)
+		|| (SearchBytes(unStorageAddress, [0xFF], vecMemoryBytes.length) !== 0n)
+	) {
 		throw new Error("SearchBytes() returned an unexpected match address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecSearchErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Byte-search allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecSearchErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecSearchErrors.length === 1) {
+	throw vecSearchErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecSearchErrors.length > 1) {
+	throw new AggregateError(vecSearchErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `SetProtection`
 
-`SetProtection(unAddress, unByteCount, MemoryProtection)` applies native page protection to a non-null BigInt address range with a positive safe-integer Number or positive BigInt byte count fitting the native address width. `MemoryProtection` accepts a primitive Number `Protection` value from `0` through `5`, or a primitive string containing one of the symbolic codes `""`, `"R"`, `"RW"`, `"X"`, `"RX"`, and `"RWX"`; other types are rejected without coercion. Number modes must be finite, integral and within `0` through `5` before native narrowing; fractional and out-of-range modes are rejected, not truncated or wrapped. Failed string encoding is rejected, never interpreted as the valid empty-string mode; JavaScript exceptions are preserved and C++ failures are translated. The complete range is checked for address overflow and must be mapped. POSIX aligns the start down to the queried page size and includes the leading bytes in the protected extent, checking size overflow before `mprotect`; protection operates on whole native pages. Its boolean result reports whether the platform protection call succeeded; a failed POSIX page-size query returns `false`. It does not return the previous mode. The example requests read/write protection for plugin-owned storage and does not modify executable engine pages.
+`SetProtection(unAddress, unByteCount, MemoryProtection)` changes protections on the native pages covering a mapped range. `unAddress` must be a nonzero `bigint`. `unByteCount` accepts a positive safe-integer `number` or a positive `bigint` within the native size limit. An overflowing range throws before the platform call.
+
+`MemoryProtection` accepts an integer `number` from `0` through `5` or one of the exact string codes `""`, `"R"`, `"RW"`, `"X"`, `"RX"`, and `"RWX"`. Invalid input or a string conversion failure throws. The function returns `true` if the platform call succeeds and `false` on OS failure, including when POSIX cannot determine the page size.
+
+On POSIX the native helper aligns the address down to the page boundary and includes the leading bytes in the protected length. On both platforms protections apply to whole pages, including any surrounding storage on those pages. This example requests read/write protection for the pages of a plugin-owned allocation.
 
 ```js
 const { Allocate, Deallocate, Protection } = require("memory");
 const { SetProtection } = require("memory/helpers");
 
-const g_unAllocationByteCount = 64;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unAllocationByteCount = 64;
+let unStorageAddress = 0n;
+const vecProtectionErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unAllocationByteCount);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unAllocationByteCount);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Protection allocation failed.");
 	}
 
-	if (!SetProtection(g_unStorageAddress, g_unAllocationByteCount, Protection.ReadWrite)) {
+	if (!SetProtection(unStorageAddress, unAllocationByteCount, Protection.ReadWrite)) {
 		throw new Error("SetProtection() returned failure.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecProtectionErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Protection allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecProtectionErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecProtectionErrors.length === 1) {
+	throw vecProtectionErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecProtectionErrors.length > 1) {
+	throw new AggregateError(vecProtectionErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `Subtract`
 
-`Subtract(unAddressValue, nAddressOffset?)` subtracts a signed 64-bit BigInt byte offset from a nonnegative BigInt address. An omitted or nullish offset is `0n`; a negative offset adds to the address. It returns a target-address-width BigInt result without reading memory or changing ownership, and throws if the arithmetic leaves the target address range.
+`Subtract(unAddressValue, nAddressOffset?)` returns `unAddressValue - nAddressOffset` in bytes as a `bigint`. A base or result outside the native address width throws. The signed 64-bit `bigint` offset defaults to `0n` when omitted or nullish. A negative offset moves toward higher addresses. The result is a numeric address, and ownership remains with the original allocation.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { Add, Subtract } = require("memory/helpers");
 
-const g_unStorageByteCount = 16;
-const g_nTailAddressOffset = 0x0Cn;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unStorageByteCount = 16;
+const unTailOffset = 0x0Cn;
+let unStorageAddress = 0n;
+const vecSubtractErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unStorageByteCount);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unStorageByteCount);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Address-subtraction allocation failed.");
 	}
 
-	const unTailMemoryAddress = Add(g_unStorageAddress, g_nTailAddressOffset);
-	if (Subtract(unTailMemoryAddress, g_nTailAddressOffset) !== g_unStorageAddress) {
-		throw new Error("Subtract() returned the wrong BigInt address.");
+	const unTailMemoryAddress = Add(unStorageAddress, unTailOffset);
+	if (
+		(Subtract(unTailMemoryAddress, unTailOffset) !== unStorageAddress)
+		|| (Subtract(unStorageAddress, -unTailOffset) !== unTailMemoryAddress)
+	) {
+		throw new Error("Subtract() returned the wrong bigint address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecSubtractErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Address-subtraction allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecSubtractErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecSubtractErrors.length === 1) {
+	throw vecSubtractErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecSubtractErrors.length > 1) {
+	throw new AggregateError(vecSubtractErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `VirtualFunction`
 
-`VirtualFunction(unAddress, unVirtualFunctionIndex)` reads the zero-based slot at a non-null BigInt object address. It byte-copies the native address slots, allowing unaligned storage, and rejects arithmetic overflow of both the object slot's complete range and the selected vtable slot's complete range. The caller still supplies live, readable storage containing valid native address representations for the selected ABI, including the selected slot; numeric range checks do not prove mapping, access permissions, or lifetime. When the initial vtable address is non-null, the converted index must be finite, integral and within the nonnegative signed 32-bit range before slot arithmetic, without truncation or wraparound. Index conversion may execute JavaScript; afterward, the binding rereads the object's vtable and uses that current value. The result is the selected slot's address as a BigInt, or `0n` for a null current table or entry. An initially null table preserves the `0n` sentinel without converting the unused index. Conversion/read failures preserve JavaScript exceptions, and native C++ failures are translated at the callback boundary. The helper neither validates nor invokes the function.
+`VirtualFunction(unAddress, unVirtualFunctionIndex)` reads one address from the vtable referenced by the first native address slot at `unAddress`. `unAddress` must be a nonzero `bigint`. The zero-based index must convert to an integer from `0` through `2147483647` when the initial table address is nonzero. Conversion may execute JavaScript, so the helper rereads the object's table address after converting the index. If the initial table address is zero, the helper returns `0n` without converting the index.
+
+The result is the address stored in the selected slot as a `bigint`, or `0n` if the table or entry is null. An invalid index or overflowing range throws. The helper reads the native address slots through byte copies. The caller must supply a valid layout for the selected ABI and keep the object slot and table readable throughout the call. The result is a borrowed address. This example tests lookup using placeholder values in a plugin-owned allocation.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ADDRESS_SIZE, Add, VirtualFunction, WriteAddress } = require("memory/helpers");
 
-const g_unAddressSlotCount = 3;
-const g_unFunctionAddressCount = 2;
-const g_nSecondFunctionByteOffset = 0x01n;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unAddressSlotCount = 3;
+const unPlaceholderByteCount = 2;
+const unAddressSlotByteCount = BigInt(ADDRESS_SIZE);
+const unSecondFunctionByteOffset = 0x01n;
+let unStorageAddress = 0n;
+const vecVirtualFunctionErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(ADDRESS_SIZE * g_unAddressSlotCount + g_unFunctionAddressCount);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(ADDRESS_SIZE * unAddressSlotCount + unPlaceholderByteCount);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Virtual-function allocation failed.");
 	}
 
-	const unObjectAddress = g_unStorageAddress;
-	const unTableAddress = Add(g_unStorageAddress, BigInt(ADDRESS_SIZE));
-	const unFirstFunctionAddress = Add(g_unStorageAddress, BigInt(ADDRESS_SIZE * g_unAddressSlotCount));
-	const unSecondFunctionAddress = Add(unFirstFunctionAddress, g_nSecondFunctionByteOffset);
-	if (!WriteAddress(unTableAddress, unFirstFunctionAddress) || !WriteAddress(unTableAddress, unSecondFunctionAddress, BigInt(ADDRESS_SIZE)) || !WriteAddress(unObjectAddress, unTableAddress)) {
+	const unObjectAddress = unStorageAddress;
+	const unTableAddress = Add(unStorageAddress, unAddressSlotByteCount);
+	const unFirstFunctionAddress = Add(unStorageAddress, BigInt(ADDRESS_SIZE * unAddressSlotCount));
+	const unSecondFunctionAddress = Add(unFirstFunctionAddress, unSecondFunctionByteOffset);
+
+	if (
+		!WriteAddress(unTableAddress, unFirstFunctionAddress)
+		|| !WriteAddress(unTableAddress, unSecondFunctionAddress, unAddressSlotByteCount)
+		|| !WriteAddress(unObjectAddress, unTableAddress)
+	) {
 		throw new Error("Virtual-function table setup failed.");
 	}
 
@@ -1391,149 +1500,156 @@ try {
 		throw new Error("VirtualFunction() returned the wrong slot address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecVirtualFunctionErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Virtual-function allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecVirtualFunctionErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecVirtualFunctionErrors.length === 1) {
+	throw vecVirtualFunctionErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecVirtualFunctionErrors.length > 1) {
+	throw new AggregateError(vecVirtualFunctionErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `VirtualTable`
 
-`VirtualTable(unAddress)` byte-copies the first native address-sized slot at a non-null BigInt address as the object's vtable address, returning that address as a BigInt or `0n` when the slot is null. Unaligned storage is supported, and arithmetic overflow of the slot's complete range is rejected before the read. The caller supplies live, readable storage with a valid native address representation matching the selected ABI; the helper cannot establish mapping, access permissions, or object/table lifetime. Conversion/read failures preserve JavaScript exceptions, and native C++ failures are translated at the callback boundary.
+`VirtualTable(unAddress)` reads the first `ADDRESS_SIZE`-byte slot at a nonzero `bigint` object address. It returns the stored vtable address as a `bigint`, or `0n` for a null slot. The helper uses a byte copy, so the slot may be unaligned, and rejects range overflow before reading. The caller must supply a readable slot with a valid native address representation for the selected ABI. The returned address borrows the table's storage.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ADDRESS_SIZE, Add, VirtualTable, WriteAddress } = require("memory/helpers");
 
-const g_unAddressSlotCount = 2;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unAddressSlotCount = 2;
+let unStorageAddress = 0n;
+const vecVirtualTableErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(ADDRESS_SIZE * g_unAddressSlotCount);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(ADDRESS_SIZE * unAddressSlotCount);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Virtual-table allocation failed.");
 	}
 
-	const unObjectAddress = g_unStorageAddress;
-	const unTableAddress = Add(g_unStorageAddress, BigInt(ADDRESS_SIZE));
+	const unObjectAddress = unStorageAddress;
+	const unTableAddress = Add(unStorageAddress, BigInt(ADDRESS_SIZE));
 	if (!WriteAddress(unObjectAddress, unTableAddress) || (VirtualTable(unObjectAddress) !== unTableAddress)) {
 		throw new Error("VirtualTable() did not return the stored table address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecVirtualTableErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Virtual-table allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecVirtualTableErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecVirtualTableErrors.length === 1) {
+	throw vecVirtualTableErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecVirtualTableErrors.length > 1) {
+	throw new AggregateError(vecVirtualTableErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `Write`
 
-`Write(unAddress, strDataType, DataValue, nAddressOffset = 0n)` writes one directly supported native scalar or address value and returns a success boolean. Canonical `strDataType` values are `bool`, `char`, `uchar`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `longlong`, `ulonglong`, `float`, `double`, and `address`; `void`, `string`, `stringaddress`, and `stringarray` are not directly writable.
+`Write(unAddress, strDataType, DataValue, nAddressOffset = 0n)` stores one value at `unAddress + nAddressOffset` and returns `true` on success. The base and effective addresses must be nonzero `bigint` values within the native address width. The byte offset is a signed 64-bit `bigint` and defaults to `0n` when omitted or nullish. Pass the exact primitive string shown in the table for `strDataType`.
 
-`unAddress` must be a non-null BigInt address; the signed 64-bit BigInt byte offset defaults to `0n`. `DataValue` follows the selected type's contract: `bool` requires a boolean; integer types up to 32 bits convert to a number, then require a finite integral value in the selected native type's range before narrowing or writing; `long`/`ulong` require an in-range BigInt when 64-bit and otherwise follow the same bounded Number conversion; `longlong`/`ulonglong` require BigInt; floating types use finite numeric conversions, with `float` also enforcing the native range; and `address` requires a nonnegative BigInt.
+| Type | Accepted `DataValue` |
+| --- | --- |
+| `bool` | Primitive `boolean` |
+| `char`, `uchar`, `short`, `ushort`, `int`, `uint` | Value that converts to an integer within the selected type's range |
+| `long`, `ulong` | In-range `bigint` for 64-bit storage or an in-range integer after numeric conversion for 32-bit storage |
+| `longlong`, `ulonglong` | In-range signed or unsigned 64-bit `bigint`, respectively |
+| `float`, `double` | Value that converts to a finite number in the selected type's range |
+| `address` | Nonnegative `bigint` within the native address width, including `0n` |
 
-The complete native-width slot must be mapped and writable, and suitable for the selected native representation. The helper validates arguments and the entire slot's address range before storing bytes with `memcpy`, supporting packed or unaligned slots without an aligned typed dereference. It does not validate mapping, write permissions, or storage lifetime, and does not allocate or own the storage. `strDataType` must be a primitive string; other types are rejected without coercion. Failed type-name encoding or data conversion stops the write; original JavaScript exceptions are preserved and C++ failures are translated, not operating-system access faults.
+The helper validates the arguments and checks the complete slot for address overflow before copying bytes into the destination. Packed or unaligned slots are supported. The caller owns or borrows the destination and must ensure the entire slot is mapped, writable, and suitable for the selected type. Invalid types, values, offsets and arithmetic ranges throw. Conversion exceptions propagate to the caller. An invalid mapping can fault the process.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadInt, Write } = require("memory/helpers");
+const { ReadInt, Type, Write } = require("memory/helpers");
 
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_unIntegerValueCount = 2;
-const g_nExpectedIntegerValue = -12;
-const g_nSecondIntegerOffset = BigInt(g_unIntegerByteCount);
-const g_vecErrors = [];
-let g_unPairAddress = 0n;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const unIntegerValueCount = 2;
+const nExpectedIntegerValue = -12;
+const unSecondIntegerOffset = BigInt(unIntegerByteCount);
+let unPairAddress = 0n;
+const vecWriteErrors = [];
 
 try {
-	g_unPairAddress = Allocate(g_unIntegerByteCount * g_unIntegerValueCount);
-	if ((typeof g_unPairAddress !== "bigint") || (g_unPairAddress <= 0n)) {
+	unPairAddress = Allocate(unIntegerByteCount * unIntegerValueCount);
+	if ((typeof unPairAddress !== "bigint") || (unPairAddress <= 0n)) {
 		throw new Error("Generic-write allocation failed.");
 	}
 
-	if (!Write(g_unPairAddress, Type.Int, g_nExpectedIntegerValue, g_nSecondIntegerOffset) || (ReadInt(g_unPairAddress, g_nSecondIntegerOffset) !== g_nExpectedIntegerValue)) {
+	if (!Write(unPairAddress, Type.Int, nExpectedIntegerValue, unSecondIntegerOffset) || (ReadInt(unPairAddress, unSecondIntegerOffset) !== nExpectedIntegerValue)) {
 		throw new Error("Write() did not store the integer at the requested offset.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecWriteErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unPairAddress === "bigint") && (g_unPairAddress > 0n) && !Deallocate(g_unPairAddress)) {
+		if ((typeof unPairAddress === "bigint") && (unPairAddress > 0n) && !Deallocate(unPairAddress)) {
 			throw new Error("Generic-write allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecWriteErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecWriteErrors.length === 1) {
+	throw vecWriteErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecWriteErrors.length > 1) {
+	throw new AggregateError(vecWriteErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `WriteAddress`
 
-`WriteAddress(unAddress, unStoredAddress, nAddressOffset = 0n)` writes a nonnegative BigInt address into a native address-sized slot at the non-null BigInt base plus the signed 64-bit BigInt byte offset. The helper checks the entire slot for address overflow and copies the valid native address representation as bytes, allowing packed or unaligned slots. The complete slot must still be mapped, writable, and alive throughout the call; the helper does not verify those memory preconditions. It returns `true` on success, throws for invalid arguments, address arithmetic, or conversion failures, and does not own or transfer either address.
+`WriteAddress(unAddress, unStoredAddress, nAddressOffset = 0n)` stores a nonnegative `bigint` address in an `ADDRESS_SIZE`-byte slot and returns `true` on success. Use `0n` to store a null address. The [destination and offset rules for `Write()`](#write) apply. The caller must keep the entire slot writable. Storing the address leaves ownership of the referenced storage with its owner.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ADDRESS_SIZE, ReadAddress, WriteAddress } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unAddressSlot = 0n;
-let g_unTargetMemoryAddress = 0n;
+let unAddressSlot = 0n;
+let unTargetMemoryAddress = 0n;
+const vecWriteAddressErrors = [];
 
 function IsInvalidMemoryAddress(unAddress) {
 	return (typeof unAddress !== "bigint") || (unAddress <= 0n);
 }
 
 try {
-	g_unAddressSlot = Allocate(ADDRESS_SIZE);
-	g_unTargetMemoryAddress = Allocate(1);
-	if ([g_unAddressSlot, g_unTargetMemoryAddress].some(IsInvalidMemoryAddress)) {
+	unAddressSlot = Allocate(ADDRESS_SIZE);
+	unTargetMemoryAddress = Allocate(1);
+	if ([unAddressSlot, unTargetMemoryAddress].some(IsInvalidMemoryAddress)) {
 		throw new Error("Address-write allocation failed.");
 	}
 
-	if (!WriteAddress(g_unAddressSlot, g_unTargetMemoryAddress) || (ReadAddress(g_unAddressSlot) !== g_unTargetMemoryAddress)) {
-		throw new Error("WriteAddress() did not store the BigInt target address.");
+	if (!WriteAddress(unAddressSlot, unTargetMemoryAddress) || (ReadAddress(unAddressSlot) !== unTargetMemoryAddress)) {
+		throw new Error("WriteAddress() did not store the bigint target address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecWriteAddressErrors.push(OperationError);
 } finally {
-	for (const unAddress of [g_unTargetMemoryAddress, g_unAddressSlot]) {
+	for (const unAddress of [unTargetMemoryAddress, unAddressSlot]) {
 		if (IsInvalidMemoryAddress(unAddress)) {
 			continue;
 		}
@@ -1543,366 +1659,374 @@ try {
 				throw new Error("Address-write allocation cleanup failed.");
 			}
 		} catch (CleanupError) {
-			g_vecErrors.push(CleanupError);
+			vecWriteAddressErrors.push(CleanupError);
 		}
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecWriteAddressErrors.length === 1) {
+	throw vecWriteAddressErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecWriteAddressErrors.length > 1) {
+	throw new AggregateError(vecWriteAddressErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `WriteBool`
 
-`WriteBool(unAddress, bBooleanValue, nAddressOffset = 0n)` requires a JavaScript boolean and writes one native `bool` slot at the non-null BigInt base plus a signed 64-bit BigInt byte offset. The complete native-width slot must be mapped, writable, and alive throughout the call. The helper checks the entire slot for address overflow and stores the native representation with `memcpy`, allowing packed or unaligned slots. The helper does not validate those memory preconditions, allocate storage, or own it. It returns `true` on success; invalid arguments and address-arithmetic errors throw. Original JavaScript conversion exceptions are preserved and C++ failures are translated, not operating-system access faults.
+`WriteBool(unAddress, bBooleanValue, nAddressOffset = 0n)` stores a primitive JavaScript `boolean` in a native `bool` slot and returns `true` on success. Invalid inputs throw. The [destination and offset rules for `Write()`](#write) apply to the caller's storage.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadBool, WriteBool } = require("memory/helpers");
+const { ReadBool, Type, WriteBool } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecWriteBoolErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Bool));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Bool));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Boolean-write allocation failed.");
 	}
 
-	if (!WriteBool(g_unStorageAddress, true) || !ReadBool(g_unStorageAddress)) {
+	if (!WriteBool(unStorageAddress, true) || (ReadBool(unStorageAddress) !== true)) {
 		throw new Error("WriteBool() did not store true.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecWriteBoolErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Boolean-write allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecWriteBoolErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecWriteBoolErrors.length === 1) {
+	throw vecWriteBoolErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecWriteBoolErrors.length > 1) {
+	throw new AggregateError(vecWriteBoolErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `WriteDouble`
 
-`WriteDouble(unAddress, dblDoubleValue, nAddressOffset = 0n)` converts the value through V8's numeric conversion and requires the result to be finite. It writes one native `double` at the non-null BigInt base plus a signed 64-bit BigInt byte offset. The complete native-width slot must be mapped, writable, and alive throughout the call. The helper checks the entire slot for address overflow and stores the native representation with `memcpy`, allowing packed or unaligned slots. The helper does not validate those memory preconditions, allocate storage, or own it. It returns `true` on success; invalid arguments, values, or address arithmetic throw. Original JavaScript conversion exceptions are preserved and C++ failures are translated, not operating-system access faults.
+`WriteDouble(unAddress, dblDoubleValue, nAddressOffset = 0n)` stores a native 64-bit `double` and returns `true` on success. The value must convert to a finite JavaScript number. Invalid input throws, including `NaN` and infinities. The [destination and offset rules for `Write()`](#write) apply to the eight-byte slot.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadDouble, WriteDouble } = require("memory/helpers");
+const { ReadDouble, Type, WriteDouble } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecWriteDoubleErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Double));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Double));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Double-write allocation failed.");
 	}
 
-	if (!WriteDouble(g_unStorageAddress, Math.PI) || (ReadDouble(g_unStorageAddress) !== Math.PI)) {
+	if (!WriteDouble(unStorageAddress, Math.PI) || (ReadDouble(unStorageAddress) !== Math.PI)) {
 		throw new Error("WriteDouble() did not store the supplied value.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecWriteDoubleErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Double-write allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecWriteDoubleErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecWriteDoubleErrors.length === 1) {
+	throw vecWriteDoubleErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecWriteDoubleErrors.length > 1) {
+	throw new AggregateError(vecWriteDoubleErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `WriteFloat`
 
-`WriteFloat(unAddress, flFloatValue, nAddressOffset = 0n)` converts the value through V8's numeric conversion and requires the result to be finite and within the native `float` range. It writes one native `float` slot at the non-null BigInt base plus a signed 64-bit BigInt byte offset. The complete native-width slot must be mapped, writable, and alive throughout the call. The helper checks the entire slot for address overflow and stores the native representation with `memcpy`, allowing packed or unaligned slots. The helper does not validate those memory preconditions, allocate storage, or own it. It returns `true` on success; invalid arguments, out-of-range values, or address arithmetic throw. Readback reflects float32 rounding. Original JavaScript conversion exceptions are preserved and C++ failures are translated, not operating-system access faults.
+`WriteFloat(unAddress, flFloatValue, nAddressOffset = 0n)` stores a native 32-bit `float` and returns `true` on success. The converted JavaScript number must be finite and its magnitude must fit float32. Invalid inputs throw before the store. Readback reflects float32 rounding. The [destination and offset rules for `Write()`](#write) apply to the four-byte slot.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadFloat, WriteFloat } = require("memory/helpers");
+const { ReadFloat, Type, WriteFloat } = require("memory/helpers");
 
-const g_flExpectedFloatValue = 9.81;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const flExpectedFloatValue = 9.81;
+let unStorageAddress = 0n;
+const vecWriteFloatErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Float));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Float));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Float-write allocation failed.");
 	}
 
-	if (!WriteFloat(g_unStorageAddress, g_flExpectedFloatValue) || (ReadFloat(g_unStorageAddress) !== Math.fround(g_flExpectedFloatValue))) {
+	if (!WriteFloat(unStorageAddress, flExpectedFloatValue) || (ReadFloat(unStorageAddress) !== Math.fround(flExpectedFloatValue))) {
 		throw new Error("WriteFloat() did not store the float32 value.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecWriteFloatErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Float-write allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecWriteFloatErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecWriteFloatErrors.length === 1) {
+	throw vecWriteFloatErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecWriteFloatErrors.length > 1) {
+	throw new AggregateError(vecWriteFloatErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `WriteInt`
 
-`WriteInt(unAddress, nSignedIntegerValue, nAddressOffset = 0n)` converts a numeric value, requires it to be finite, integral and within the signed 32-bit range, then writes it to one native signed `int` slot at the non-null BigInt base plus the signed 64-bit BigInt byte offset. Invalid values are rejected before native narrowing or writing, without truncation or wraparound. The complete native-width slot must be mapped, writable, and alive throughout the call. The helper checks the entire slot for address overflow and stores the native representation with `memcpy`, allowing packed or unaligned slots. The helper does not validate those memory preconditions, allocate storage, or own it. It returns `true` on success; invalid arguments, out-of-range values or address arithmetic throw. Original JavaScript conversion exceptions are preserved and C++ failures are translated, not operating-system access faults.
+`WriteInt(unAddress, nSignedIntegerValue, nAddressOffset = 0n)` stores a signed 32-bit `int` and returns `true` on success. The value must convert to an integer from `-2147483648` through `2147483647`. Invalid input throws before the store. The [destination and offset rules for `Write()`](#write) apply to the four-byte slot.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadInt, WriteInt } = require("memory/helpers");
+const { ReadInt, Type, WriteInt } = require("memory/helpers");
 
-const g_nExpectedIntegerValue = -64;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const nExpectedIntegerValue = -64;
+let unStorageAddress = 0n;
+const vecWriteIntErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Int));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Int));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Integer-write allocation failed.");
 	}
 
-	if (!WriteInt(g_unStorageAddress, g_nExpectedIntegerValue) || (ReadInt(g_unStorageAddress) !== g_nExpectedIntegerValue)) {
+	if (!WriteInt(unStorageAddress, nExpectedIntegerValue) || (ReadInt(unStorageAddress) !== nExpectedIntegerValue)) {
 		throw new Error("WriteInt() did not store the supplied value.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecWriteIntErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Integer-write allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecWriteIntErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecWriteIntErrors.length === 1) {
+	throw vecWriteIntErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecWriteIntErrors.length > 1) {
+	throw new AggregateError(vecWriteIntErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `WriteUInt`
 
-`WriteUInt(unAddress, unUnsignedIntegerValue, nAddressOffset = 0n)` converts a numeric value, requires it to be finite, integral and within `0` through `0xFFFFFFFF`, then writes it to one native `unsigned int` slot at the non-null BigInt base plus the signed 64-bit BigInt byte offset. Invalid values are rejected before native narrowing or writing, without truncation or wraparound. The complete native-width slot must be mapped, writable, and alive throughout the call. The helper checks the entire slot for address overflow and stores the native representation with `memcpy`, allowing packed or unaligned slots. The helper does not validate those memory preconditions, allocate storage, or own it. It returns `true` on success; invalid arguments, out-of-range values or address arithmetic throw. Original JavaScript conversion exceptions are preserved and C++ failures are translated, not operating-system access faults.
+`WriteUInt(unAddress, unUnsignedIntegerValue, nAddressOffset = 0n)` stores an unsigned 32-bit `int` and returns `true` on success. The value must convert to an integer from `0` through `0xFFFFFFFF`. Invalid input throws before the store. The [destination and offset rules for `Write()`](#write) apply to the four-byte slot.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
-const { Type, ReadUInt, WriteUInt } = require("memory/helpers");
+const { ReadUInt, Type, WriteUInt } = require("memory/helpers");
 
-const g_unExpectedUnsignedValue = 0xFEEDBEEF;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unExpectedUnsignedValue = 0xFEEDBEEF;
+let unStorageAddress = 0n;
+const vecWriteUIntErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.UInt));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.UInt));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("Unsigned-write allocation failed.");
 	}
 
-	if (!WriteUInt(g_unStorageAddress, g_unExpectedUnsignedValue) || (ReadUInt(g_unStorageAddress) !== g_unExpectedUnsignedValue)) {
+	if (!WriteUInt(unStorageAddress, unExpectedUnsignedValue) || (ReadUInt(unStorageAddress) !== unExpectedUnsignedValue)) {
 		throw new Error("WriteUInt() did not store the supplied value.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecWriteUIntErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("Unsigned-write allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecWriteUIntErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecWriteUIntErrors.length === 1) {
+	throw vecWriteUIntErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecWriteUIntErrors.length > 1) {
+	throw new AggregateError(vecWriteUIntErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ArrayView.At`
 
-`ArrayView.At(unArrayIndex)` reads one live element. A native inline view uses `null` as the type manager, `false` for `bIsAddressArray`, a `Type` name, and the base address. A non-negative safe-integer length is optional for indexed access; this example supplies one to enforce bounds and enable iteration.
+`ArrayView.At(unArrayIndex)` reads and returns the live element at a zero-based index. `unArrayIndex` must be a nonnegative safe integer. If `Length` is known, the index must be smaller than it. An invalid index raises `RangeError`. The caller must keep the element readable, including the referenced value when the slot stores an address.
+
+For native types the result is the value returned by `Read()`. For custom types the view returns the result of `TypeManager.Convert()` on the element's address. This example declares the length of an inline native integer view and reads its middle element after writing it.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ArrayView, Type } = require("memory/helpers");
 
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_unArrayLength = 3;
-const g_unFirstArrayIndex = 0;
-const g_unMiddleArrayIndex = 1;
-const g_unLastArrayIndex = 2;
-const g_nExpectedMiddleIntegerValue = 20;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const unArrayLength = 3;
+const unFirstArrayIndex = 0;
+const unMiddleArrayIndex = 1;
+const unLastArrayIndex = 2;
+const nExpectedMiddleIntegerValue = 20;
+let unStorageAddress = 0n;
+const vecArrayReadErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unIntegerByteCount * g_unArrayLength);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unIntegerByteCount * unArrayLength);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("ArrayView example allocation failed.");
 	}
 
-	const IntegerArrayView = new ArrayView(null, false, Type.Int, g_unStorageAddress, g_unArrayLength);
-	const FirstSetResult = IntegerArrayView.Set(g_unFirstArrayIndex, 10);
-	const MiddleSetResult = IntegerArrayView.Set(g_unMiddleArrayIndex, g_nExpectedMiddleIntegerValue);
-	const LastSetResult = IntegerArrayView.Set(g_unLastArrayIndex, 30);
-	if ((FirstSetResult !== IntegerArrayView) || (MiddleSetResult !== IntegerArrayView) || (LastSetResult !== IntegerArrayView) || (IntegerArrayView.At(g_unMiddleArrayIndex) !== g_nExpectedMiddleIntegerValue)) {
+	const IntegerArrayView = new ArrayView(null, false, Type.Int, unStorageAddress, unArrayLength);
+	const FirstSetResult = IntegerArrayView.Set(unFirstArrayIndex, 10);
+	const MiddleSetResult = IntegerArrayView.Set(unMiddleArrayIndex, nExpectedMiddleIntegerValue);
+	const LastSetResult = IntegerArrayView.Set(unLastArrayIndex, 30);
+
+	if (
+		(FirstSetResult !== IntegerArrayView)
+		|| (MiddleSetResult !== IntegerArrayView)
+		|| (LastSetResult !== IntegerArrayView)
+		|| (IntegerArrayView.At(unMiddleArrayIndex) !== nExpectedMiddleIntegerValue)
+	) {
 		throw new Error("ArrayView.At() did not return the live element.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecArrayReadErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("ArrayView example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecArrayReadErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecArrayReadErrors.length === 1) {
+	throw vecArrayReadErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecArrayReadErrors.length > 1) {
+	throw new AggregateError(vecArrayReadErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ArrayView.Entries`
 
-`ArrayView.Entries()` returns a lazy iterator of `[unArrayIndex, ElementValue]` pairs within the view's constructor-declared length, does not consume an index when reading it fails, and requires a declared length. Element reads remain live, and a completed iterator stays complete.
+`ArrayView.Entries()` returns a lazy iterator over `[unArrayIndex, ElementValue]` pairs in ascending index order. An unknown `Length` raises `TypeError`. Each `next()` reads the current element from the view. If the read throws, the next attempt starts at the same index. After reaching the declared length, subsequent calls remain complete.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ArrayView, Type } = require("memory/helpers");
 
-const g_vecExpectedValues = [3, 5, 8];
-const g_unArrayLength = g_vecExpectedValues.length;
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const vecExpectedValues = [3, 5, 8];
+const unArrayLength = vecExpectedValues.length;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+let unStorageAddress = 0n;
+const vecArrayEntryErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unIntegerByteCount * g_unArrayLength);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unIntegerByteCount * unArrayLength);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("ArrayView.Entries() example allocation failed.");
 	}
 
-	const IntegerArrayView = new ArrayView(null, false, Type.Int, g_unStorageAddress, g_unArrayLength);
-	for (const [unArrayIndex, nElementValue] of g_vecExpectedValues.entries()) {
+	const IntegerArrayView = new ArrayView(null, false, Type.Int, unStorageAddress, unArrayLength);
+	for (const [unArrayIndex, nElementValue] of vecExpectedValues.entries()) {
 		if (IntegerArrayView.Set(unArrayIndex, nElementValue) !== IntegerArrayView) {
 			throw new Error(`ArrayView.Entries() setup failed at index ${unArrayIndex}.`);
 		}
 	}
 
 	const vecEntries = [...IntegerArrayView.Entries()];
-	if (vecEntries.length !== g_unArrayLength) {
+	if (vecEntries.length !== unArrayLength) {
 		throw new Error("ArrayView.Entries() returned the wrong pair count.");
 	}
 
 	for (const [unExpectedIndex, vecEntry] of vecEntries.entries()) {
 		const [unArrayIndex, nElementValue] = vecEntry;
-		if ((unArrayIndex !== unExpectedIndex) || (nElementValue !== g_vecExpectedValues[unExpectedIndex])) {
+		if ((unArrayIndex !== unExpectedIndex) || (nElementValue !== vecExpectedValues[unExpectedIndex])) {
 			throw new Error(`ArrayView.Entries() returned an unexpected pair at index ${unExpectedIndex}.`);
 		}
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecArrayEntryErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("ArrayView.Entries() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecArrayEntryErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecArrayEntryErrors.length === 1) {
+	throw vecArrayEntryErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecArrayEntryErrors.length > 1) {
+	throw new AggregateError(vecArrayEntryErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ArrayView.ForEach`
 
-`ArrayView.ForEach(Callback, ThisArgument = undefined)` requires a function and calls it with `ThisArgument` as `this`, passing each live `ElementValue`, `unArrayIndex`, and this view. Iteration stays within the constructor-declared length, which is required. Callback return values are ignored. The method returns `undefined`; callback and element-read errors propagate.
+`ArrayView.ForEach(Callback, ThisArgument = undefined)` calls `Callback` for each live element in ascending index order. The callback receives `(ElementValue, unArrayIndex, ArrayViewValue)` with `ThisArgument` supplied as its receiver. A non-function callback or unknown `Length` raises `TypeError`. The method ignores callback results and returns `undefined`. A read or callback exception ends iteration and propagates to the caller.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ArrayView, Type } = require("memory/helpers");
 
-const g_vecExpectedValues = [4, 6, 10];
-const g_unArrayLength = g_vecExpectedValues.length;
-const g_nExpectedValueTotal = 20;
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const vecExpectedValues = [4, 6, 10];
+const unArrayLength = vecExpectedValues.length;
+const unExpectedValueTotal = 20;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecArrayIterationErrors = [];
 
 function IsUnexpectedIndex(unArrayIndex, unExpectedIndex) {
 	return unArrayIndex !== unExpectedIndex;
 }
 
 try {
-	g_unStorageAddress = Allocate(g_unIntegerByteCount * g_unArrayLength);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unIntegerByteCount * unArrayLength);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("ArrayView.ForEach() example allocation failed.");
 	}
 
-	const IntegerArrayView = new ArrayView(null, false, Type.Int, g_unStorageAddress, g_unArrayLength);
-	for (const [unArrayIndex, nElementValue] of g_vecExpectedValues.entries()) {
+	const IntegerArrayView = new ArrayView(null, false, Type.Int, unStorageAddress, unArrayLength);
+	for (const [unArrayIndex, nElementValue] of vecExpectedValues.entries()) {
 		if (IntegerArrayView.Set(unArrayIndex, nElementValue) !== IntegerArrayView) {
 			throw new Error(`ArrayView.ForEach() setup failed at index ${unArrayIndex}.`);
 		}
@@ -1924,210 +2048,218 @@ try {
 		throw new Error("ArrayView.ForEach() did not return undefined.");
 	}
 
-	if (!IterationContext.AllViewsMatch || (IterationContext.Total !== g_nExpectedValueTotal)) {
+	if (!IterationContext.AllViewsMatch || (IterationContext.Total !== unExpectedValueTotal)) {
 		throw new Error("ArrayView.ForEach() passed unexpected callback values.");
 	}
 
-	if ((IterationContext.Indexes.length !== g_unArrayLength) || IterationContext.Indexes.some(IsUnexpectedIndex)) {
+	if ((IterationContext.Indexes.length !== unArrayLength) || IterationContext.Indexes.some(IsUnexpectedIndex)) {
 		throw new Error("ArrayView.ForEach() did not visit every index in order.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecArrayIterationErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("ArrayView.ForEach() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecArrayIterationErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecArrayIterationErrors.length === 1) {
+	throw vecArrayIterationErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecArrayIterationErrors.length > 1) {
+	throw new AggregateError(vecArrayIterationErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ArrayView.GetOffset`
 
-`ArrayView.GetOffset(unArrayIndex)` returns the zero-based element's BigInt byte offset, calculated from native address size for address arrays, native type size, or the custom class's `TypeSize`. The index must be a nonnegative safe integer; a declared length also enforces its upper bound. This computes an offset only and does not access memory.
+`ArrayView.GetOffset(unArrayIndex)` returns the zero-based element's offset in bytes as a `bigint`. The stride is `ADDRESS_SIZE` for an address array, the native type size for an inline native array, or the custom class's `TypeSize` for an inline custom array. A custom `TypeSize` must be a positive safe integer. The index must be a nonnegative safe integer and must be smaller than `Length` when it is known. Invalid indexes raise `RangeError`. The calculation uses the view's metadata alone.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ArrayView, Type } = require("memory/helpers");
 
-const g_unArrayLength = 3;
-const g_unFirstArrayIndex = 0;
-const g_unMiddleArrayIndex = 1;
-const g_unLastArrayIndex = 2;
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_nExpectedFirstByteOffset = 0n;
-const g_nExpectedMiddleByteOffset = BigInt(g_unIntegerByteCount * g_unMiddleArrayIndex);
-const g_nExpectedLastByteOffset = BigInt(g_unIntegerByteCount * g_unLastArrayIndex);
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unArrayLength = 3;
+const unFirstArrayIndex = 0;
+const unMiddleArrayIndex = 1;
+const unLastArrayIndex = 2;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const unExpectedFirstByteOffset = 0n;
+const unExpectedMiddleByteOffset = BigInt(unIntegerByteCount * unMiddleArrayIndex);
+const unExpectedLastByteOffset = BigInt(unIntegerByteCount * unLastArrayIndex);
+let unStorageAddress = 0n;
+const vecArrayOffsetErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unIntegerByteCount * g_unArrayLength);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unIntegerByteCount * unArrayLength);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("ArrayView.GetOffset() example allocation failed.");
 	}
 
-	const IntegerArrayView = new ArrayView(null, false, Type.Int, g_unStorageAddress, g_unArrayLength);
-	if ((IntegerArrayView.GetOffset(g_unFirstArrayIndex) !== g_nExpectedFirstByteOffset) || (IntegerArrayView.GetOffset(g_unMiddleArrayIndex) !== g_nExpectedMiddleByteOffset) || (IntegerArrayView.GetOffset(g_unLastArrayIndex) !== g_nExpectedLastByteOffset)) {
+	const IntegerArrayView = new ArrayView(null, false, Type.Int, unStorageAddress, unArrayLength);
+	if (
+		(IntegerArrayView.GetOffset(unFirstArrayIndex) !== unExpectedFirstByteOffset)
+		|| (IntegerArrayView.GetOffset(unMiddleArrayIndex) !== unExpectedMiddleByteOffset)
+		|| (IntegerArrayView.GetOffset(unLastArrayIndex) !== unExpectedLastByteOffset)
+	) {
 		throw new Error("ArrayView.GetOffset() returned an unexpected byte offset.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecArrayOffsetErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("ArrayView.GetOffset() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecArrayOffsetErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecArrayOffsetErrors.length === 1) {
+	throw vecArrayOffsetErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecArrayOffsetErrors.length > 1) {
+	throw new AggregateError(vecArrayOffsetErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ArrayView.Keys`
 
-`ArrayView.Keys()` returns a lazy iterator of zero-based safe-integer indexes within the required constructor-declared length. It does not read elements, and a completed iterator stays complete.
+`ArrayView.Keys()` returns a lazy iterator of `number` indexes from `0` up to `Length - 1`. An unknown `Length` raises `TypeError`. Enumeration depends on the declared length alone, so the example can use freshly allocated storage. Once the iterator reaches the end, subsequent calls remain complete.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ArrayView, Type } = require("memory/helpers");
 
-const g_unArrayLength = 3;
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const unArrayLength = 3;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecArrayKeyErrors = [];
 
 function IsUnexpectedIndex(unArrayIndex, unExpectedIndex) {
 	return unArrayIndex !== unExpectedIndex;
 }
 
 try {
-	g_unStorageAddress = Allocate(g_unIntegerByteCount * g_unArrayLength);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unIntegerByteCount * unArrayLength);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("ArrayView.Keys() example allocation failed.");
 	}
 
-	const IntegerArrayView = new ArrayView(null, false, Type.Int, g_unStorageAddress, g_unArrayLength);
+	const IntegerArrayView = new ArrayView(null, false, Type.Int, unStorageAddress, unArrayLength);
 	const vecIndexes = [...IntegerArrayView.Keys()];
-	if ((vecIndexes.length !== g_unArrayLength) || vecIndexes.some(IsUnexpectedIndex)) {
+	if ((vecIndexes.length !== unArrayLength) || vecIndexes.some(IsUnexpectedIndex)) {
 		throw new Error("ArrayView.Keys() did not return every valid index in order.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecArrayKeyErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("ArrayView.Keys() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecArrayKeyErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecArrayKeyErrors.length === 1) {
+	throw vecArrayKeyErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecArrayKeyErrors.length > 1) {
+	throw new AggregateError(vecArrayKeyErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ArrayView.Set`
 
-`ArrayView.Set(unArrayIndex, ElementValue)` requires a nonnegative safe-integer index and writes native values through to inline or address-backed storage. It returns the same view for every element kind, including custom inline elements whose bytes are copied into the slot. Custom address arrays read the object's public `Address` property, write that BigInt address to the slot, and retain `ElementValue` in `AddressValues`, keyed by the slot's BigInt address, to preserve its JavaScript lifetime. If the address write fails, the previous retention entry is restored; a restoration failure is reported together with the original write error in an `AggregateError`.
+`ArrayView.Set(unArrayIndex, ElementValue)` writes a live element and returns the same view on success. The index must be a nonnegative safe integer and must be smaller than `Length` when it is known. Invalid indexes raise `RangeError`.
+
+For native arrays, an inline slot holds the value directly. An address-array slot holds the address of the value. Writing through an empty native address slot requires an owner-provided `AllocatedAddresses` set, which tracks the new allocation. Inline custom elements are copied into the slot through [`memory.CopyObjectToAddress()`](memory.md#registered-size-allocations-and-live-views) and require a registered type.
+
+A custom address-array assignment normalizes the element's `Address`, stores it in the slot, and retains `ElementValue` in `AddressValues` under the slot's `bigint` address. If storing the address fails, the helper restores the previous retention entry. If that restoration also fails, `AggregateError` contains both errors.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ArrayView, ReadInt, Type } = require("memory/helpers");
 
-const g_unArrayLength = 3;
-const g_unArrayIndex = 1;
-const g_nExpectedIntegerValue = 100;
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_nExpectedByteOffset = BigInt(g_unIntegerByteCount * g_unArrayIndex);
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unArrayLength = 3;
+const unArrayIndex = 1;
+const nExpectedIntegerValue = 100;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const unExpectedByteOffset = BigInt(unIntegerByteCount * unArrayIndex);
+let unStorageAddress = 0n;
+const vecArrayWriteErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unIntegerByteCount * g_unArrayLength);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unIntegerByteCount * unArrayLength);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("ArrayView.Set() example allocation failed.");
 	}
 
-	const IntegerArrayView = new ArrayView(null, false, Type.Int, g_unStorageAddress, g_unArrayLength);
-	const ArrayViewSetResult = IntegerArrayView.Set(g_unArrayIndex, g_nExpectedIntegerValue);
-	if ((ArrayViewSetResult !== IntegerArrayView) || (ReadInt(g_unStorageAddress, g_nExpectedByteOffset) !== g_nExpectedIntegerValue)) {
+	const IntegerArrayView = new ArrayView(null, false, Type.Int, unStorageAddress, unArrayLength);
+	const ArrayViewSetResult = IntegerArrayView.Set(unArrayIndex, nExpectedIntegerValue);
+	if ((ArrayViewSetResult !== IntegerArrayView) || (ReadInt(unStorageAddress, unExpectedByteOffset) !== nExpectedIntegerValue)) {
 		throw new Error("ArrayView.Set() did not write through to native memory.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecArrayWriteErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("ArrayView.Set() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecArrayWriteErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecArrayWriteErrors.length === 1) {
+	throw vecArrayWriteErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecArrayWriteErrors.length > 1) {
+	throw new AggregateError(vecArrayWriteErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ArrayView.ToArray`
 
-`ArrayView.ToArray()` requires a declared length, captures it when called, and synchronously reads each index from zero up to that count into a new JavaScript array. It copies the array container, not the underlying storage; object elements can remain references or views, and custom conversions may run during reads.
+`ArrayView.ToArray()` captures `Length` and synchronously reads each element through `At()` in ascending index order. It returns a new JavaScript array. An unknown length raises `TypeError`, and read exceptions propagate. Primitive entries hold their values at the time of each read. Object entries may still reference live storage, and custom conversions can run during the reads.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ArrayView, Type } = require("memory/helpers");
 
-const g_vecExpectedValues = [2, 4, 8];
-const g_unArrayLength = g_vecExpectedValues.length;
-const g_unMiddleArrayIndex = 1;
-const g_nUpdatedIntegerValue = 16;
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const vecExpectedValues = [2, 4, 8];
+const unArrayLength = vecExpectedValues.length;
+const unMiddleArrayIndex = 1;
+const nUpdatedIntegerValue = 16;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+let unStorageAddress = 0n;
+const vecArrayCopyErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unIntegerByteCount * g_unArrayLength);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unIntegerByteCount * unArrayLength);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("ArrayView.ToArray() example allocation failed.");
 	}
 
 	function IsExpectedValue(nElementValue, unArrayIndex) {
-		return nElementValue === g_vecExpectedValues[unArrayIndex];
+		return nElementValue === vecExpectedValues[unArrayIndex];
 	}
 
-	const IntegerArrayView = new ArrayView(null, false, Type.Int, g_unStorageAddress, g_unArrayLength);
-	for (const [unArrayIndex, nElementValue] of g_vecExpectedValues.entries()) {
+	const IntegerArrayView = new ArrayView(null, false, Type.Int, unStorageAddress, unArrayLength);
+	for (const [unArrayIndex, nElementValue] of vecExpectedValues.entries()) {
 		if (IntegerArrayView.Set(unArrayIndex, nElementValue) !== IntegerArrayView) {
 			throw new Error(`ArrayView.ToArray() setup failed at index ${unArrayIndex}.`);
 		}
@@ -2135,73 +2267,73 @@ try {
 
 	const vecCopiedValues = IntegerArrayView.ToArray();
 
-	if (IntegerArrayView.Set(g_unMiddleArrayIndex, g_nUpdatedIntegerValue) !== IntegerArrayView) {
+	if (IntegerArrayView.Set(unMiddleArrayIndex, nUpdatedIntegerValue) !== IntegerArrayView) {
 		throw new Error("ArrayView.ToArray() follow-up write failed.");
 	}
 
-	if ((vecCopiedValues.length !== g_unArrayLength) || !vecCopiedValues.every(IsExpectedValue)) {
+	if ((vecCopiedValues.length !== unArrayLength) || !vecCopiedValues.every(IsExpectedValue)) {
 		throw new Error("ArrayView.ToArray() did not return an independent point-in-time copy.");
 	}
 
-	if (IntegerArrayView.At(g_unMiddleArrayIndex) !== g_nUpdatedIntegerValue) {
+	if (IntegerArrayView.At(unMiddleArrayIndex) !== nUpdatedIntegerValue) {
 		throw new Error("ArrayView.ToArray() follow-up write was not visible through the live view.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecArrayCopyErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("ArrayView.ToArray() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecArrayCopyErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecArrayCopyErrors.length === 1) {
+	throw vecArrayCopyErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecArrayCopyErrors.length > 1) {
+	throw new AggregateError(vecArrayCopyErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `ArrayView.Values`
 
-`ArrayView.Values()` creates a fresh lazy value iterator using the same implementation as `for...of`. It requires a constructor-declared length, reads live elements within that fixed bound, advances only after a successful element read, and stays complete after exhaustion.
+`ArrayView.Values()` creates a fresh lazy value iterator through `[Symbol.iterator]()`, which also backs `for...of`. An unknown `Length` raises `TypeError`. Each `next()` reads the live element at the current index and advances after that read succeeds. After reaching `Length`, it keeps returning `{ done: true, value: undefined }`.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ArrayView, Type } = require("memory/helpers");
 
-const g_nUnchangedIntegerValue = 1;
-const g_nUpdatedIntegerValue = 3;
-const g_nFinalIntegerValue = 2;
-const g_vecInitialValues = [g_nUnchangedIntegerValue, g_nUnchangedIntegerValue, g_nFinalIntegerValue];
-const g_vecExpectedLiveValues = [g_nUnchangedIntegerValue, g_nUpdatedIntegerValue, g_nFinalIntegerValue];
-const g_unArrayLength = g_vecInitialValues.length;
-const g_unUpdatedArrayIndex = 1;
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const nUnchangedIntegerValue = 1;
+const nUpdatedIntegerValue = 3;
+const nFinalIntegerValue = 2;
+const vecInitialValues = [nUnchangedIntegerValue, nUnchangedIntegerValue, nFinalIntegerValue];
+const vecExpectedLiveValues = [nUnchangedIntegerValue, nUpdatedIntegerValue, nFinalIntegerValue];
+const unArrayLength = vecInitialValues.length;
+const unUpdatedArrayIndex = 1;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+let unStorageAddress = 0n;
+const vecArrayValueErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unIntegerByteCount * g_unArrayLength);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unIntegerByteCount * unArrayLength);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("ArrayView.Values() example allocation failed.");
 	}
 
 	function IsUnexpectedIteratorResult(IteratorResult, unArrayIndex) {
-		return IteratorResult.done || (IteratorResult.value !== g_vecExpectedLiveValues[unArrayIndex]);
+		return IteratorResult.done || (IteratorResult.value !== vecExpectedLiveValues[unArrayIndex]);
 	}
 
 	function IsExpectedLiveValue(nElementValue, unArrayIndex) {
-		return nElementValue === g_vecExpectedLiveValues[unArrayIndex];
+		return nElementValue === vecExpectedLiveValues[unArrayIndex];
 	}
 
-	const IntegerArrayView = new ArrayView(null, false, Type.Int, g_unStorageAddress, g_unArrayLength);
-	for (const [unArrayIndex, nElementValue] of g_vecInitialValues.entries()) {
+	const IntegerArrayView = new ArrayView(null, false, Type.Int, unStorageAddress, unArrayLength);
+	for (const [unArrayIndex, nElementValue] of vecInitialValues.entries()) {
 		if (IntegerArrayView.Set(unArrayIndex, nElementValue) !== IntegerArrayView) {
 			throw new Error(`ArrayView.Values() setup failed at index ${unArrayIndex}.`);
 		}
@@ -2210,7 +2342,7 @@ try {
 	const itArrayValues = IntegerArrayView.Values();
 	const FirstIteratorResult = itArrayValues.next();
 
-	if (IntegerArrayView.Set(g_unUpdatedArrayIndex, g_nUpdatedIntegerValue) !== IntegerArrayView) {
+	if (IntegerArrayView.Set(unUpdatedArrayIndex, nUpdatedIntegerValue) !== IntegerArrayView) {
 		throw new Error("ArrayView.Values() live-write setup failed.");
 	}
 
@@ -2219,631 +2351,658 @@ try {
 	const CompletedIteratorResult = itArrayValues.next();
 	const vecYieldedIteratorResults = [FirstIteratorResult, SecondIteratorResult, ThirdIteratorResult];
 	const vecIteratedValues = [...IntegerArrayView];
-	if (vecYieldedIteratorResults.some(IsUnexpectedIteratorResult) || !CompletedIteratorResult.done) {
+
+	if (
+		vecYieldedIteratorResults.some(IsUnexpectedIteratorResult)
+		|| !CompletedIteratorResult.done
+		|| (CompletedIteratorResult.value !== undefined)
+		|| !itArrayValues.next().done
+	) {
 		throw new Error("ArrayView.Values() did not read each element live.");
 	}
 
-	if ((vecIteratedValues.length !== g_vecExpectedLiveValues.length) || !vecIteratedValues.every(IsExpectedLiveValue)) {
+	if ((vecIteratedValues.length !== vecExpectedLiveValues.length) || !vecIteratedValues.every(IsExpectedLiveValue)) {
 		throw new Error("ArrayView[Symbol.iterator]() did not use the values iterator.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecArrayValueErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("ArrayView.Values() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecArrayValueErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecArrayValueErrors.length === 1) {
+	throw vecArrayValueErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecArrayValueErrors.length > 1) {
+	throw new AggregateError(vecArrayValueErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress.Add`
 
-`BaseAddress.Add(nAddressOffset?)` applies a signed 64-bit BigInt byte offset (omitted or nullish means `0n`) and returns a new wrapper of the same class if the result fits the target address width. Overflow or underflow throws. The original wrapper is unchanged, and neither wrapper owns or frees the referenced memory.
+`BaseAddress.Add(nAddressOffset?)` applies the signed byte offset using [`Add()`](#add) and passes the result to the receiver's constructor. It returns a new borrowed view. An omitted or nullish offset defaults to `0n`. Overflow or underflow throws. The inherited implementation requires a constructor that accepts the address as its sole argument.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { BaseAddress } = require("memory/helpers");
 
-const g_unAllocationByteCount = 16;
-const g_nAddressOffset = 0x0Cn;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unAllocationByteCount = 16;
+const unAddressOffset = 0x0Cn;
+let unStorageAddress = 0n;
+const vecAddressAdditionErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unAllocationByteCount);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unAllocationByteCount);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("BaseAddress.Add() example allocation failed.");
 	}
 
-	const BaseAddressView = new BaseAddress(g_unStorageAddress);
-	const OffsetAddressView = BaseAddressView.Add(g_nAddressOffset);
+	const BaseAddressView = new BaseAddress(unStorageAddress);
+	const OffsetAddressView = BaseAddressView.Add(unAddressOffset);
 	if (!(OffsetAddressView instanceof BaseAddress) || (OffsetAddressView === BaseAddressView)) {
 		throw new Error("BaseAddress.Add() did not return the expected non-owning address.");
 	}
 
-	if ((BaseAddressView.Address !== g_unStorageAddress) || (OffsetAddressView.Address !== (g_unStorageAddress + g_nAddressOffset))) {
-		throw new Error("BaseAddress.Add() returned an incorrect BigInt address.");
+	if ((BaseAddressView.Address !== unStorageAddress) || (OffsetAddressView.Address !== (unStorageAddress + unAddressOffset))) {
+		throw new Error("BaseAddress.Add() returned an incorrect bigint address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressAdditionErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("BaseAddress.Add() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressAdditionErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressAdditionErrors.length === 1) {
+	throw vecAddressAdditionErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressAdditionErrors.length > 1) {
+	throw new AggregateError(vecAddressAdditionErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress.Address`
 
-`BaseAddress.Address` is a read-only property containing the wrapper's nonnegative BigInt address within the target address width, including `0n` for the null state. Reading it does not establish that the address is mapped or readable and does not transfer ownership.
+`BaseAddress.Address` is a read-only getter for the currently stored nonnegative `bigint`. The value fits the native address width and is `0n` when the view is null. It is a borrowed address. Before accessing memory through it, the caller must establish the range's lifetime and permissions.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { BaseAddress } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecAddressPropertyErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(1);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(1);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("BaseAddress.Address example allocation failed.");
 	}
 
-	const BaseAddressView = new BaseAddress(g_unStorageAddress);
+	const BaseAddressView = new BaseAddress(unStorageAddress);
 	const unWrappedAddress = BaseAddressView.Address;
-	if ((typeof unWrappedAddress !== "bigint") || (unWrappedAddress !== g_unStorageAddress)) {
-		throw new Error("BaseAddress.Address did not contain the wrapped BigInt address.");
+	if ((typeof unWrappedAddress !== "bigint") || (unWrappedAddress !== unStorageAddress)) {
+		throw new Error("BaseAddress.Address did not contain the wrapped bigint address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressPropertyErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("BaseAddress.Address example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressPropertyErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressPropertyErrors.length === 1) {
+	throw vecAddressPropertyErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressPropertyErrors.length > 1) {
+	throw new AggregateError(vecAddressPropertyErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress.HasAddress`
 
-`BaseAddress.HasAddress()` is false only for the `0n` null address; it does not verify that non-null memory is mapped, readable, or valid. The read-only `Null` property exposes the inverse null state.
+`BaseAddress.HasAddress()` returns `true` for a nonzero stored address and `false` for `0n`. The read-only `Null` getter returns the inverse. Both check the numeric address alone. The caller must establish the memory's validity before access.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { BaseAddress } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecAddressStateErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(1);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(1);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("BaseAddress.HasAddress() example allocation failed.");
 	}
 
 	const NullAddress = new BaseAddress(0n);
-	const StorageAddress = new BaseAddress(g_unStorageAddress);
-	if (NullAddress.HasAddress() || !NullAddress.Null || !StorageAddress.HasAddress() || StorageAddress.Null) {
+	const StorageAddress = new BaseAddress(unStorageAddress);
+	if (
+		(NullAddress.HasAddress() !== false)
+		|| (NullAddress.Null !== true)
+		|| (StorageAddress.HasAddress() !== true)
+		|| (StorageAddress.Null !== false)
+	) {
 		throw new Error("BaseAddress.HasAddress() did not reflect the wrapped address state.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressStateErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("BaseAddress.HasAddress() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressStateErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressStateErrors.length === 1) {
+	throw vecAddressStateErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressStateErrors.length > 1) {
+	throw new AggregateError(vecAddressStateErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress.Read`
 
-`BaseAddress.Read(strDataType = "address", nAddressOffset = 0n)` reads from the wrapped non-null BigInt address plus a signed 64-bit BigInt byte offset, following the generic `Read` contract. The default `"address"` type reads one native address-sized slot and returns a BigInt. Scalar slots may be packed or unaligned, but the selected storage must satisfy `Read`'s mapped-range, readability, lifetime, and valid-representation preconditions; reading does not change the wrapper or take ownership.
+`BaseAddress.Read(strDataType = "address", nAddressOffset = 0n)` uses the stored address as the base for [`Read()`](#read). It returns the JavaScript value for the selected type. Omitting the type or passing a nullish value reads one native address slot and returns a `bigint`. The caller must keep the entire accessed range readable during the call.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { BaseAddress, Type, WriteInt } = require("memory/helpers");
 
-const g_unIntegerValueCount = 2;
-const g_nExpectedIntegerValue = -24;
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_nAddressOffset = BigInt(g_unIntegerByteCount);
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unIntegerValueCount = 2;
+const nExpectedIntegerValue = -24;
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const unSecondIntegerOffset = BigInt(unIntegerByteCount);
+let unStorageAddress = 0n;
+const vecAddressReadErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unIntegerByteCount * g_unIntegerValueCount);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unIntegerByteCount * unIntegerValueCount);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("BaseAddress.Read() example allocation failed.");
 	}
 
-	const BaseAddressView = new BaseAddress(g_unStorageAddress);
-	if (!WriteInt(g_unStorageAddress, g_nExpectedIntegerValue, g_nAddressOffset) || (BaseAddressView.Read(Type.Int, g_nAddressOffset) !== g_nExpectedIntegerValue)) {
+	const BaseAddressView = new BaseAddress(unStorageAddress);
+	if (!WriteInt(unStorageAddress, nExpectedIntegerValue, unSecondIntegerOffset) || (BaseAddressView.Read(Type.Int, unSecondIntegerOffset) !== nExpectedIntegerValue)) {
 		throw new Error("BaseAddress.Read() did not return the value at the requested offset.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressReadErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("BaseAddress.Read() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressReadErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressReadErrors.length === 1) {
+	throw vecAddressReadErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressReadErrors.length > 1) {
+	throw new AggregateError(vecAddressReadErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress.ReadAddress`
 
-`BaseAddress.ReadAddress(nAddressOffset = 0n)` reads a native address-sized slot from the wrapped non-null BigInt base plus a signed 64-bit BigInt byte offset and returns the stored address as a BigInt, including `0n`. The complete slot is checked for address overflow; byte copying supports packed or unaligned storage. The caller must still supply mapped, readable storage with a valid native address representation and sufficient lifetime; the helper does not verify those preconditions. Reading does not change the wrapper or take ownership.
+`BaseAddress.ReadAddress(nAddressOffset = 0n)` uses the stored address as the base for [`ReadAddress()`](#readaddress). It returns the value in one `ADDRESS_SIZE`-byte slot as a `bigint`, with `0n` for a null slot. The caller must keep the entire slot readable. The returned address borrows the referenced storage.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ADDRESS_SIZE, Add, BaseAddress, WriteAddress } = require("memory/helpers");
 
-const g_unTargetStorageByteCount = 1;
-const g_unAllocationByteCount = ADDRESS_SIZE + g_unTargetStorageByteCount;
-const g_nAddressOffset = BigInt(ADDRESS_SIZE);
-const g_vecErrors = [];
-let g_unSlotAddress = 0n;
+const unTargetStorageByteCount = 1;
+const unAllocationByteCount = ADDRESS_SIZE + unTargetStorageByteCount;
+const unTargetStorageOffset = BigInt(ADDRESS_SIZE);
+let unSlotAddress = 0n;
+const vecAddressSlotReadErrors = [];
 
 try {
-	g_unSlotAddress = Allocate(g_unAllocationByteCount);
-	if ((typeof g_unSlotAddress !== "bigint") || (g_unSlotAddress <= 0n)) {
+	unSlotAddress = Allocate(unAllocationByteCount);
+	if ((typeof unSlotAddress !== "bigint") || (unSlotAddress <= 0n)) {
 		throw new Error("BaseAddress.ReadAddress() example allocation failed.");
 	}
 
-	const unTargetAddress = Add(g_unSlotAddress, g_nAddressOffset);
-	const AddressSlotView = new BaseAddress(g_unSlotAddress);
-	if (!WriteAddress(g_unSlotAddress, unTargetAddress) || (AddressSlotView.ReadAddress() !== unTargetAddress)) {
-		throw new Error("BaseAddress.ReadAddress() did not return the stored BigInt address.");
+	const unTargetAddress = Add(unSlotAddress, unTargetStorageOffset);
+	const AddressSlotView = new BaseAddress(unSlotAddress);
+	if (!WriteAddress(unSlotAddress, unTargetAddress) || (AddressSlotView.ReadAddress() !== unTargetAddress)) {
+		throw new Error("BaseAddress.ReadAddress() did not return the stored bigint address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressSlotReadErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unSlotAddress === "bigint") && (g_unSlotAddress > 0n) && !Deallocate(g_unSlotAddress)) {
+		if ((typeof unSlotAddress === "bigint") && (unSlotAddress > 0n) && !Deallocate(unSlotAddress)) {
 			throw new Error("BaseAddress.ReadAddress() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressSlotReadErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressSlotReadErrors.length === 1) {
+	throw vecAddressSlotReadErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressSlotReadErrors.length > 1) {
+	throw new AggregateError(vecAddressSlotReadErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress.Subtract`
 
-`BaseAddress.Subtract(nAddressOffset?)` subtracts a signed 64-bit BigInt byte offset (omitted or nullish means `0n`) and returns a new wrapper of the same class if the result fits the target address width; a negative offset adds to it. Overflow or underflow throws. The original wrapper is unchanged, and neither wrapper owns or frees the referenced memory.
+`BaseAddress.Subtract(nAddressOffset?)` applies the signed byte offset using [`Subtract()`](#subtract) and passes the result to the receiver's constructor. It returns a new borrowed view. An omitted or nullish offset defaults to `0n`. A negative offset moves toward higher addresses. Overflow or underflow throws. The inherited implementation requires a constructor that accepts the address as its sole argument.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { Add, BaseAddress } = require("memory/helpers");
 
-const g_unAllocationByteCount = 16;
-const g_nAddressOffset = 0x0Cn;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const unAllocationByteCount = 16;
+const unAddressOffset = 0x0Cn;
+let unStorageAddress = 0n;
+const vecAddressSubtractionErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(g_unAllocationByteCount);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(unAllocationByteCount);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("BaseAddress.Subtract() example allocation failed.");
 	}
 
-	const TailAddressView = new BaseAddress(Add(g_unStorageAddress, g_nAddressOffset));
-	const BaseAddressView = TailAddressView.Subtract(g_nAddressOffset);
+	const TailAddressView = new BaseAddress(Add(unStorageAddress, unAddressOffset));
+	const BaseAddressView = TailAddressView.Subtract(unAddressOffset);
 	if (!(BaseAddressView instanceof BaseAddress) || (BaseAddressView === TailAddressView)) {
 		throw new Error("BaseAddress.Subtract() did not return a new wrapper.");
 	}
 
-	if ((TailAddressView.Address !== (g_unStorageAddress + g_nAddressOffset)) || (BaseAddressView.Address !== g_unStorageAddress)) {
-		throw new Error("BaseAddress.Subtract() returned an incorrect BigInt address.");
+	if ((TailAddressView.Address !== (unStorageAddress + unAddressOffset)) || (BaseAddressView.Address !== unStorageAddress)) {
+		throw new Error("BaseAddress.Subtract() returned an incorrect bigint address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressSubtractionErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("BaseAddress.Subtract() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressSubtractionErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressSubtractionErrors.length === 1) {
+	throw vecAddressSubtractionErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressSubtractionErrors.length > 1) {
+	throw new AggregateError(vecAddressSubtractionErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress.toString`
 
-`BaseAddress.toString()` returns `0x` followed by lowercase hexadecimal digits for the wrapped BigInt address, including `0x0` for null. The result is display text, not a numeric address or proof that memory is mapped.
+`BaseAddress.toString()` returns a display string containing `0x` followed by the stored address in lowercase hexadecimal, without zero padding. A null view returns `"0x0"`. Use the `Address` getter when a native helper expects a `bigint`.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { BaseAddress } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecAddressTextErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(1);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(1);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("BaseAddress.toString() example allocation failed.");
 	}
 
-	const BaseAddressView = new BaseAddress(g_unStorageAddress);
-	const strExpectedText = `0x${g_unStorageAddress.toString(16)}`;
-	if (BaseAddressView.toString() !== strExpectedText) {
+	const BaseAddressView = new BaseAddress(unStorageAddress);
+	const strExpectedAddressText = `0x${unStorageAddress.toString(16)}`;
+	if (BaseAddressView.toString() !== strExpectedAddressText) {
 		throw new Error("BaseAddress.toString() returned an unexpected diagnostic string.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressTextErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("BaseAddress.toString() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressTextErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressTextErrors.length === 1) {
+	throw vecAddressTextErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressTextErrors.length > 1) {
+	throw new AggregateError(vecAddressTextErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress.valueOf`
 
-`BaseAddress.valueOf()` returns the wrapped address as a BigInt when JavaScript requests the wrapper's primitive value. It does not dereference or validate mapped memory; direct BigInt arithmetic is not bounded to the target address width, so use `Add` or `Subtract` for checked address arithmetic.
+`BaseAddress.valueOf()` returns the stored `bigint`, including `0n` for a null view. JavaScript uses this method during numeric primitive conversion. For arithmetic that must stay within the native address width, use the view's `Add()` or `Subtract()` method.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { BaseAddress } = require("memory/helpers");
 
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+let unStorageAddress = 0n;
+const vecAddressValueErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(1);
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(1);
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("BaseAddress.valueOf() example allocation failed.");
 	}
 
-	const BaseAddressView = new BaseAddress(g_unStorageAddress);
-	const unValueOfAddress = BaseAddressView.valueOf();
-	if ((typeof unValueOfAddress !== "bigint") || (unValueOfAddress !== g_unStorageAddress)) {
-		throw new Error("BaseAddress.valueOf() did not expose the wrapped BigInt address.");
+	const BaseAddressView = new BaseAddress(unStorageAddress);
+	const unPrimitiveAddress = BaseAddressView.valueOf();
+	if ((typeof unPrimitiveAddress !== "bigint") || (unPrimitiveAddress !== unStorageAddress)) {
+		throw new Error("BaseAddress.valueOf() did not expose the wrapped bigint address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressValueErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("BaseAddress.valueOf() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressValueErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressValueErrors.length === 1) {
+	throw vecAddressValueErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressValueErrors.length > 1) {
+	throw new AggregateError(vecAddressValueErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress.Write`
 
-`BaseAddress.Write(strDataType, DataValue, nAddressOffset = 0n)` writes through to a supported native value at the wrapped non-null BigInt address plus a signed 64-bit BigInt byte offset, following the generic `Write` contract. `DataValue` must satisfy the selected type's requirements. Packed or unaligned slots are supported, but the complete slot must still be mapped, writable, alive, and suitable for the native representation; the helper checks address overflow, not those memory preconditions, and does not allocate or own the storage. It returns `true` on success and throws for invalid arguments, address arithmetic, or conversion failures.
+`BaseAddress.Write(strDataType, DataValue, nAddressOffset = 0n)` uses the stored address as the base for [`Write()`](#write). It returns `true` after storing the value. The selected type determines the accepted value and slot size. Invalid inputs or overflowing address arithmetic throw. The caller must keep the entire destination writable throughout the call.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { BaseAddress, ReadInt, Type } = require("memory/helpers");
 
-const g_nExpectedIntegerValue = -42;
-const g_vecErrors = [];
-let g_unStorageAddress = 0n;
+const nExpectedIntegerValue = -42;
+let unStorageAddress = 0n;
+const vecAddressWriteErrors = [];
 
 try {
-	g_unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Int));
-	if ((typeof g_unStorageAddress !== "bigint") || (g_unStorageAddress <= 0n)) {
+	unStorageAddress = Allocate(Type.GetDataTypeSize(Type.Int));
+	if ((typeof unStorageAddress !== "bigint") || (unStorageAddress <= 0n)) {
 		throw new Error("BaseAddress.Write() example allocation failed.");
 	}
 
-	const BaseAddressView = new BaseAddress(g_unStorageAddress);
-	if (!BaseAddressView.Write(Type.Int, g_nExpectedIntegerValue) || (ReadInt(g_unStorageAddress) !== g_nExpectedIntegerValue)) {
+	const BaseAddressView = new BaseAddress(unStorageAddress);
+	if (!BaseAddressView.Write(Type.Int, nExpectedIntegerValue) || (ReadInt(unStorageAddress) !== nExpectedIntegerValue)) {
 		throw new Error("BaseAddress.Write() did not store the supplied value.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressWriteErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unStorageAddress === "bigint") && (g_unStorageAddress > 0n) && !Deallocate(g_unStorageAddress)) {
+		if ((typeof unStorageAddress === "bigint") && (unStorageAddress > 0n) && !Deallocate(unStorageAddress)) {
 			throw new Error("BaseAddress.Write() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressWriteErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressWriteErrors.length === 1) {
+	throw vecAddressWriteErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressWriteErrors.length > 1) {
+	throw new AggregateError(vecAddressWriteErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `BaseAddress.WriteAddress`
 
-`BaseAddress.WriteAddress(unStoredAddress, nAddressOffset = 0n)` writes a nonnegative BigInt target address to one native address-sized slot at the wrapped non-null BigInt base plus the signed 64-bit BigInt byte offset, following `WriteAddress`. The helper checks the complete slot for address overflow and permits packed or unaligned storage. The caller must still supply mapped, writable storage with sufficient lifetime; those preconditions are not verified. It returns `true` on success and throws for invalid arguments, address arithmetic, or conversion failures; it does not allocate, own, or transfer the target address.
+`BaseAddress.WriteAddress(unStoredAddress, nAddressOffset = 0n)` uses the stored address as the base for [`WriteAddress()`](#writeaddress). It stores a nonnegative `bigint` in one `ADDRESS_SIZE`-byte slot and returns `true` on success. Use `0n` for a null stored address. The caller must keep the entire slot writable. Ownership of the target remains with the original owner.
 
 ```js
 const { Allocate, Deallocate } = require("memory");
 const { ADDRESS_SIZE, Add, BaseAddress, ReadAddress } = require("memory/helpers");
 
-const g_unTargetAddressOffset = BigInt(ADDRESS_SIZE);
-const g_unSlotByteCount = ADDRESS_SIZE + 1;
-const g_vecErrors = [];
-let g_unSlotAddress = 0n;
+const unTargetStorageOffset = BigInt(ADDRESS_SIZE);
+const unAllocationByteCount = ADDRESS_SIZE + 1;
+let unSlotAddress = 0n;
+const vecAddressSlotWriteErrors = [];
 
 try {
-	g_unSlotAddress = Allocate(g_unSlotByteCount);
-	if ((typeof g_unSlotAddress !== "bigint") || (g_unSlotAddress <= 0n)) {
+	unSlotAddress = Allocate(unAllocationByteCount);
+	if ((typeof unSlotAddress !== "bigint") || (unSlotAddress <= 0n)) {
 		throw new Error("BaseAddress.WriteAddress() example allocation failed.");
 	}
 
-	const unTargetAddress = Add(g_unSlotAddress, g_unTargetAddressOffset);
-	const AddressSlotView = new BaseAddress(g_unSlotAddress);
-	if (!AddressSlotView.WriteAddress(unTargetAddress) || (ReadAddress(g_unSlotAddress) !== unTargetAddress)) {
-		throw new Error("BaseAddress.WriteAddress() did not store the BigInt target address.");
+	const unTargetAddress = Add(unSlotAddress, unTargetStorageOffset);
+	const AddressSlotView = new BaseAddress(unSlotAddress);
+	if (!AddressSlotView.WriteAddress(unTargetAddress) || (ReadAddress(unSlotAddress) !== unTargetAddress)) {
+		throw new Error("BaseAddress.WriteAddress() did not store the bigint target address.");
 	}
 } catch (OperationError) {
-	g_vecErrors.push(OperationError);
+	vecAddressSlotWriteErrors.push(OperationError);
 } finally {
 	try {
-		if ((typeof g_unSlotAddress === "bigint") && (g_unSlotAddress > 0n) && !Deallocate(g_unSlotAddress)) {
+		if ((typeof unSlotAddress === "bigint") && (unSlotAddress > 0n) && !Deallocate(unSlotAddress)) {
 			throw new Error("BaseAddress.WriteAddress() example allocation cleanup failed.");
 		}
 	} catch (CleanupError) {
-		g_vecErrors.push(CleanupError);
+		vecAddressSlotWriteErrors.push(CleanupError);
 	}
 }
 
-if (g_vecErrors.length === 1) {
-	throw g_vecErrors[0];
+if (vecAddressSlotWriteErrors.length === 1) {
+	throw vecAddressSlotWriteErrors[0];
 }
 
-if (g_vecErrors.length > 1) {
-	throw new AggregateError(g_vecErrors, "Memory helper example and allocation cleanup failed.");
+if (vecAddressSlotWriteErrors.length > 1) {
+	throw new AggregateError(vecAddressSlotWriteErrors, "Memory helper example and allocation cleanup failed.");
 }
 ```
 
 ### `DataKey.AsArguments`
 
-`DataKey.AsArguments(TypeManager, vecArgumentTypes)` ignores `TypeManager`. It requires an array of exact supported canonical memory type names and returns a new array containing the same names in the same order; it does not modify `vecArgumentTypes`.
+`DataKey.AsArguments(TypeManager, vecArgumentTypes)` validates each array entry using `Type.NormalizeDataType()` and returns a fresh `string[]` in the same order. A non-array input or an invalid native storage type raises `TypeError`. Pass `null` for `TypeManager` when calling this converter directly.
 
 ```js
 const { DataKey, Type } = require("memory/helpers");
 
-const g_vecDeclaredTypes = [Type.Address, Type.Int, Type.Float];
-const g_vecReturnedTypes = DataKey.AsArguments(null, g_vecDeclaredTypes);
+const vecDeclaredTypes = [Type.Address, Type.Int, Type.Float];
+const vecReturnedTypes = DataKey.AsArguments(null, vecDeclaredTypes);
 
 function IsExpectedType(strArgumentTypeName, unArgumentIndex) {
-	return strArgumentTypeName === g_vecDeclaredTypes[unArgumentIndex];
+	return strArgumentTypeName === vecDeclaredTypes[unArgumentIndex];
 }
 
-if ((g_vecReturnedTypes === g_vecDeclaredTypes) || (g_vecReturnedTypes.length !== g_vecDeclaredTypes.length)) {
+if ((vecReturnedTypes === vecDeclaredTypes) || (vecReturnedTypes.length !== vecDeclaredTypes.length)) {
 	throw new Error("DataKey.AsArguments() did not return a new argument list.");
 }
 
-if (!g_vecReturnedTypes.every(IsExpectedType)) {
+if (!vecReturnedTypes.every(IsExpectedType)) {
 	throw new Error("DataKey.AsArguments() did not preserve argument type names and order.");
 }
 ```
 
 ### `DataKey.AsAttributeType`
 
-`DataKey.AsAttributeType(TypeManager, strAttributeTypeName)` requires a non-empty string. It preserves supported native type names exactly and also preserves other non-empty names as custom attribute type names; it does not rewrite their spelling. Other values throw a `TypeError`.
+`DataKey.AsAttributeType(TypeManager, strAttributeTypeName)` returns the original nonempty string. Known native storage types pass through `Type.NormalizeDataType()`. Other names are kept for custom type resolution. An empty string or a non-string value raises `TypeError`.
 
 ```js
 const { DataKey, Type } = require("memory/helpers");
 
-const g_strNativeType = DataKey.AsAttributeType(null, Type.UInt);
-const g_strCustomType = DataKey.AsAttributeType(null, "PlayerInformation");
-if ((g_strNativeType !== Type.UInt) || (g_strCustomType !== "PlayerInformation")) {
+const strCustomTypeName = "PlayerInformation";
+const strNativeType = DataKey.AsAttributeType(null, Type.UInt);
+const strCustomType = DataKey.AsAttributeType(null, strCustomTypeName);
+if ((strNativeType !== Type.UInt) || (strCustomType !== strCustomTypeName)) {
 	throw new Error("DataKey.AsAttributeType() did not preserve the declared type semantics.");
 }
 ```
 
 ### `DataKey.AsBoolean`
 
-`DataKey.AsBoolean(TypeManager, BooleanValue)` converts an external configuration boolean. It returns booleans unchanged and converts the strings `"true"` and `"false"` case-insensitively without trimming whitespace. Other types or string values throw a `TypeError`.
+`DataKey.AsBoolean(TypeManager, BooleanValue)` returns a `boolean`. Boolean values pass through. The strings `"true"` and `"false"` are matched case-insensitively, with whitespace significant. Other values raise `TypeError`.
 
 ```js
 const { DataKey } = require("memory/helpers");
 
-const g_bEnabled = DataKey.AsBoolean(null, "TRUE");
-const g_bDisabled = DataKey.AsBoolean(null, "false");
-if (!g_bEnabled || g_bDisabled) {
+const bEnabled = DataKey.AsBoolean(null, "TRUE");
+const bDisabled = DataKey.AsBoolean(null, "false");
+if ((bEnabled !== true) || (bDisabled !== false)) {
 	throw new Error("DataKey.AsBoolean() did not parse case-insensitive boolean text.");
 }
 ```
 
 ### `DataKey.AsConvention`
 
-`DataKey.AsConvention(TypeManager, strCallingConvention)` validates the exact spelling against the native built-in calling-convention list and returns it unchanged. Non-string and unsupported values throw a `TypeError`.
+`DataKey.AsConvention(TypeManager, strCallingConvention)` uses [`NormalizeConvention()`](#normalizeconvention) to validate an exact `CALLING_CONVENTIONS` entry and return the original string. Other values raise `TypeError`.
 
 ```js
 const { CALLING_CONVENTIONS, DataKey } = require("memory/helpers");
 
-if (!CALLING_CONVENTIONS.includes("cdecl")) {
+const strCallingConvention = "cdecl";
+if (!CALLING_CONVENTIONS.includes(strCallingConvention)) {
 	throw new Error("The current runtime does not expose the mandatory cdecl convention.");
 }
 
-if (DataKey.AsConvention(null, "cdecl") !== "cdecl") {
+if (DataKey.AsConvention(null, strCallingConvention) !== strCallingConvention) {
 	throw new Error("DataKey.AsConvention() did not return the validated convention.");
 }
 ```
 
 ### `DataKey.AsIdentifier`
 
-`DataKey.AsIdentifier(TypeManager, FunctionIdentifier)` accepts a non-empty string or a non-negative BigInt address and throws a `TypeError` for other values. A string containing a literal space is converted to `\xNN` escapes only when removing all whitespace leaves one or more complete hexadecimal byte pairs; other strings are returned unchanged, and BigInt addresses are preserved.
+`DataKey.AsIdentifier(TypeManager, FunctionIdentifier)` accepts a nonempty string or a nonnegative `bigint`. A string containing a literal space is converted to `\xNN` escapes if removing all whitespace leaves complete hexadecimal byte pairs. The conversion retains the spelling of each pair. Other strings and accepted `bigint` values pass through unchanged. Invalid inputs raise `TypeError`.
 
 ```js
 const { DataKey } = require("memory/helpers");
 
-const g_strSignature = DataKey.AsIdentifier(null, "55 8B EC 83 EC");
-const g_strSymbol = DataKey.AsIdentifier(null, "CreateInterface");
-const g_unAddressIdentifier = 0x1000n;
-const g_unReturnedAddressIdentifier = DataKey.AsIdentifier(null, g_unAddressIdentifier);
-if ((g_strSignature !== "\\x55\\x8B\\xEC\\x83\\xEC") || (g_strSymbol !== "CreateInterface") || (g_unReturnedAddressIdentifier !== g_unAddressIdentifier)) {
+const strSymbolName = "ExampleSymbol";
+const strSignature = DataKey.AsIdentifier(null, "10 2A 30");
+const strSymbol = DataKey.AsIdentifier(null, strSymbolName);
+const unAddressIdentifier = 0x1000n;
+const unReturnedAddressIdentifier = DataKey.AsIdentifier(null, unAddressIdentifier);
+
+if (
+	(strSignature !== "\\x10\\x2A\\x30")
+	|| (strSymbol !== strSymbolName)
+	|| (unReturnedAddressIdentifier !== unAddressIdentifier)
+) {
 	throw new Error("DataKey.AsIdentifier() did not preserve the identifier semantics.");
 }
 ```
 
 ### `DataKey.AsInt64`
 
-`DataKey.AsInt64(TypeManager, IntegerValue)` converts configuration metadata to a signed 64-bit BigInt. It accepts a BigInt, a safe integer Number, or a complete signed decimal or hexadecimal string with optional surrounding whitespace. It never truncates Number inputs. Malformed strings and other types throw a `TypeError`; unsafe or fractional Numbers and results outside `-2^63` through `2^63 - 1` throw a `RangeError`. This explicit metadata conversion does not permit Number addresses or Number values in native int64/uint64 APIs. The first argument retains the converter callback position used by `ParseData()`.
+`DataKey.AsInt64(TypeManager, IntegerValue)` returns configuration metadata as a signed 64-bit `bigint`. It accepts a `bigint`, a safe-integer `number`, or a decimal or hexadecimal integer string. String input may have surrounding whitespace and an optional leading `+` or `-`. Malformed strings and unsupported input types raise `TypeError`. Unsafe or fractional numbers and results outside the signed 64-bit range raise `RangeError`. Pass the returned `bigint` to a native helper that expects a signed 64-bit value.
 
 ```js
 const { DataKey } = require("memory/helpers");
 
-const g_unInt64MagnitudeBitCount = 63n;
-const g_unInt64SignBitValue = 1n << g_unInt64MagnitudeBitCount;
-const g_nMinimumInt64Value = DataKey.AsInt64(null, "-0x8000000000000000");
-const g_nMaximumInt64Value = DataKey.AsInt64(null, "0x7FFFFFFFFFFFFFFF");
-const g_nNegativeOffset = DataKey.AsInt64(null, " -0x20 ");
-if ((g_nMinimumInt64Value !== -g_unInt64SignBitValue) || (g_nMaximumInt64Value !== (g_unInt64SignBitValue - 1n)) || (g_nNegativeOffset !== -0x20n)) {
+const unInt64MagnitudeBitCount = 63n;
+const unInt64SignBitValue = 1n << unInt64MagnitudeBitCount;
+const nMinimumInt64Value = DataKey.AsInt64(null, "-0x8000000000000000");
+const nMaximumInt64Value = DataKey.AsInt64(null, "0x7FFFFFFFFFFFFFFF");
+const nNegativeOffset = DataKey.AsInt64(null, " -0x20 ");
+
+if (
+	(nMinimumInt64Value !== -unInt64SignBitValue)
+	|| (nMaximumInt64Value !== (unInt64SignBitValue - 1n))
+	|| (nNegativeOffset !== -0x20n)
+) {
 	throw new Error("DataKey.AsInt64() did not preserve signed 64-bit metadata.");
 }
 ```
 
 ### `DataKey.AsInteger`
 
-`DataKey.AsInteger(TypeManager, IntegerValue)` converts numbers, bigints, and signed decimal or hexadecimal strings (with surrounding whitespace allowed) to a safe integer. Number inputs are truncated toward zero; invalid types or strings throw a `TypeError`, and values outside the safe-integer range throw a `RangeError`.
+`DataKey.AsInteger(TypeManager, IntegerValue)` returns a safe-integer `number`. It truncates `number` inputs toward zero and converts in-range `bigint` values. It accepts decimal and hexadecimal strings with surrounding whitespace and an optional leading `+` or `-`. Invalid types or strings raise `TypeError`. A value that cannot be represented as a safe integer raises `RangeError`.
 
 ```js
 const { DataKey } = require("memory/helpers");
 
-const g_nHexadecimalValue = DataKey.AsInteger(null, "0x20");
-const g_nDecimalValue = DataKey.AsInteger(null, "12");
-const g_nTruncatedValue = DataKey.AsInteger(null, -7.75);
-if ((g_nHexadecimalValue !== 32) || (g_nDecimalValue !== 12) || (g_nTruncatedValue !== -7)) {
+const nHexadecimalValue = DataKey.AsInteger(null, "0x20");
+const nDecimalValue = DataKey.AsInteger(null, "12");
+const nTruncatedValue = DataKey.AsInteger(null, -7.75);
+if ((nHexadecimalValue !== 32) || (nDecimalValue !== 12) || (nTruncatedValue !== -7)) {
 	throw new Error("DataKey.AsInteger() did not convert external integer metadata.");
 }
 ```
 
 ### `DataKey.AsReturnType`
 
-`DataKey.AsReturnType(TypeManager, strReturnTypeName)` returns `"void"` for `undefined`. For non-empty strings, it preserves custom type names and accepts supported native type names without changing their spelling; it throws a `TypeError` for other values or empty strings.
+`DataKey.AsReturnType(TypeManager, strReturnTypeName)` returns `"void"` when the name is omitted or `undefined`. For a nonempty string, it returns the original spelling, validating known native storage types through `Type.NormalizeDataType()`. An empty string or any other value raises `TypeError`.
 
 ```js
 const { DataKey, Type } = require("memory/helpers");
 
-const g_strNativeType = DataKey.AsReturnType(null, Type.Address);
-const g_strCustomType = DataKey.AsReturnType(null, "PlayerInformation");
-const g_strNoReturnType = DataKey.AsReturnType(null, undefined);
-if ((g_strNativeType !== Type.Address) || (g_strCustomType !== "PlayerInformation") || (g_strNoReturnType !== "void")) {
+const strCustomTypeName = "PlayerInformation";
+const strNativeType = DataKey.AsReturnType(null, Type.Address);
+const strCustomType = DataKey.AsReturnType(null, strCustomTypeName);
+const strNoReturnType = DataKey.AsReturnType(null, undefined);
+if ((strNativeType !== Type.Address) || (strCustomType !== strCustomTypeName) || (strNoReturnType !== "void")) {
 	throw new Error("DataKey.AsReturnType() did not preserve the return-type semantics.");
 }
 ```
 
 ### `DataKey.AsString`
 
-`DataKey.AsString(TypeManager, ExternalValue)` converts an external configuration value to its string representation.
+`DataKey.AsString(TypeManager, ExternalValue)` returns `String(ExternalValue)`. For example, `64` becomes `"64"` and `null` becomes `"null"`. An object may run its own conversion code, and any exception from that conversion propagates.
 
 ```js
 const { DataKey } = require("memory/helpers");
 
-const g_strClassName = DataKey.AsString(null, "CBaseEntity");
-const g_strConfiguredSize = DataKey.AsString(null, 64);
-if ((g_strClassName !== "CBaseEntity") || (g_strConfiguredSize !== "64")) {
+const strClassName = DataKey.AsString(null, "CBaseEntity");
+const strConfiguredSize = DataKey.AsString(null, 64);
+if ((strClassName !== "CBaseEntity") || (strConfiguredSize !== "64")) {
 	throw new Error("DataKey.AsString() did not return the external string representation.");
 }
 ```
 
 ### `MemberFunction.Call`
 
-`MemberFunction.Call(...vecArgumentValues)` reads its editable ABI fields, validates the argument count, and preserves every recognized native argument type in a `{ Type, Value }` descriptor, including booleans, integers, and addresses. Signed and unsigned 64-bit integer values remain exact `bigint`s rather than being treated as untyped addresses. String-like arguments retain temporary-string marshaling; non-native/custom argument values retain their existing pass-through behavior. It converts custom address returns through `TypeManager`; custom return type names use `address` for the native call before conversion. This example calls the exported `CreateInterface` function with its `cdecl(string, address) -> address` ABI; the second argument is an optional return-code address.
+`MemberFunction.Call(...vecArgumentValues)` reads the current ABI metadata and invokes the native function synchronously. Supply exactly one value for each entry in `ArgumentTypes`. A count mismatch raises `RangeError`. Known native type names are canonicalized and passed in `{ Type, Value }` descriptors. Signed and unsigned 64-bit values retain their `bigint` representation. String-like argument types are marshaled as temporary native strings. Custom argument values pass through to the native call helper.
+
+For native return types, `Call()` returns the JavaScript result of the native call. For a custom return type, it requires `TypeManager.Convert()` and uses it to convert the returned native address. The caller must keep native addresses valid during the call. In the example, the `CreateInterface` export takes a string and a return-code address under `cdecl`. Passing `0n` as the second value omits the return-code output.
 
 ```js
 const { GetAllInterfaceNames, GetInterfaceRecord } = require("interfaces");
@@ -2851,45 +3010,51 @@ const { Convention } = require("memory");
 const { MemberFunction, Type } = require("memory/helpers");
 const { GetBinarySymbol } = require("memory/manager");
 
-const g_strInterfaceName = GetAllInterfaceNames().find((strCandidateInterfaceName) => strCandidateInterfaceName.startsWith("ServerGameDLL"));
-if (typeof g_strInterfaceName !== "string") {
+const strInterfaceName = GetAllInterfaceNames().find((strCandidateInterfaceName) => strCandidateInterfaceName.startsWith("ServerGameDLL"));
+if (typeof strInterfaceName !== "string") {
 	throw new Error("The current SDK does not expose a ServerGameDLL interface.");
 }
 
-const g_unCreateInterfaceAddress = GetBinarySymbol("server", "CreateInterface");
-const g_InterfaceRecord = GetInterfaceRecord(g_strInterfaceName);
+const unCreateInterfaceAddress = GetBinarySymbol("server", "CreateInterface");
+const InterfaceRecord = GetInterfaceRecord(strInterfaceName);
 
-if ((typeof g_unCreateInterfaceAddress !== "bigint") || (g_unCreateInterfaceAddress <= 0n)) {
+if ((typeof unCreateInterfaceAddress !== "bigint") || (unCreateInterfaceAddress <= 0n)) {
 	throw new Error("CreateInterface could not be resolved in the server binary.");
 }
 
-if ((g_InterfaceRecord === null) || !g_InterfaceRecord.Available || (g_InterfaceRecord.Name !== g_strInterfaceName) || (typeof g_InterfaceRecord.Address !== "bigint") || (g_InterfaceRecord.Address <= 0n)) {
-	throw new Error(`The ${g_strInterfaceName} registry record is invalid.`);
+if (
+	(InterfaceRecord === null)
+	|| !InterfaceRecord.Available
+	|| (InterfaceRecord.Name !== strInterfaceName)
+	|| (typeof InterfaceRecord.Address !== "bigint")
+	|| (InterfaceRecord.Address <= 0n)
+) {
+	throw new Error(`The ${strInterfaceName} registry record is invalid.`);
 }
 
-const g_unRegisteredInterfaceAddress = g_InterfaceRecord.Address;
-const g_CreateInterfaceFunction = new MemberFunction(null, Type.Address, g_unCreateInterfaceAddress, null, [Type.StringAddress, Type.Address], Convention.Cdecl);
-const g_unInterfaceAddress = g_CreateInterfaceFunction.Call(g_strInterfaceName, 0n);
-if (g_unInterfaceAddress !== g_unRegisteredInterfaceAddress) {
+const unRegisteredInterfaceAddress = InterfaceRecord.Address;
+const CreateInterfaceFunction = new MemberFunction(null, Type.Address, unCreateInterfaceAddress, null, [Type.StringAddress, Type.Address], Convention.Cdecl);
+const unInterfaceAddress = CreateInterfaceFunction.Call(strInterfaceName, 0n);
+if (unInterfaceAddress !== unRegisteredInterfaceAddress) {
 	throw new Error("MemberFunction.Call() returned the wrong ServerGameDLL address.");
 }
 ```
 
 ### `Type.IsNativeDataType`
 
-`Type.IsNativeDataType(strTypeName)` reports whether the module's frozen snapshot of the selected SourceJS runtime's `DATA_TYPE_SIZES` inventory contains that exact type name. Non-string values throw a `TypeError`.
+`Type.IsNativeDataType(strTypeName)` returns `true` for an exact own key of `TYPE_SIZES` and `false` for any other string. Non-string inputs raise `TypeError`.
 
 ```js
 const { Type } = require("memory/helpers");
 
-if (!Type.IsNativeDataType(Type.Address) || Type.IsNativeDataType("PlayerInformation")) {
+if ((Type.IsNativeDataType(Type.Address) !== true) || (Type.IsNativeDataType("PlayerInformation") !== false)) {
 	throw new Error("Type.IsNativeDataType() did not distinguish native and custom types.");
 }
 ```
 
 ### `Type.NormalizeDataType`
 
-`Type.NormalizeDataType(strTypeName)` requires a supported native data type name and returns that same spelling unchanged. Non-string or unsupported names throw a `TypeError`; the method does not coerce aliases or invent a fallback type.
+`Type.NormalizeDataType(strTypeName)` uses [`NormalizeDataType()`](#normalizedatatype) to validate an exact native storage type name and return it unchanged. Invalid inputs raise `TypeError`.
 
 ```js
 const { Type } = require("memory/helpers");
@@ -2901,14 +3066,14 @@ if (Type.NormalizeDataType(Type.UInt) !== Type.UInt) {
 
 ### `Type.GetDataTypeSize`
 
-`Type.GetDataTypeSize(strTypeName)` returns the selected architecture's native byte width for a supported storage type. Non-string or unsupported names throw a `TypeError`.
+`Type.GetDataTypeSize(strTypeName)` returns the positive byte size of a native storage type for the running build. It uses [`GetDataTypeSize()`](#getdatatypesize), which raises `TypeError` for an invalid type name.
 
 ```js
 const { Type } = require("memory/helpers");
 
-const g_unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
-const g_unAddressByteCount = Type.GetDataTypeSize(Type.Address);
-if ((g_unIntegerByteCount !== 4) || ![4, 8].includes(g_unAddressByteCount)) {
+const unIntegerByteCount = Type.GetDataTypeSize(Type.Int);
+const unAddressByteCount = Type.GetDataTypeSize(Type.Address);
+if ((unIntegerByteCount !== 4) || ![4, 8].includes(unAddressByteCount)) {
 	throw new Error("Type.GetDataTypeSize() returned an unsupported native width.");
 }
 ```

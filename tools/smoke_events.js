@@ -854,7 +854,7 @@ function VerifyRootDocumentationContracts(vecBlocks) {
 
 	const LegacyFixture = CreateNativeEvents();
 	const LegacyEvents = LoadEventPackage("events", { events: LegacyFixture.NativeEvents });
-	const strLegacyExport = vecBlocks[8].replace("Unload: g_UnloadPlugin", "UnloadPlugin: g_UnloadPlugin");
+	const strLegacyExport = vecBlocks[8].replace("Unload: UnloadPlugin", "UnloadPlugin");
 	g_Assert.equal(strLegacyExport === vecBlocks[8], false, "Negative lifecycle fixture must differ.");
 	ExecuteDocumentationBlock(strLegacyExport, 8, { events: LegacyEvents, loggers: CreateDocumentationLoggers() });
 	g_Assert.equal(LegacyFixture.GetCallbackCount(), 1, "Unrecognized lifecycle exports must not be invoked.");
@@ -1025,7 +1025,7 @@ function VerifyRootDocumentationContracts(vecBlocks) {
 	const nDefinitionEnd = strBindings.indexOf(`\n${DefinitionMatch[1]}}`, unDefinitionStart);
 	g_Assert.equal((nDefinitionEnd > unDefinitionStart) && ((nDefinitionEnd - unDefinitionStart) < unMaximumDefinitionCharacterCount), true, "The native payload definition must have bounded, matching-indent extraction.");
 	const strPayloadDefinition = strBindings.slice(unDefinitionStart, nDefinitionEnd);
-	g_Assert.equal(strPayloadDefinition.includes("if (strKey.find('\\0') != std::string::npos)"), true, "Native payload keys must reject embedded NUL before committing.");
+	g_Assert.equal(strPayloadDefinition.includes("if (strPayloadKey.find('\\0') != std::string::npos)"), true, "Native payload keys must reject embedded NUL before committing.");
 	g_Assert.match(strPayloadDefinition, /ThrowError\(pIsolate, kEmbeddedNullPayloadKeyError\)/);
 }
 

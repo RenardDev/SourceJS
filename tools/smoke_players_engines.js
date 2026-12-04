@@ -8,13 +8,11 @@ const g_Module = require("node:module");
 const g_Path = require("node:path");
 const g_VM = require("node:vm");
 
+const { ReadEngineDocumentation } = require("./fixtures/engine_documentation");
+
 const g_strRepositoryRootPath = g_Path.resolve(__dirname, "..");
 const g_strPackageRootPath = g_Path.join(g_strRepositoryRootPath, "packages", "sourcejs");
 const g_strPlayersEnginesDocumentationPath = g_Path.join(g_strRepositoryRootPath, "docs", "api", "players-engines.md");
-const g_strBMSDocumentationPath = g_Path.join(g_strRepositoryRootPath, "docs", "api", "players-engines-bms.md");
-const g_strCSGODocumentationPath = g_Path.join(g_strRepositoryRootPath, "docs", "api", "players-engines-csgo.md");
-const g_strL4D2DocumentationPath = g_Path.join(g_strRepositoryRootPath, "docs", "api", "players-engines-l4d2.md");
-const g_strOrangeBoxDocumentationPath = g_Path.join(g_strRepositoryRootPath, "docs", "api", "players-engines-orangebox.md");
 const g_strModuleBindingsPath = g_Path.join(g_strRepositoryRootPath, "src", "sourcejs", "modules", "ModuleBindings.cpp");
 const g_strRuntimePath = g_Path.join(g_strPackageRootPath, "internal", "runtime.js");
 const g_unDocumentationTimeoutMilliseconds = 1000;
@@ -154,11 +152,11 @@ function CreateNativeEngine(strBranch) {
 }
 
 const g_NativeModules = {
-	"players/engines": CreateNativeEngine("l4d2"),
-	"players/engines/bms": CreateNativeEngine("bms"),
-	"players/engines/csgo": CreateNativeEngine("csgo"),
-	"players/engines/l4d2": CreateNativeEngine("l4d2"),
-	"players/engines/orangebox": CreateNativeEngine("tf2"),
+	Engines: CreateNativeEngine("l4d2"),
+	BMS: CreateNativeEngine("bms"),
+	CSGO: CreateNativeEngine("csgo"),
+	L4D2: CreateNativeEngine("l4d2"),
+	OrangeBox: CreateNativeEngine("tf2"),
 };
 
 const g_ModuleLoadDescriptor = Object.getOwnPropertyDescriptor(g_Module, "_load");
@@ -179,15 +177,19 @@ function LoadEngineModules() {
 		},
 	});
 
-	const EngineModules = {
-		Engines: require(g_Path.join(g_strPackageRootPath, "players", "engines.js")),
-		BMS: require(g_Path.join(g_strPackageRootPath, "players", "engines", "bms.js")),
-		CSGO: require(g_Path.join(g_strPackageRootPath, "players", "engines", "csgo.js")),
-		L4D2: require(g_Path.join(g_strPackageRootPath, "players", "engines", "l4d2.js")),
-		OrangeBox: require(g_Path.join(g_strPackageRootPath, "players", "engines", "orangebox.js")),
-	};
-
-	RestoreEngineProperty(g_Module, "_load", g_ModuleLoadDescriptor);
+	const strModulePath = g_Path.join(g_strPackageRootPath, "players", "engines.js");
+	const EngineModules = {};
+	try {
+		for (const [strProfile, NativeModule] of Object.entries(g_NativeModules)) {
+			Object.defineProperty(globalThis, "sourcejs", { configurable: true, enumerable: g_SourceJSDescriptor?.enumerable ?? true, writable: true, value: { "players/engines": NativeModule } });
+			delete require.cache[strModulePath];
+			EngineModules[strProfile] = require(strModulePath);
+			g_Assert.equal(EngineModules[strProfile], NativeModule, "the shared facade preserves native identity for " + strProfile);
+		}
+	} finally {
+		RestoreEngineProperty(g_Module, "_load", g_ModuleLoadDescriptor);
+		RestoreEngineProperty(globalThis, "sourcejs", g_SourceJSDescriptor);
+	}
 
 	return EngineModules;
 }
@@ -197,8 +199,6 @@ let g_Failure = null;
 
 try {
 	PurgePackageCache();
-	Object.defineProperty(globalThis, "sourcejs", { configurable: true, enumerable: g_SourceJSDescriptor?.enumerable ?? true, writable: true, value: g_NativeModules });
-
 	const g_EngineModules = LoadEngineModules();
 	const g_Engines = g_EngineModules.Engines;
 	const g_BMS = g_EngineModules.BMS;
@@ -206,11 +206,6 @@ try {
 	const g_L4D2 = g_EngineModules.L4D2;
 	const g_OrangeBox = g_EngineModules.OrangeBox;
 
-	g_Assert.ok(g_Engines === g_NativeModules["players/engines"], "players/engines must expose the exact native object.");
-	g_Assert.ok(g_BMS === g_NativeModules["players/engines/bms"], "BMS module must expose its exact native object.");
-	g_Assert.ok(g_CSGO === g_NativeModules["players/engines/csgo"], "CSGO module must expose its exact native object.");
-	g_Assert.ok(g_L4D2 === g_NativeModules["players/engines/l4d2"], "L4D2 module must expose its exact native object.");
-	g_Assert.ok(g_OrangeBox === g_NativeModules["players/engines/orangebox"], "OrangeBox module must expose its exact native object.");
 	g_Assert.deepEqual(Object.keys(g_Engines).sort(), ["Branch", "GiveNamedItem", "GiveNamedItemIndex"], "players/engines exact exports");
 
 	g_Assert.equal(g_CSGO.GiveNamedItemIndex(2, "weapon_ak47", 3, false), 40, "CSGO direct SDK result");
@@ -229,7 +224,7 @@ try {
 	const g_strObsoleteMemoryPath = g_Path.join(g_strPackageRootPath, "players", "engines", "_memory.js");
 	g_Assert.ok(!g_FileSystem.existsSync(g_strObsoleteMemoryPath), "players/engines/_memory must not recreate SDK ABI in JavaScript.");
 
-	const g_strDocumentation = g_FileSystem.readFileSync(g_strPlayersEnginesDocumentationPath, "utf8");
+	const g_strDocumentation = ReadEngineDocumentation(g_strPlayersEnginesDocumentationPath);
 	const g_vecCodeBlocks = [...g_strDocumentation.matchAll(/```js\r?\n([\s\S]*?)```/g)].map((vecMatch) => vecMatch[1]);
 
 	const g_mapCommandRegistrations = new Map();
@@ -888,7 +883,7 @@ try {
 
 				const RequireModule = (strName) => {
 					switch (strName) {
-						case "players/engines/bms":
+						case "players/engines":
 							return NativeModule;
 
 						case "weapons/entity":
@@ -956,9 +951,9 @@ try {
 
 				const ModuleRecord = { exports: {} };
 				const strLabel = `BMSContract-${unCodeBlockIndex}-${strScenario}`;
-				const Callback = g_VM.compileFunction(vecCodeBlocks[unCodeBlockIndex], ["require", "module", "exports"], { filename: `${g_strBMSDocumentationPath}:${strLabel}` });
-				const Execute = () => RunDocumentationFunction(Callback, undefined, [RequireModule, ModuleRecord, ModuleRecord.exports], strLabel + ":Initialize", g_strBMSDocumentationPath);
-				const Unload = () => RunDocumentationFunction(() => Reflect.apply(RequirePlayersEngineDocumentationUnload(ModuleRecord.exports, true), undefined, []), undefined, [], strLabel + ":Unload", g_strBMSDocumentationPath);
+				const Callback = g_VM.compileFunction(vecCodeBlocks[unCodeBlockIndex], ["require", "module", "exports"], { filename: `${g_strPlayersEnginesDocumentationPath}:${strLabel}` });
+				const Execute = () => RunDocumentationFunction(Callback, undefined, [RequireModule, ModuleRecord, ModuleRecord.exports], strLabel + ":Initialize", g_strPlayersEnginesDocumentationPath);
+				const Unload = () => RunDocumentationFunction(() => Reflect.apply(RequirePlayersEngineDocumentationUnload(ModuleRecord.exports, true), undefined, []), undefined, [], strLabel + ":Unload", g_strPlayersEnginesDocumentationPath);
 				if ((strScenario === "WRONGBRANCH") || (strScenario.startsWith("MISSING") && (unCodeBlockIndex === BMSDocumentationBlocks.Import)) || strScenario.startsWith("REGISTER")) {
 					g_Assert.throws(Execute, (ErrorValue) => (strScenario === "REGISTERERROR") ? ErrorValue === OriginalError : /invalid native surface|Expected the bms|Unable to register/.test(ErrorValue.message));
 					g_Assert.equal(State.NativeCalls, 0);
@@ -1001,7 +996,7 @@ try {
 					}
 
 					return ModuleRecord.exports.GiveCrowbar(Command);
-				}, undefined, [], strLabel + ":Action", g_strBMSDocumentationPath);
+				}, undefined, [], strLabel + ":Action", g_strPlayersEnginesDocumentationPath);
 				if ([
 					"NATIVEERROR",
 					"NATIVENULL",
@@ -1087,11 +1082,11 @@ try {
 			}
 		}
 
-		process.stdout.write("players/engines/bms documentation: " + unScenarioCount + " branch, sentinel, original-error, one-read, logging, and command-cleanup scenarios passed; SDK calls mocked.\n");
+		process.stdout.write("players/engines documentation: " + unScenarioCount + " branch, sentinel, original-error, one-read, logging, and command-cleanup scenarios passed; SDK calls mocked.\n");
 	}
 
 	const g_unBMSDocumentationBlockCount = 5;
-	const g_strBMSDocumentation = g_FileSystem.readFileSync(g_strBMSDocumentationPath, "utf8");
+	const g_strBMSDocumentation = ReadEngineDocumentation(g_strPlayersEnginesDocumentationPath, "BMS");
 	CheckBMSDocumentationFailures(g_strBMSDocumentation);
 
 	const g_vecBMSCodeBlocks = [...g_strBMSDocumentation.matchAll(/```js\r?\n([\s\S]*?)```/g)].map((vecMatch) => vecMatch[1]);
@@ -1155,7 +1150,7 @@ try {
 			};
 		}
 
-		if (strModuleName === "players/engines/bms") {
+		if (strModuleName === "players/engines") {
 			return g_BMS;
 		}
 
@@ -1172,22 +1167,22 @@ try {
 		throw new Error(`unexpected BMS documentation module ${strModuleName}`);
 	}
 
-	g_Assert.equal(g_vecBMSCodeBlocks.length, g_unBMSDocumentationBlockCount, "players/engines/bms documentation workflow count");
-	g_Assert.ok(!g_strBMSDocumentation.includes("Generated by"), "players/engines/bms documentation must be maintained by hand.");
-	g_Assert.ok(g_strBMSDocumentation.includes("CBasePlayer::GiveNamedItem()"), "players/engines/bms documentation must name the direct SDK operation.");
-	g_Assert.doesNotMatch(g_strBMSDocumentation, /\bconsole\s*\./, "players/engines/bms documentation must not depend on console output.");
-	g_Assert.match(g_vecBMSCodeBlocks[0], /const \{\s*GiveNamedItem,\s*GiveNamedItemIndex,\s*Branch,\s*\} = require\("players\/engines\/bms"\);/, "players/engines/bms documentation must import every exact export directly.");
+	g_Assert.equal(g_vecBMSCodeBlocks.length, g_unBMSDocumentationBlockCount, "players/engines documentation workflow count");
+	g_Assert.ok(!g_strBMSDocumentation.includes("Generated by"), "players/engines documentation must be maintained by hand.");
+	g_Assert.ok(g_strBMSDocumentation.includes("CBasePlayer::GiveNamedItem()"), "players/engines documentation must name the direct SDK operation.");
+	g_Assert.doesNotMatch(g_strBMSDocumentation, /\bconsole\s*\./, "players/engines documentation must not depend on console output.");
+	g_Assert.match(g_vecBMSCodeBlocks[0], /const \{\s*GiveNamedItem,\s*GiveNamedItemIndex,\s*Branch,\s*\} = require\("players\/engines"\);/, "players/engines documentation must import every exact export directly.");
 
 	for (const strSectionName of g_vecBMSRequiredSections) {
 		const strAnchor = strSectionName.toLowerCase().replace(/ /g, "-");
-		g_Assert.ok(g_strBMSDocumentation.includes(`- [${strSectionName}](#${strAnchor})`), `players/engines/bms contents must link ${strSectionName}.`);
-		g_Assert.ok(g_strBMSDocumentation.includes(`## ${strSectionName}`), `players/engines/bms documentation must contain ${strSectionName}.`);
+		g_Assert.ok(g_strBMSDocumentation.includes(`- [${strSectionName}](#bms-${strAnchor})`), `players/engines contents must link ${strSectionName}.`);
+		g_Assert.ok(g_strBMSDocumentation.includes(`#### BMS: ${strSectionName}`), `players/engines documentation must contain ${strSectionName}.`);
 	}
 
 	for (let unIndex = 0; unIndex < g_vecBMSCodeBlocks.length; ++unIndex) {
 		RunDocumentationFunction(() => {
 			const ModuleRecord = { exports: {} };
-			const Callback = g_VM.compileFunction(g_vecBMSCodeBlocks[unIndex], ["require", "module", "exports"], { filename: `${g_strBMSDocumentationPath}:Root-${unIndex + 1}` });
+			const Callback = g_VM.compileFunction(g_vecBMSCodeBlocks[unIndex], ["require", "module", "exports"], { filename: `${g_strPlayersEnginesDocumentationPath}:Root-${unIndex + 1}` });
 			const unNativeCallCountBefore = g_BMS.NativeCalls.length;
 
 			Callback(RequireBMSDocumentationModule, ModuleRecord, ModuleRecord.exports);
@@ -1212,7 +1207,7 @@ try {
 				let FailureExampleError = null;
 
 				function RequireCreationFailureModule(strModuleName) {
-					if (strModuleName === "players/engines/bms") {
+					if (strModuleName === "players/engines") {
 						return {
 							...g_BMS,
 
@@ -1258,7 +1253,7 @@ try {
 					Reflect.apply(Unload, ModuleRecord.exports, []);
 				}
 			}
-		}, undefined, [], `Root-${unIndex + 1}`, g_strBMSDocumentationPath);
+		}, undefined, [], `Root-${unIndex + 1}`, g_strPlayersEnginesDocumentationPath);
 	}
 
 	g_Assert.equal(g_mapBMSCommandRegistrations.size, 0, "documented BMS client command cleanup");
@@ -1275,12 +1270,12 @@ try {
 			continue;
 		}
 
-		const strTargetPath = g_Path.resolve(g_Path.dirname(g_strBMSDocumentationPath), strTarget.split("#", 1)[0]);
-		g_Assert.ok(g_FileSystem.existsSync(strTargetPath), `players/engines/bms documentation link must exist: ${strTarget}`);
+		const strTargetPath = g_Path.resolve(g_Path.dirname(g_strPlayersEnginesDocumentationPath), strTarget.split("#", 1)[0]);
+		g_Assert.ok(g_FileSystem.existsSync(strTargetPath), `players/engines documentation link must exist: ${strTarget}`);
 	}
 
 	const g_unCSGODocumentationBlockCount = 6;
-	const g_strCSGODocumentation = g_FileSystem.readFileSync(g_strCSGODocumentationPath, "utf8");
+	const g_strCSGODocumentation = ReadEngineDocumentation(g_strPlayersEnginesDocumentationPath, "CS:GO");
 	const g_vecCSGOCodeBlocks = [...g_strCSGODocumentation.matchAll(/```js\r?\n([\s\S]*?)```/g)].map((vecMatch) => vecMatch[1]);
 
 	const g_mapCSGOCommandRegistrations = new Map();
@@ -1343,7 +1338,7 @@ try {
 			};
 		}
 
-		if (strModuleName === "players/engines/csgo") {
+		if (strModuleName === "players/engines") {
 			return g_CSGO;
 		}
 
@@ -1540,7 +1535,7 @@ try {
 				const WeaponView = { Index: (strCase === "WRONGWRAPPER") ? 41 : 40 };
 
 				const Modules = {
-					"players/engines/csgo": NativeModule,
+					"players/engines": NativeModule,
 					"commands": { CommandReturn },
 					"commands/server": {
 						RegisterCommand(strName, Callback) {
@@ -1613,7 +1608,7 @@ try {
 				let Result = null;
 
 				try {
-					const Callback = g_VM.compileFunction(vecCodeBlocks[Scenario.Block], ["require", "module", "exports"], { filename: g_strCSGODocumentationPath + ":" + strLabel });
+					const Callback = g_VM.compileFunction(vecCodeBlocks[Scenario.Block], ["require", "module", "exports"], { filename: g_strPlayersEnginesDocumentationPath + ":" + strLabel });
 					Callback((strName) => Modules[strName], ModuleRecord, ModuleRecord.exports);
 					g_Assert.equal(vecCalls.length, 0, `${strLabel} does not mutate at load`);
 
@@ -1736,7 +1731,7 @@ try {
 
 					g_Assert.equal(mapRegistrations.size, 0, `${strLabel} cleanup completed`);
 				}
-			}, undefined, [], `CSGOContract-${Scenario.Block}-${Scenario.Case}`, g_strCSGODocumentationPath);
+			}, undefined, [], `CSGOContract-${Scenario.Block}-${Scenario.Case}`, g_strPlayersEnginesDocumentationPath);
 		}
 
 		console.log(`CSGO documentation failure scenarios passed: ${vecScenarios.length}.`);
@@ -1744,22 +1739,22 @@ try {
 
 	CheckCSGODocumentationFailures(g_strCSGODocumentation);
 
-	g_Assert.equal(g_vecCSGOCodeBlocks.length, g_unCSGODocumentationBlockCount, "players/engines/csgo documentation workflow count");
-	g_Assert.ok(!g_strCSGODocumentation.includes("Generated by"), "players/engines/csgo documentation must be maintained by hand.");
-	g_Assert.ok(g_strCSGODocumentation.includes("CBasePlayer::GiveNamedItem()"), "players/engines/csgo documentation must name the direct SDK operation.");
-	g_Assert.doesNotMatch(g_strCSGODocumentation, /\bconsole\s*\./, "players/engines/csgo documentation must not depend on console output.");
-	g_Assert.match(g_vecCSGOCodeBlocks[0], /const \{[\s\S]*?GiveNamedItem,[\s\S]*?GiveNamedItemIndex,[\s\S]*?Branch,[\s\S]*?\} = require\("players\/engines\/csgo"\);/, "players/engines/csgo documentation must import every exact export.");
+	g_Assert.equal(g_vecCSGOCodeBlocks.length, g_unCSGODocumentationBlockCount, "players/engines documentation workflow count");
+	g_Assert.ok(!g_strCSGODocumentation.includes("Generated by"), "players/engines documentation must be maintained by hand.");
+	g_Assert.ok(g_strCSGODocumentation.includes("CBasePlayer::GiveNamedItem()"), "players/engines documentation must name the direct SDK operation.");
+	g_Assert.doesNotMatch(g_strCSGODocumentation, /\bconsole\s*\./, "players/engines documentation must not depend on console output.");
+	g_Assert.match(g_vecCSGOCodeBlocks[0], /const \{[\s\S]*?GiveNamedItem,[\s\S]*?GiveNamedItemIndex,[\s\S]*?Branch,[\s\S]*?\} = require\("players\/engines"\);/, "players/engines documentation must import every exact export.");
 
 	for (const strSectionName of g_vecCSGORequiredSections) {
 		const strAnchor = strSectionName.toLowerCase().replace(/ /g, "-");
-		g_Assert.ok(g_strCSGODocumentation.includes(`- [${strSectionName}](#${strAnchor})`), `players/engines/csgo contents must link ${strSectionName}.`);
-		g_Assert.ok(g_strCSGODocumentation.includes(`## ${strSectionName}`), `players/engines/csgo documentation must contain ${strSectionName}.`);
+		g_Assert.ok(g_strCSGODocumentation.includes(`- [${strSectionName}](#csgo-${strAnchor})`), `players/engines contents must link ${strSectionName}.`);
+		g_Assert.ok(g_strCSGODocumentation.includes(`#### CS:GO: ${strSectionName}`), `players/engines documentation must contain ${strSectionName}.`);
 	}
 
 	for (let unIndex = 0; unIndex < g_vecCSGOCodeBlocks.length; ++unIndex) {
 		RunDocumentationFunction(() => {
 			const ModuleRecord = { exports: {} };
-			const Callback = g_VM.compileFunction(g_vecCSGOCodeBlocks[unIndex], ["require", "module", "exports"], { filename: `${g_strCSGODocumentationPath}:Root-${unIndex + 1}` });
+			const Callback = g_VM.compileFunction(g_vecCSGOCodeBlocks[unIndex], ["require", "module", "exports"], { filename: `${g_strPlayersEnginesDocumentationPath}:Root-${unIndex + 1}` });
 			const unNativeCallCountBefore = g_CSGO.NativeCalls.length;
 
 			Callback(RequireCSGODocumentationModule, ModuleRecord, ModuleRecord.exports);
@@ -1784,7 +1779,7 @@ try {
 					Reflect.apply(Unload, ModuleRecord.exports, []);
 				}
 			}
-		}, undefined, [], `Root-${unIndex + 1}`, g_strCSGODocumentationPath);
+		}, undefined, [], `Root-${unIndex + 1}`, g_strPlayersEnginesDocumentationPath);
 	}
 
 	g_Assert.equal(g_mapCSGOCommandRegistrations.size, 0, "documented CSGO server command cleanup");
@@ -1804,12 +1799,12 @@ try {
 			continue;
 		}
 
-		const strTargetPath = g_Path.resolve(g_Path.dirname(g_strCSGODocumentationPath), strTarget.split("#", 1)[0]);
-		g_Assert.ok(g_FileSystem.existsSync(strTargetPath), `players/engines/csgo documentation link must exist: ${strTarget}`);
+		const strTargetPath = g_Path.resolve(g_Path.dirname(g_strPlayersEnginesDocumentationPath), strTarget.split("#", 1)[0]);
+		g_Assert.ok(g_FileSystem.existsSync(strTargetPath), `players/engines documentation link must exist: ${strTarget}`);
 	}
 
 	const g_unL4D2DocumentationBlockCount = 6;
-	const g_strL4D2Documentation = g_FileSystem.readFileSync(g_strL4D2DocumentationPath, "utf8");
+	const g_strL4D2Documentation = ReadEngineDocumentation(g_strPlayersEnginesDocumentationPath, "L4D2");
 	const g_vecL4D2CodeBlocks = [...g_strL4D2Documentation.matchAll(/```js\r?\n([\s\S]*?)```/g)].map((vecMatch) => vecMatch[1]);
 
 	const g_mapL4D2CommandRegistrations = new Map();
@@ -1872,7 +1867,7 @@ try {
 			};
 		}
 
-		if (strModuleName === "players/engines/l4d2") {
+		if (strModuleName === "players/engines") {
 			return g_L4D2;
 		}
 
@@ -2057,7 +2052,7 @@ try {
 				};
 
 				const Modules = {
-					"players/engines/l4d2": NativeModule,
+					"players/engines": NativeModule,
 					"commands": { CommandReturn: { Continue: 0, Handled: 1, Block: 1 } },
 					"commands/client": {
 						RegisterCommand(strName, Callback) {
@@ -2128,7 +2123,7 @@ try {
 				let bThrew = false;
 
 				try {
-					const Callback = g_VM.compileFunction(vecCodeBlocks[Scenario.Block], ["require", "module", "exports"], { filename: g_strL4D2DocumentationPath + ":" + strLabel });
+					const Callback = g_VM.compileFunction(vecCodeBlocks[Scenario.Block], ["require", "module", "exports"], { filename: g_strPlayersEnginesDocumentationPath + ":" + strLabel });
 					Callback((strName) => Modules[strName], ModuleRecord, ModuleRecord.exports);
 					g_Assert.equal(vecCalls.length, 0, `${strLabel} no SDK mutation at load`);
 
@@ -2199,7 +2194,7 @@ try {
 
 					g_Assert.equal(mapRegistrations.size, 0, `${strLabel} cleanup complete`);
 				}
-			}, undefined, [], `L4D2Contract-${Scenario.Block}-${Scenario.Case}`, g_strL4D2DocumentationPath);
+			}, undefined, [], `L4D2Contract-${Scenario.Block}-${Scenario.Case}`, g_strPlayersEnginesDocumentationPath);
 		}
 
 		console.log(`L4D2 documentation failure scenarios passed: ${vecScenarios.length}; SDK calls mocked.`);
@@ -2207,22 +2202,22 @@ try {
 
 	CheckL4D2DocumentationFailures(g_strL4D2Documentation);
 
-	g_Assert.equal(g_vecL4D2CodeBlocks.length, g_unL4D2DocumentationBlockCount, "players/engines/l4d2 documentation workflow count");
-	g_Assert.ok(!g_strL4D2Documentation.includes("Generated by"), "players/engines/l4d2 documentation must be maintained by hand.");
-	g_Assert.ok(g_strL4D2Documentation.includes("CBasePlayer::GiveNamedItem()"), "players/engines/l4d2 documentation must name the direct SDK operation.");
-	g_Assert.doesNotMatch(g_strL4D2Documentation, /\bconsole\s*\./, "players/engines/l4d2 documentation must not depend on console output.");
-	g_Assert.match(g_vecL4D2CodeBlocks[0], /const \{[\s\S]*?GiveNamedItem,[\s\S]*?GiveNamedItemIndex,[\s\S]*?Branch,[\s\S]*?\} = require\("players\/engines\/l4d2"\);/, "players/engines/l4d2 documentation must import every exact export.");
+	g_Assert.equal(g_vecL4D2CodeBlocks.length, g_unL4D2DocumentationBlockCount, "players/engines documentation workflow count");
+	g_Assert.ok(!g_strL4D2Documentation.includes("Generated by"), "players/engines documentation must be maintained by hand.");
+	g_Assert.ok(g_strL4D2Documentation.includes("CBasePlayer::GiveNamedItem()"), "players/engines documentation must name the direct SDK operation.");
+	g_Assert.doesNotMatch(g_strL4D2Documentation, /\bconsole\s*\./, "players/engines documentation must not depend on console output.");
+	g_Assert.match(g_vecL4D2CodeBlocks[0], /const \{[\s\S]*?GiveNamedItem,[\s\S]*?GiveNamedItemIndex,[\s\S]*?Branch,[\s\S]*?\} = require\("players\/engines"\);/, "players/engines documentation must import every exact export.");
 
 	for (const strSectionName of g_vecL4D2RequiredSections) {
 		const strAnchor = strSectionName.toLowerCase().replace(/ /g, "-");
-		g_Assert.ok(g_strL4D2Documentation.includes(`- [${strSectionName}](#${strAnchor})`), `players/engines/l4d2 contents must link ${strSectionName}.`);
-		g_Assert.ok(g_strL4D2Documentation.includes(`## ${strSectionName}`), `players/engines/l4d2 documentation must contain ${strSectionName}.`);
+		g_Assert.ok(g_strL4D2Documentation.includes(`- [${strSectionName}](#l4d2-${strAnchor})`), `players/engines contents must link ${strSectionName}.`);
+		g_Assert.ok(g_strL4D2Documentation.includes(`#### L4D2: ${strSectionName}`), `players/engines documentation must contain ${strSectionName}.`);
 	}
 
 	for (let unIndex = 0; unIndex < g_vecL4D2CodeBlocks.length; ++unIndex) {
 		RunDocumentationFunction(() => {
 			const ModuleRecord = { exports: {} };
-			const Callback = g_VM.compileFunction(g_vecL4D2CodeBlocks[unIndex], ["require", "module", "exports"], { filename: `${g_strL4D2DocumentationPath}:Root-${unIndex + 1}` });
+			const Callback = g_VM.compileFunction(g_vecL4D2CodeBlocks[unIndex], ["require", "module", "exports"], { filename: `${g_strPlayersEnginesDocumentationPath}:Root-${unIndex + 1}` });
 			const unNativeCallCountBefore = g_L4D2.NativeCalls.length;
 
 			Callback(RequireL4D2DocumentationModule, ModuleRecord, ModuleRecord.exports);
@@ -2247,7 +2242,7 @@ try {
 					Reflect.apply(Unload, ModuleRecord.exports, []);
 				}
 			}
-		}, undefined, [], `Root-${unIndex + 1}`, g_strL4D2DocumentationPath);
+		}, undefined, [], `Root-${unIndex + 1}`, g_strPlayersEnginesDocumentationPath);
 	}
 
 	g_Assert.equal(g_mapL4D2CommandRegistrations.size, 0, "documented L4D2 client command cleanup");
@@ -2267,12 +2262,12 @@ try {
 			continue;
 		}
 
-		const strTargetPath = g_Path.resolve(g_Path.dirname(g_strL4D2DocumentationPath), strTarget.split("#", 1)[0]);
-		g_Assert.ok(g_FileSystem.existsSync(strTargetPath), `players/engines/l4d2 documentation link must exist: ${strTarget}`);
+		const strTargetPath = g_Path.resolve(g_Path.dirname(g_strPlayersEnginesDocumentationPath), strTarget.split("#", 1)[0]);
+		g_Assert.ok(g_FileSystem.existsSync(strTargetPath), `players/engines documentation link must exist: ${strTarget}`);
 	}
 
 	const g_unOrangeBoxDocumentationBlockCount = 6;
-	const g_strOrangeBoxDocumentation = g_FileSystem.readFileSync(g_strOrangeBoxDocumentationPath, "utf8");
+	const g_strOrangeBoxDocumentation = ReadEngineDocumentation(g_strPlayersEnginesDocumentationPath, "OrangeBox");
 	const g_vecOrangeBoxCodeBlocks = [...g_strOrangeBoxDocumentation.matchAll(/```js\r?\n([\s\S]*?)```/g)].map((vecMatch) => vecMatch[1]);
 
 	const g_mapOrangeBoxCommandRegistrations = new Map();
@@ -2353,7 +2348,7 @@ try {
 			};
 		}
 
-		if (strModuleName === "players/engines/orangebox") {
+		if (strModuleName === "players/engines") {
 			return g_OrangeBox;
 		}
 
@@ -2538,7 +2533,7 @@ try {
 				};
 
 				const Modules = {
-					"players/engines/orangebox": NativeModule,
+					"players/engines": NativeModule,
 					"players/bots": {
 						GetHumanPlayers() {
 							return (strCase === "BADROSTER") ? null : vecPlayers;
@@ -2601,7 +2596,7 @@ try {
 				let bThrew = false;
 
 				try {
-					const Callback = g_VM.compileFunction(vecCodeBlocks[Scenario.Block], ["require", "module", "exports"], { filename: g_strOrangeBoxDocumentationPath + ":" + strLabel });
+					const Callback = g_VM.compileFunction(vecCodeBlocks[Scenario.Block], ["require", "module", "exports"], { filename: g_strPlayersEnginesDocumentationPath + ":" + strLabel });
 					Callback((strName) => Modules[strName], ModuleRecord, ModuleRecord.exports);
 					g_Assert.equal(vecCalls.length, 0, strLabel + " no SDK effects at load");
 
@@ -2705,7 +2700,7 @@ try {
 
 					g_Assert.equal(mapRegistrations.size, 0, strLabel + " cleanup complete");
 				}
-			}, undefined, [], `OrangeBoxContract-${Scenario.Block}-${Scenario.Branch}-${Scenario.Case}`, g_strOrangeBoxDocumentationPath);
+			}, undefined, [], `OrangeBoxContract-${Scenario.Block}-${Scenario.Branch}-${Scenario.Case}`, g_strPlayersEnginesDocumentationPath);
 		}
 
 		console.log("OrangeBox documentation scenarios passed: " + vecScenarios.length + "; seven branch profiles, SDK calls mocked.");
@@ -2713,23 +2708,23 @@ try {
 
 	CheckOrangeBoxDocumentationFailures(g_strOrangeBoxDocumentation);
 
-	g_Assert.equal(g_vecOrangeBoxCodeBlocks.length, g_unOrangeBoxDocumentationBlockCount, "players/engines/orangebox documentation workflow count");
-	g_Assert.ok(!g_strOrangeBoxDocumentation.includes("Generated by"), "players/engines/orangebox documentation must be maintained by hand.");
-	g_Assert.ok(g_strOrangeBoxDocumentation.includes("CBasePlayer::GiveNamedItem()"), "players/engines/orangebox documentation must name the direct SDK operation.");
-	g_Assert.ok(g_strOrangeBoxDocumentation.includes("css`, `dods`, `gmod`, `hl2dm`, `orangebox`, `sdk2013` and `tf2"), "players/engines/orangebox documentation must name every selected family branch.");
-	g_Assert.doesNotMatch(g_strOrangeBoxDocumentation, /\bconsole\s*\./, "players/engines/orangebox documentation must not depend on console output.");
-	g_Assert.match(g_vecOrangeBoxCodeBlocks[0], /const \{[\s\S]*?GiveNamedItem,[\s\S]*?GiveNamedItemIndex,[\s\S]*?Branch,[\s\S]*?\} = require\("players\/engines\/orangebox"\);/, "players/engines/orangebox documentation must import every exact export.");
+	g_Assert.equal(g_vecOrangeBoxCodeBlocks.length, g_unOrangeBoxDocumentationBlockCount, "players/engines documentation workflow count");
+	g_Assert.ok(!g_strOrangeBoxDocumentation.includes("Generated by"), "players/engines documentation must be maintained by hand.");
+	g_Assert.ok(g_strOrangeBoxDocumentation.includes("CBasePlayer::GiveNamedItem()"), "players/engines documentation must name the direct SDK operation.");
+	g_Assert.ok(g_strOrangeBoxDocumentation.includes("css`, `dods`, `gmod`, `hl2dm`, `orangebox`, `sdk2013` and `tf2"), "players/engines documentation must name every selected family branch.");
+	g_Assert.doesNotMatch(g_strOrangeBoxDocumentation, /\bconsole\s*\./, "players/engines documentation must not depend on console output.");
+	g_Assert.match(g_vecOrangeBoxCodeBlocks[0], /const \{[\s\S]*?GiveNamedItem,[\s\S]*?GiveNamedItemIndex,[\s\S]*?Branch,[\s\S]*?\} = require\("players\/engines"\);/, "players/engines documentation must import every exact export.");
 
 	for (const strSectionName of g_vecOrangeBoxRequiredSections) {
 		const strAnchor = strSectionName.toLowerCase().replace(/ /g, "-");
-		g_Assert.ok(g_strOrangeBoxDocumentation.includes(`- [${strSectionName}](#${strAnchor})`), `players/engines/orangebox contents must link ${strSectionName}.`);
-		g_Assert.ok(g_strOrangeBoxDocumentation.includes(`## ${strSectionName}`), `players/engines/orangebox documentation must contain ${strSectionName}.`);
+		g_Assert.ok(g_strOrangeBoxDocumentation.includes(`- [${strSectionName}](#orangebox-${strAnchor})`), `players/engines contents must link ${strSectionName}.`);
+		g_Assert.ok(g_strOrangeBoxDocumentation.includes(`#### OrangeBox: ${strSectionName}`), `players/engines documentation must contain ${strSectionName}.`);
 	}
 
 	for (let unIndex = 0; unIndex < g_vecOrangeBoxCodeBlocks.length; ++unIndex) {
 		RunDocumentationFunction(() => {
 			const ModuleRecord = { exports: {} };
-			const Callback = g_VM.compileFunction(g_vecOrangeBoxCodeBlocks[unIndex], ["require", "module", "exports"], { filename: `${g_strOrangeBoxDocumentationPath}:Root-${unIndex + 1}` });
+			const Callback = g_VM.compileFunction(g_vecOrangeBoxCodeBlocks[unIndex], ["require", "module", "exports"], { filename: `${g_strPlayersEnginesDocumentationPath}:Root-${unIndex + 1}` });
 			const unNativeCallCountBefore = g_OrangeBox.NativeCalls.length;
 
 			Callback(RequireOrangeBoxDocumentationModule, ModuleRecord, ModuleRecord.exports);
@@ -2755,7 +2750,7 @@ try {
 					Reflect.apply(Unload, ModuleRecord.exports, []);
 				}
 			}
-		}, undefined, [], `Root-${unIndex + 1}`, g_strOrangeBoxDocumentationPath);
+		}, undefined, [], `Root-${unIndex + 1}`, g_strPlayersEnginesDocumentationPath);
 	}
 
 	g_Assert.equal(g_mapOrangeBoxCommandRegistrations.size, 0, "documented OrangeBox server command cleanup");
@@ -2774,8 +2769,8 @@ try {
 			continue;
 		}
 
-		const strTargetPath = g_Path.resolve(g_Path.dirname(g_strOrangeBoxDocumentationPath), strTarget.split("#", 1)[0]);
-		g_Assert.ok(g_FileSystem.existsSync(strTargetPath), `players/engines/orangebox documentation link must exist: ${strTarget}`);
+		const strTargetPath = g_Path.resolve(g_Path.dirname(g_strPlayersEnginesDocumentationPath), strTarget.split("#", 1)[0]);
+		g_Assert.ok(g_FileSystem.existsSync(strTargetPath), `players/engines documentation link must exist: ${strTarget}`);
 	}
 
 	const g_strModuleBindings = g_FileSystem.readFileSync(g_strModuleBindingsPath, "utf8");
@@ -2783,10 +2778,7 @@ try {
 	g_Assert.ok(g_strModuleBindings.includes("return pPlayer->GiveNamedItem(strItem.c_str(), nSubtype, bRemoveIfNotCarried);"), "players/engines must call the CSGO Source SDK declaration directly.");
 	g_Assert.ok(g_strModuleBindings.includes('SetRecordFunction(pIsolate, LocalContext, LocalPlayerEngineModule, "GiveNamedItem", GiveNamedItemCallback, LocalRuntimeData)'), "players/engines native own-function installation with runtime data");
 	g_Assert.ok(g_strModuleBindings.includes('SetRecordFunction(pIsolate, LocalContext, LocalPlayerEngineModule, "GiveNamedItemIndex", GiveNamedItemEntityIndexCallback, LocalRuntimeData)'), "players/engines native own-index-function installation with runtime data");
-	g_Assert.ok(g_strModuleBindings.includes("v8::Local<v8::Object> const LocalBMSPlayerEngineModule = MakeModule(pIsolate);"), "players/engines/bms native module installation");
-	g_Assert.ok(g_strModuleBindings.includes("v8::Local<v8::Object> const LocalCSGOPlayerEngineModule = MakeModule(pIsolate);"), "players/engines/csgo native module installation");
-	g_Assert.ok(g_strModuleBindings.includes("v8::Local<v8::Object> const LocalL4D2PlayerEngineModule = MakeModule(pIsolate);"), "players/engines/l4d2 native module installation");
-	g_Assert.ok(g_strModuleBindings.includes("v8::Local<v8::Object> const LocalOrangeBoxPlayerEngineModule = MakeModule(pIsolate);"), "players/engines/orangebox native module installation");
+	g_Assert.equal([...g_strModuleBindings.matchAll(/InstallModule\(pIsolate, LocalContext, LocalSourceJS, "players\/engines", LocalPlayerEnginesModule\)/g)].length, 1, "a single native module hosts the selected branch");
 } catch (ErrorValue) {
 	g_bFailed = true;
 	g_Failure = ErrorValue;

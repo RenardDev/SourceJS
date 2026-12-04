@@ -374,11 +374,17 @@ try {
 		g_vecCodeBlocks.push(...[...strDocumentationMarkdown.matchAll(/```js\r?\n([\s\S]*?)```/g)].map((vecMatch) => vecMatch[1]));
 
 		const vecSettingsBindingMatch = strModuleBindingsSource.match(/v8::Local<v8::Object> const LocalSettingsModule = MakeModule[\s\S]*?InstallModule\(pIsolate, LocalContext, LocalSourceJS, "settings", LocalSettingsModule\)/);
+		const vecConfigurationFileBindings = strModuleBindingsSource.match(/auto InstallConfigurationFileFunctions = [^\r\n]+\{\r?\n([\s\S]*?)^\t\t};/m);
 
 		g_Assert.equal(g_SettingsAPI, g_NativeSettings, "settings direct native module");
 		g_Assert.ok(vecSettingsBindingMatch, "native settings registration block");
+		g_Assert.ok(vecConfigurationFileBindings, "shared configuration file bindings");
+		g_Assert.match(vecSettingsBindingMatch[0], /if \(!InstallConfigurationFileFunctions\(LocalSettingsModule\)\)/);
 
-		const vecNativeExports = [...vecSettingsBindingMatch[0].matchAll(/Set(?:Function|String)\([^\n]+LocalSettingsModule, "([^"]+)"/g)].map((vecMatch) => vecMatch[1]).sort();
+		const vecNativeExports = [
+			...vecSettingsBindingMatch[0].matchAll(/Set(?:Function|String)\([^\n]+LocalSettingsModule, "([^"]+)"/g),
+			...vecConfigurationFileBindings[1].matchAll(/SetFunction\([^\n]+LocalTargetModule, "([^"]+)"/g),
+		].map(vecMatch => vecMatch[1]).sort();
 		const vecImportMatch = g_vecCodeBlocks[0].match(/const\s*{([\s\S]*?)}\s*=\s*require\("settings"\);/);
 		g_Assert.ok(vecImportMatch, "settings exact import example");
 

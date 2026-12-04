@@ -90,7 +90,7 @@ try {
 	g_Assert.throws(() => g_Filesystem.DoesFileExist("cfg/sourcejs.cfg"), TypeError);
 	g_Assert.throws(() => g_Filesystem.ReadTextFile("cfg/sourcejs.cfg"), TypeError);
 	g_Assert.throws(() => g_Filesystem.WriteTextFile("cfg/sourcejs.cfg", "Enabled=1\n"), TypeError);
-	g_Assert.throws(() => g_Filesystem.EnsureDirectoryExists("cfg/sourcejs"), TypeError);
+	g_Assert.throws(() => g_Filesystem.EnsureDirectoryExists("addons/sourcejs/configs"), TypeError);
 	g_Assert.throws(() => g_Filesystem.IsVPKFile("materials/packed.vpk"), TypeError);
 	g_Assert.throws(() => g_Filesystem.SourceFile.OpenSourceFile("logs/sourcejs.log", "wt", "GAME"), TypeError);
 

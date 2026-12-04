@@ -32,11 +32,13 @@ namespace {
 		"extensions",
 		"filesystem",
 		"filters",
+		"fleet",
 		"globals",
 		"interfaces",
 		"keyvalues",
 		"listeners",
 		"loggers",
+		"maps",
 		"mathlib",
 		"memory",
 		"menus",
@@ -49,10 +51,13 @@ namespace {
 		"public",
 		"settings",
 		"steam",
+		"storage",
 		"stringtables",
 		"studio",
 		"translations",
+		"ui",
 		"weapons",
+		"websocket",
 	};
 
 	std::size_t g_unFailures = 0;

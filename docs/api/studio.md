@@ -1,12 +1,13 @@
 # `require("studio")`
 
-> Warning: `studio` exposes borrowed, writable Source SDK model-cache memory. Keep the matching `IMDLCache` reference
-> alive, restore temporary edits, and never retain a returned record across cache invalidation or a map transition.
+Use the contents to find cache ownership, header fields or a nested record
+workflow. `studio` exports the installed native module for `MDLHandle_t`,
+`IMDLCache` references and live `studiohdr_t` records.
 
-`studio` is the direct native module for `MDLHandle_t`, `IMDLCache` reference ownership, and live `studiohdr_t` records.
-Every native `Address` is returned as an exact JavaScript `bigint`, and writable accessors update the selected SDK's memory immediately.
-
-The package exports the installed native object by identity. It provides no aliases, copied functions or fallback implementation.
+`Address` values are exact JavaScript `bigint` values. Writable accessors
+update the shared SDK cache immediately. Keep a confirmed model reference
+while using borrowed views. Restore temporary edits and discard those views
+before release, cache invalidation or a map transition.
 
 ## Contents
 
@@ -50,43 +51,48 @@ const {
 
 ## SDK Capabilities
 
-SourceJS compiles the surface directly from the selected SDK. On branches built with
-`SOURCEJS_OLD_CONSOLE_API`, these members are absent:
+Builds with `SOURCEJS_OLD_CONSOLE_API` omit the following members.
 
-- root `GetReferenceCount(hModelHandle)`;
-- model-record `GetReferenceCount()`;
-- `ModelCacheDataType.DecodedAnimationBlock`;
-- `StudioFlags.WireframePhysicsCollision`;
-- `StudioFlags.ShadowDepthTexture`.
+- Module function `GetReferenceCount(hModelHandle)`
+- Model record method `GetReferenceCount()`
+- `ModelCacheDataType.DecodedAnimationBlock`
+- `StudioFlags.WireframePhysicsCollision`
+- `StudioFlags.ShadowDepthTexture`
 
-`SurfacePropertyLookup` is present on a bone only when the selected SDK's `mstudiobone_t` declares `surfacepropLookup`.
-Test SDK-conditioned members with `typeof` or `Object.hasOwn()`; SourceJS does not synthesize unavailable SDK APIs.
+A bone has `SurfacePropertyLookup` only when the selected SDK's
+`mstudiobone_t` declares `surfacepropLookup`. Check a function with `typeof`
+or a property with `Object.hasOwn()` before relying on an SDK-dependent member.
 
 ## Exports
+
+Pass a non-empty `strModelPath` without embedded NUL to lookup functions.
+A supplied `hModelHandle` must be a uint32 JavaScript `number` within the
+selected `MDLHandle_t` range and distinct from `INVALID_MODEL_HANDLE`.
 
 | Export | Result |
 | --- | --- |
 | `INVALID_MODEL_HANDLE` | Selected SDK's numeric `MDLHANDLE_INVALID`. |
-| `INVALID_BONE_INDEX` | Application lookup sentinel, `-1`. |
-| `INVALID_ATTACHMENT_INDEX` | Application lookup sentinel, `-1`. |
+| `INVALID_BONE_INDEX` | Bone lookup sentinel, `-1`. |
+| `INVALID_ATTACHMENT_INDEX` | Attachment lookup sentinel, `-1`. |
 | [`ModelCacheDataType`](#modelcachedatatype) | Available native `MDLCacheDataType_t` values. |
 | [`ModelType`](#modeltype) | Native `modtype_t` values. |
-| [`StudioFlags`](#studioflags) | Exposed native `STUDIO_*` numeric subset documented below. |
-| `FindModel(strModelPath)` | Requires a non-empty string without embedded NUL bytes, calls `IMDLCache::FindMDL`, and returns a fresh model object wrapping the resulting handle. A non-invalid handle owns one cache reference. |
-| `FindModelHandle(strModelPath)` | Requires a non-empty string without embedded NUL bytes, calls `IMDLCache::FindMDL`, and returns the resulting numeric handle. A non-invalid handle owns one cache reference. |
-| `AddReference(hModelHandle)` | Requires a Uint32 that fits `MDLHandle_t` and is not `INVALID_MODEL_HANDLE`, adds one cache reference, and returns the native signed reference count. |
-| `Release(hModelHandle)` | Requires a Uint32 that fits `MDLHandle_t` and is not `INVALID_MODEL_HANDLE`, releases one cache reference, and returns the native signed reference count. |
-| `GetReferenceCount(hModelHandle)` | Outside `SOURCEJS_OLD_CONSOLE_API` builds, requires a Uint32 that fits `MDLHandle_t` and is not `INVALID_MODEL_HANDLE`, then returns `IMDLCache::GetRef` as a signed count without changing ownership. |
-| `GetModelName(hModelHandle)` | Requires a Uint32 that fits `MDLHandle_t` and is not `INVALID_MODEL_HANDLE`, then copies the current cache-owned model name into a JavaScript string. It throws when the cache returns no name. |
-| `GetModelHeaderAddress(hModelHandle)` | Requires a Uint32 that fits `MDLHandle_t` and is not `INVALID_MODEL_HANDLE`, then returns the cache-owned `studiohdr_t` address as a borrowed `bigint` or `0n`. It does not extend the header lifetime. |
-| `GetModelHeader(hModelHandle)` | Requires a Uint32 that fits `MDLHandle_t` and is not `INVALID_MODEL_HANDLE`; returns `null` when the cache has no header, otherwise a fresh non-owning live header view. A misaligned non-null header is rejected. |
-| `RequireModelHeader(hModelHandle)` | Requires a Uint32 that fits `MDLHandle_t` and is not `INVALID_MODEL_HANDLE`, then returns a fresh non-owning live header view. It throws when the cache has no header, and rejects a misaligned non-null header. |
+| [`StudioFlags`](#studioflags) | Exposed native `STUDIO_*` masks. |
+| `FindModel(strModelPath)` | Returns a new record containing the result of `IMDLCache::FindMDL`. A valid result transfers one cache reference. |
+| `FindModelHandle(strModelPath)` | Returns the numeric handle from `IMDLCache::FindMDL`. A valid result transfers one cache reference. |
+| `AddReference(hModelHandle)` | Adds one cache reference and returns the signed native `AddRef` result. |
+| `Release(hModelHandle)` | Releases one cache reference and returns the signed native `Release` result. |
+| `GetReferenceCount(hModelHandle)` | Returns the signed count from `IMDLCache::GetRef` without changing ownership. Available outside `SOURCEJS_OLD_CONSOLE_API` builds. |
+| `GetModelName(hModelHandle)` | Copies the current cache-owned name into a JavaScript string. Throws if the cache returns no name. |
+| `GetModelHeaderAddress(hModelHandle)` | Returns the borrowed `studiohdr_t` address as a `bigint`, or `0n` if absent. |
+| `GetModelHeader(hModelHandle)` | Returns a new borrowed header view or `null` if absent. Throws for a misaligned header. |
+| `RequireModelHeader(hModelHandle)` | Returns a new borrowed header view. Throws if absent or misaligned. |
 
 ## Constant Namespaces
 
-`ModelType`, `StudioFlags`, and the invalid bone/attachment indexes use the same checked own-data-property
-installation as `studio/constants`; their namespace members are own properties too. Failed property creation or
-native C++ exceptions stop installation. Existing V8 exceptions and termination are preserved rather than replaced.
+The root module installs these namespaces and their members as checked own
+data properties. `studio/constants` uses the same installer for model types,
+studio flags and index sentinels. An installation failure preserves any
+pending V8 exception or termination.
 
 ### `ModelCacheDataType`
 
@@ -98,7 +104,7 @@ native C++ exceptions stop installation. Existing V8 exceptions and termination 
 | `AnimationBlock` | Numeric `MDLCACHE_ANIMBLOCK` (`3`). |
 | `VirtualModel` | Numeric `MDLCACHE_VIRTUALMODEL` (`4`). |
 | `Vertices` | Numeric `MDLCACHE_VERTEXES` (`5`). |
-| `DecodedAnimationBlock` | Numeric `MDLCACHE_DECODEDANIMBLOCK` (`6`); omitted when `SOURCEJS_OLD_CONSOLE_API` is defined. |
+| `DecodedAnimationBlock` | Numeric `MDLCACHE_DECODEDANIMBLOCK` (`6`). Omitted with `SOURCEJS_OLD_CONSOLE_API`. |
 
 ### `ModelType`
 
@@ -126,10 +132,11 @@ native C++ exceptions stop installation. Existing V8 exceptions and termination 
 | `Transparency` | `STUDIO_TRANSPARENCY` (`0x80000000`) | Always. |
 | `ShadowDepthTexture` | `STUDIO_SHADOWDEPTHTEXTURE` (`0x40000000`) | Omitted when `SOURCEJS_OLD_CONSOLE_API` is defined. |
 
-These JavaScript Number values are model/render masks (`STUDIO_*`), not the `STUDIOHDR_FLAGS_*` metadata used by
-`Header.Flags`. The example below accepts signed 32-bit render masks; a bitwise operation converts an unsigned high-bit
-constant to that signed representation. Pass its result only to an API documented to accept model/render flags, never
-to `Header.Flags` merely because that accessor also stores a signed 32-bit value.
+`WithRenderFlag(nFlags)` accepts a signed 32-bit render mask and sets the
+`Render` bit. To pass an unsigned high-bit constant, first convert it to the
+signed representation, for example with `StudioFlags.Transparency | 0`.
+Use the result with an API that accepts `STUDIO_*` masks. `Header.Flags`
+uses the separate `STUDIOHDR_FLAGS_*` metadata family.
 
 ```js
 const {
@@ -153,8 +160,8 @@ function CreateStudioClassifier() {
 			HasShadowDepthTexture: Object.hasOwn(StudioFlags, "ShadowDepthTexture"),
 			HasWireframePhysicsCollision: Object.hasOwn(StudioFlags, "WireframePhysicsCollision"),
 		},
-		AcceptsCacheNotification(nDataType) {
-			return setWatchedCacheTypes.has(nDataType);
+		AcceptsCacheNotification(nCacheDataType) {
+			return setWatchedCacheTypes.has(nCacheDataType);
 		},
 		GetModelTypeName(nModelType) {
 			switch (nModelType) {
@@ -186,10 +193,12 @@ module.exports = { CreateStudioClassifier };
 
 ## Handles And Reference Ownership
 
-Every valid `FindModel(strModelPath)` and `FindModelHandle(strModelPath)` call invokes `FindMDL` and owns one cache reference. Calling both for
-the same path owns two references and requires two matching `Release()` calls. An invalid result owns no valid reference.
+`FindModel(strModelPath)` and `FindModelHandle(strModelPath)` each transfer one
+reference for a valid result. Calling both for the same path requires two
+matching `Release()` calls. An invalid result transfers no reference.
 
-`AddReference()` creates one additional reference. SourceJS does not attach automatic lifetime management to JavaScript objects.
+`AddReference(hModelHandle)` acquires another reference for the caller to
+release. JavaScript objects carry the handle without managing its lifetime.
 
 ```js
 const {
@@ -218,11 +227,11 @@ function WithAdditionalModelReference(strModelPath, Callback) {
 
 	try {
 		bAddReferenceOutcomeUnknown = true;
-		const nCountAfterAdd = AddReference(hModelHandle);
+		const nReferenceCountAfterAdd = AddReference(hModelHandle);
 		bAddReferenceOutcomeUnknown = false;
 		bAddedReference = true;
 
-		const ReferenceInformation = { Handle: hModelHandle, CountAfterAdd: nCountAfterAdd };
+		const ReferenceInformation = { Handle: hModelHandle, CountAfterAdd: nReferenceCountAfterAdd };
 		if (typeof GetReferenceCount === "function") {
 			ReferenceInformation.CurrentReferenceCount = GetReferenceCount(hModelHandle);
 		}
@@ -262,36 +271,43 @@ function WithAdditionalModelReference(strModelPath, Callback) {
 module.exports = { WithAdditionalModelReference };
 ```
 
-Once `AddReference()` returns, the workflow attempts both confirmed releases even if one fails. If the add throws, only
-the lookup reference is confirmed, so it attempts one release and reports `AddReferenceOutcomeUnknown`. An SDK operation
-may mutate before throwing; neither this flag nor `UnconfirmedReleaseCount` is permission to retry a potentially freed handle.
-`AggregateError.errors` preserves the original operation and all cleanup exceptions in order, including falsy thrown values.
-When cleanup succeeds, the callback result or original operation exception is preserved exactly.
+Once `AddReference()` returns, the helper attempts both releases even if one
+fails. If acquisition throws, it attempts one release for the confirmed
+lookup and reports `AddReferenceOutcomeUnknown`. An SDK operation can change the
+count before throwing. Treat that flag and `UnconfirmedReleaseCount` as
+unknown outcomes that require investigation before recovery.
 
-The callback must finish synchronously, retain no borrowed views, and neither release nor transfer the handle. Cache calls
-are game-thread operations requiring a live SDK cache. If a cache flush, model reload, map transition or plugin unload
-invalidates the cache, discard all borrowed records and addresses; holding a reference does not prevent explicit invalidation.
+`AggregateError.errors` preserves the original operation error when present,
+including a falsy thrown value, followed by cleanup errors in attempt order.
+After confirmed cleanup, the helper preserves the original exception or
+returns the callback value unchanged.
+
+Use the borrowed handle within the synchronous callback and leave release to
+the helper. It attempts cleanup before returning, without awaiting a Promise
+or thenable.
+Run cache operations on the game thread while the SDK cache remains live.
+Discard borrowed records and addresses before cache invalidation, model
+reload, a map transition or plugin unload.
 
 ## Model Records
 
-`FindModel(strModelPath)` returns an object with:
+`FindModel(strModelPath)` returns a model record.
 
 | Member | Result |
 | --- | --- |
 | `Handle` | Numeric `MDLHandle_t`, possibly `INVALID_MODEL_HANDLE`. |
-| `IsValid()` | Checks the receiver's handle range and invalid sentinel while the cache is available; not ownership or cache generation. |
-| `GetName()` | Current name for a valid cache handle. |
-| `GetReferenceCount()` | Current count; absent on old-console SDKs. |
+| `IsValid()` | Returns `false` for `INVALID_MODEL_HANDLE` and `true` for a structurally valid handle. Throws if the receiver's handle has the wrong type or range, or if the cache is unavailable. |
+| `GetName()` | Current name for a valid cache handle. Throws if the cache returns no name. |
+| `GetReferenceCount()` | Current count for a valid cache handle. Omitted with `SOURCEJS_OLD_CONSOLE_API`. |
 
-Model `Handle` and methods are installed as own data properties; inherited setters
-cannot intercept creation. `Handle` is ordinary writable metadata, not a reference owner. Keep the originally acquired
-handle for cleanup and do not overwrite it; copying the record acquires nothing. Methods read the current receiver's `Handle` as a uint32 number
-fitting `MDLHandle_t`. `IsValid()` still returns `false` for the invalid sentinel;
-name/reference queries reject it. The model cache is still required. Model-record
-creation and methods preserve JavaScript exceptions and translate native
-exceptions with operation context. These checks do not establish model lifetime.
+The native bridge defines `Handle` and the methods as own data properties.
+Methods read the receiver's current `Handle`. Preserve the original value and
+capture it for cleanup. Copying the record acquires no reference. `IsValid()`
+checks the handle representation during a live cache session. The caller must
+track native ownership and lifetime.
 
-This controller intentionally acquires two references, guards partial acquisition, and attempts both releases independently:
+The controller acquires two references, guards partial acquisition and
+attempts each release independently.
 
 ```js
 const {
@@ -346,7 +362,12 @@ function CreateModelInspection(strModelPath) {
 					throw new Error("Model inspection is disposed");
 				}
 
-				const Inspection = { HandleMatches: Model.Handle === hModelHandle, Valid: Model.IsValid(), DirectName: GetModelName(hModelHandle), ModelName: Model.GetName() };
+				const Inspection = {
+					HandleMatches: Model.Handle === hModelHandle,
+					Valid: Model.IsValid(),
+					DirectName: GetModelName(hModelHandle),
+					ModelName: Model.GetName(),
+				};
 				if (typeof Model.GetReferenceCount === "function") {
 					Inspection.ReferenceCount = Model.GetReferenceCount();
 				}
@@ -384,25 +405,32 @@ function CreateModelInspection(strModelPath) {
 module.exports = { CreateModelInspection };
 ```
 
-Discard the returned model record before `Dispose()`; its methods do not own a reference independently.
-The controller captures both acquired handles rather than rereading mutable `Model.Handle` during cleanup. It disarms
-before release and attempts every confirmed reference once. Later `Inspect()` calls throw; repeated `Dispose()` calls return `false`. Failed
-releases report ordered `AggregateError.errors` and `UnconfirmedModelHandles`; these are unknown native outcomes, not
-safe retry targets. Setup failures also preserve the original exception and clean every earlier confirmed acquisition.
+Discard the returned model record before `Dispose()`. The controller captures
+both acquired handles and clears its ownership list before attempting release
+once for each confirmed acquisition. Later `Inspect()` calls throw, and
+repeated `Dispose()` calls return `false`.
+
+A setup failure triggers cleanup of every confirmed acquisition. If cleanup
+also fails, `AggregateError.errors` lists the setup error first, followed by
+the release errors. `UnconfirmedModelHandles` identifies releases whose
+outcomes require investigation.
 
 ## Model Headers
 
-`GetModelHeader(hModelHandle)` returns `null` for a valid handle whose header is not loaded. `RequireModelHeader(hModelHandle)` throws for that
-state. `GetModelHeaderAddress(hModelHandle)` exposes the same header as a `bigint` address and returns `0n` when absent.
+For a valid handle with no current header, `GetModelHeader(hModelHandle)`
+returns `null`, `RequireModelHeader(hModelHandle)` throws, and
+`GetModelHeaderAddress(hModelHandle)` returns `0n`. A nonzero address refers to
+the borrowed header resolved by that call.
 
-A header record has these members. Writable counts and offsets describe live SDK storage, not JavaScript-owned capacity;
-range checks cannot prove that forged metadata or an expired address still points to a valid allocation.
+Header fields read live SDK storage. The table accessors below take
+nonnegative signed 32-bit indexes, with the documented default for
+`GetHitbox()`.
 
 | Member | Type |
 | --- | --- |
 | `Address` | Exact borrowed `studiohdr_t` address as `bigint`. |
 | `ID`, `Version`, `Length`, `Flags` | Writable native signed 32-bit integer fields. |
-| `Checksum` | Writable native signed integer; its exact C++ type and width come from the selected SDK. SDK integers up to 32 bits use an integral Number within the native range; a 64-bit SDK integer uses an exact `bigint`. |
+| `Checksum` | Writable native signed integer. Up to 32 bits uses an integral `number` in the SDK field's range. A 64-bit field uses `bigint`. |
 | `Name` | Read-only string sourced from studio-cache data. |
 | `EyePosition`, `IlluminationCenter` | Live vector views. |
 | `HullMinimums`, `HullMaximums`, `ViewMinimums`, `ViewMaximums` | Live bound vectors. |
@@ -412,20 +440,20 @@ range checks cannot prove that forged metadata or an expired address still point
 | `LocalAnimationCount`, `LocalAnimationOffset` | Writable native local-animation metadata. |
 | `AttachmentCount`, `AttachmentOffset` | Writable native attachment metadata. |
 | `LocalSequenceCount`, `LocalSequenceOffset` | Writable native local-sequence metadata. |
-| `Mass` | Native float; the setter accepts only finite values in the native float range. |
+| `Mass` | Native float. The setter accepts only finite numbers in its range. |
 | [`Contents`](#contents) | Writable native contents mask. |
 | `GetBone(nBoneIndex)` | Requires a non-negative Int32 index; returns a live bone record or `null` when outside the bone table. |
 | `GetBoneController(nBoneControllerIndex)` | Requires a non-negative Int32 index; returns a live controller record or `null` when outside the controller table. |
 | `GetHitboxSet(nHitboxSetIndex)` | Requires a non-negative Int32 index; returns a live hitbox-set record or `null` when outside the hitbox-set table. |
-| `GetHitbox(nHitboxIndex, nHitboxSetIndex = 0)` | Live hitbox record or `null` when either non-negative Int32 index is outside its table; requires the hitbox index, while an omitted or `undefined` hitbox-set index uses zero. |
+| `GetHitbox(nHitboxIndex, nHitboxSetIndex = 0)` | Live hitbox record or `null` for an out-of-range index. Supply the hitbox index. An omitted or `undefined` set index uses zero. |
 | `GetLocalSequence(nLocalSequenceIndex)` | Requires a non-negative Int32 index; returns a live sequence record or `null` when outside the local-sequence table. |
 | `GetAttachment(nAttachmentIndex)` | Requires a non-negative Int32 index; returns a live attachment record or `null` when outside the attachment table. |
 | `Bones()`, `BoneControllers()`, `HitboxSets()` | Fresh arrays of live records; throw if the corresponding native count is negative. |
 | `LocalSequences()`, `Attachments()` | Fresh arrays of live records; throw if the corresponding native count is negative. |
 
-Writable header fields update the shared SDK record directly. Changing a length, count, or offset can invalidate later nested views;
-assign only values that are valid for the loaded studio buffer, because the bindings cannot prove that a rewritten range remains inside
-the cache allocation.
+Writable header fields update the shared SDK record immediately. Preserve
+the loaded model's length, counts and offsets. Changing this metadata can
+invalidate nested views. It does not resize the loaded studio buffer.
 
 ```js
 const {
@@ -542,93 +570,65 @@ function CreateModelHeaderInspection(strModelPath) {
 module.exports = { CreateModelHeaderInspection };
 ```
 
-Each collection call returns a new array whose membership reflects that call. Its elements and every nested vector or
-matrix remain direct native views. Read the collection again after changing table metadata, and call `Dispose()` only
-after every object returned by `Inspect()` has been discarded.
-The controller disarms before cleanup and never retries a failed release. Setup failures preserve the original exception;
-if release also fails, `AggregateError.errors` contains both exceptions in order. `ReferenceReleaseOutcomeUnknown`
-reports an unknown SDK outcome, not permission to retry the handle. All access requires the original live cache on the game thread.
+Collection calls return new arrays of borrowed records. `Inspect()` also
+returns borrowed records and vectors alongside copied scalar values. Save any
+scalar values you need and discard the borrowed records and addresses before
+`Dispose()`. All native access requires the original live cache on the game
+thread.
+
+The controller marks itself disposed before attempting release. A setup
+exception is preserved. If release also throws, `AggregateError.errors`
+contains the setup and release exceptions in order.
+`ReferenceReleaseOutcomeUnknown` identifies an uncertain SDK result.
 
 ## Live Native Views
 
 | View | Shape |
 | --- | --- |
-| Vector | `{ Address: bigint, X, Y, Z }`. |
-| RadianEuler | `{ Address: bigint, Pitch, Yaw, Roll }`; angles are radians. `Pitch` reads/writes SDK `y`, `Yaw` SDK `z`, and `Roll` SDK `x`, matching native `RadianEuler::ToQAngle()`. |
-| Quaternion | `{ Address: bigint, X, Y, Z, W }`. |
-| `matrix3x4_t` | Three array rows, four writable numbers per row and outer-array `Address: bigint`. |
-| Integer array | Writable indexed numbers plus array `Address: bigint`. |
+| Vector | `{ Address: bigint, X, Y, Z }` with numeric components. |
+| RadianEuler | `{ Address: bigint, Pitch, Yaw, Roll }` with angles in radians. `Pitch` maps to SDK `y`, `Yaw` to `z`, and `Roll` to `x`, following the component order of `RadianEuler::ToQAngle()`. |
+| Quaternion | `{ Address: bigint, X, Y, Z, W }` with numeric components. |
+| `matrix3x4_t` | Three rows of four writable numbers and an `Address: bigint` on the outer array. |
+| Integer array | Writable indexed numbers and an `Address: bigint` on the array. |
 
-Float setters require finite values in native float range. Signed integer setters require the exact native integer
-range; ordinary studio integers are signed 32-bit. Attachment `Flags` requires an unsigned 32-bit integer. Native
-strings are read-only and may be `null`.
+Float writes require finite numbers in native range. Signed fields up to
+32 bits use integral `number` values in their native range. A signed 64-bit
+field uses exact `bigint` values. Attachment `Flags` requires a uint32
+`number`. String properties are read-only and return `null` for null native
+strings. Invalid accessor metadata or conversion failures raise an error.
 
-Primitive float, signed-integer and unsigned-integer property accessors check alignment and the
-complete representable scalar address range before installation or access, then
-read/write scalar bytes. Failed conversions stop before writing; JavaScript
-exceptions are preserved and native exceptions receive operation context.
-Null string addresses still return `null`; invalid accessor metadata or failed
-string conversion propagates an error instead. Native `Address` is installed as
-an own `bigint` data property. None of these checks proves actual storage extent,
-mapping, lifetime or protection against OS faults.
+Scalar accessors check alignment and the complete representable address range
+before reading or writing bytes. A failed conversion stops a write. Math and
+fixed-record constructors also check alignment and the representable range
+before accessing fields. Integer arrays check count-to-byte overflow and the
+nonempty range. Even an empty integer array requires a nonnull address.
 
-Math-view constructors validate alignment and the complete representable native
-record range before field access. Integer-array construction checks byte-count
-overflow and nonempty byte ranges; zero elements still require a nonnull address.
-Matrix rows are installed as own properties. Failed construction preserves
-exceptions and does not return a partially initialized view.
+Header and hitbox-set collection calls reject negative counts, check
+count-to-byte overflow and validate alignment and representable range for
+nonempty tables. An empty table returns an empty array without resolving a
+first record. Indexed lookups reject malformed indexes and return `null`
+for indexes outside the table. The header's `GetHitbox(nHitboxIndex, nHitboxSetIndex = 0)`
+also validates the selected set record before reading its hitbox count.
 
-Bone-controller, hitbox and attachment constructors also validate alignment and
-complete representable fixed-record ranges before accessing SDK fields.
-Hitbox `Mins`/`Maxs` and attachment `LocalTransform` are checked own properties;
-failed child construction stops before installation. Attachment `Flags` remains
-a strict unsigned 32-bit Number, validated before its scalar bytes are written.
-These borrowed records still require valid live SDK storage and relative offsets.
+`Sequence.GetAnimationIndex(nAnimationXIndex?, nAnimationYIndex?)` defaults each
+index to zero. It checks the grid, index bounds, address arithmetic and the
+aligned representable range through the selected short. `Sequence.GetWeight(nBoneIndex?)`
+defaults to zero and copies the selected float after validating aligned
+header and scalar ranges. Resolving a sequence's model header checks relative
+address arithmetic before validating the header record.
 
-Hitbox-set construction validates its complete aligned, representable fixed-record
-range before accessing fields, then installs `GetHitbox`/`Hitboxes` as checked own
-methods. Indexed model/header lookups validate non-negative signed 32-bit indexes
-before calling SDK accessors; out-of-range indexes still return `null`.
-`ModelHeader.GetHitbox(nHitboxIndex, nHitboxSetIndex?)` defaults the optional set to
-zero and validates the nested set record before reading its hitbox count.
-`HitboxSet.Hitboxes()` rejects a negative count, checks count-to-byte overflow and
-the complete aligned, representable nonempty table range before iteration. Empty
-sets return an empty array without resolving a first hitbox. Array entries are
-checked own properties; errors stop before publishing the result. Delegated V8
-errors are preserved before fallback diagnostics. These numeric checks do not
-establish storage extent, mapping, lifetime or validity of SDK-relative offsets.
+The bridge installs `Address`, array entries, nested views and methods as
+checked own properties. A failed child or
+property creation stops publication. Pending V8 exceptions are preserved, and
+native exceptions get operation context at the JavaScript boundary.
 
-Header `Bones`/`BoneControllers`/`HitboxSets`/`LocalSequences`/`Attachments`
-collections apply the same negative-count, byte-count-overflow and nonempty
-aligned representable table checks before iteration. Empty collections do not
-resolve a first record. Header methods and collection entries use checked own
-properties, and failed child creation stops before publication.
-`Sequence.GetAnimationIndex(nAnimationXIndex?, nAnimationYIndex?)` defaults both
-indexes to zero. It checks positive grid dimensions, index and integer-arithmetic
-bounds, relative-address arithmetic and the aligned representable short-table
-range through the selected element before the SDK reads it.
-`Sequence.GetWeight(nBoneIndex?)` defaults to zero, validates the complete aligned
-header and selected float ranges, then reads the float through scalar byte copies.
-These checks retain the borrowed-storage and valid SDK-relative-offset requirements.
-
-Header/Sequence construction validates the complete aligned, representable fixed
-record range before field access. Sequence model-header resolution checks signed
-relative-address arithmetic before converting the result to a native header
-address; the header builder then checks its complete fixed range. Vector members
-and all three Sequence methods are installed as checked own properties. Failed
-V8 calls stop construction and preserve the original exception before a fallback
-diagnostic; no partially constructed record is returned.
-Signed integer properties validate complete scalar ranges and use byte copies.
-Up-to-32-bit signed values use integral Numbers; 64-bit signed values require
-losslessly representable BigInts. Writes occur only after conversion succeeds.
-These checks do not prove storage extent, mapping, lifetime or relative-offset validity.
-
-Address values are exact borrowed `bigint` values. They identify native memory but do not extend its lifetime, which
-belongs entirely to `IMDLCache`.
+These validations cover numeric bounds and alignment. The views still borrow
+SDK storage. Use them only while the matching cache reference and record
+remain valid, and preserve the original SDK-relative offsets.
 
 ## Bones
 
-A bone exposes:
+A bone record borrows a single `mstudiobone_t`.
 
 | Member | Type |
 | --- | --- |
@@ -637,26 +637,24 @@ A bone exposes:
 | `Name` | Read-only string or `null`. |
 | `ProceduralType`, `ProcedureOffset` | Writable signed 32-bit procedural metadata. |
 | `PhysicsBone`, `Contents` | Writable signed 32-bit physics metadata. |
-| `SurfaceNameOffset`, `SurfacePropertyLookup` | Writable signed 32-bit surface metadata; lookup is SDK-conditioned. |
+| `SurfaceNameOffset`, `SurfacePropertyLookup` | Writable signed 32-bit surface metadata. The lookup field is SDK-dependent. |
 | `SurfaceName` | Read-only string or `null`. |
 | `BoneControllerIndexes` | Six-element live signed 32-bit integer array. |
 | `Position`, `PositionScale`, `RadianEulerScale` | Live vectors. |
 | `Quaternion`, `Alignment` | Live quaternions. |
 | `RadianEuler` | Live Euler view. |
 | `PositionToBone` | Live `matrix3x4_t`. |
-| `GetProcedureAddress()` | Exact procedural address as `bigint`, possibly `0n`. |
+| `GetProcedureAddress()` | Borrowed procedure address as a `bigint`, or `0n` if absent. |
 
-Bone nested views and `GetProcedureAddress` are installed as own properties,
-without inherited-setter interception. Address extraction remains strict,
-lossless BigInt and stages its output. Header/hitbox-set/sequence address
-resolution checks alignment and complete representable record ranges;
-`GetProcedureAddress()` checks the bone record before calling SDK code. Relative
-offsets, string capacities, actual storage, mapping and lifetime remain the
-caller's valid-live-SDK-data contract, not guarantees of these numeric checks.
+The bridge installs nested views and `GetProcedureAddress()` as own
+properties. This method checks the bone record before invoking the SDK and
+publishes an exact `bigint` only on success. Use bone records and addresses
+only with valid original SDK metadata and a live cache reference.
 
-The temporary-bone workflow below restores each attempted write independently before releasing its reference. It preserves
-the operation and every cleanup exception, including falsy thrown values. Failed restoration or release is an unknown outcome;
-do not replay it automatically or use the copied addresses after the matching cache reference ends.
+The temporary-bone workflow attempts each restoration independently before
+releasing its reference. It preserves the operation and cleanup errors in
+order, including falsy thrown values. Resolve failed restoration or release
+against the native lifecycle before considering recovery.
 
 ```js
 const {
@@ -668,18 +666,18 @@ const {
 } = require("studio");
 
 function ReadBoneMatrixComponents(vecMatrixRows) {
-	const vecRows = [];
+	const vecCopiedMatrixRows = [];
 	for (let unRowIndex = 0; unRowIndex < vecMatrixRows.length; unRowIndex += 1) {
-		const vecRow = vecMatrixRows[unRowIndex];
-		const vecComponents = [];
-		for (let unComponentIndex = 0; unComponentIndex < vecRow.length; unComponentIndex += 1) {
-			vecComponents.push(vecRow[unComponentIndex]);
+		const vecMatrixRow = vecMatrixRows[unRowIndex];
+		const vecCopiedComponents = [];
+		for (let unComponentIndex = 0; unComponentIndex < vecMatrixRow.length; unComponentIndex += 1) {
+			vecCopiedComponents.push(vecMatrixRow[unComponentIndex]);
 		}
 
-		vecRows.push(vecComponents);
+		vecCopiedMatrixRows.push(vecCopiedComponents);
 	}
 
-	return { Address: vecMatrixRows.Address, Rows: vecRows };
+	return { Address: vecMatrixRows.Address, Rows: vecCopiedMatrixRows };
 }
 
 function ReadBoneQuaternionComponents(Quaternion) {
@@ -720,21 +718,21 @@ function TemporarilyOffsetRootBone(strModelPath, flOffset = 0.125) {
 	try {
 		const Header = RequireModelHeader(hModelHandle);
 		const vecBones = Header.Bones();
-		let nRootIndex = INVALID_BONE_INDEX;
+		let nRootBoneIndex = INVALID_BONE_INDEX;
 		for (let unBoneIndex = 0; unBoneIndex < vecBones.length; unBoneIndex += 1) {
 			if (vecBones[unBoneIndex].Parent === INVALID_BONE_INDEX) {
-				nRootIndex = unBoneIndex;
+				nRootBoneIndex = unBoneIndex;
 				break;
 			}
 		}
 
-		if (nRootIndex === INVALID_BONE_INDEX) {
+		if (nRootBoneIndex === INVALID_BONE_INDEX) {
 			throw new Error("Model has no root bone");
 		}
 
-		const Bone = Header.GetBone(nRootIndex);
+		const Bone = Header.GetBone(nRootBoneIndex);
 		if (Bone === null) {
-			throw new Error(`Root bone is unavailable: ${nRootIndex}`);
+			throw new Error(`Root bone is unavailable: ${nRootBoneIndex}`);
 		}
 
 		Position = Bone.Position;
@@ -745,12 +743,13 @@ function TemporarilyOffsetRootBone(strModelPath, flOffset = 0.125) {
 
 		bPositionWriteAttempted = true;
 		Position.X = flOriginalPositionX + flOffset;
+
 		bMatrixWriteAttempted = true;
 		vecMatrixRow[unTranslationComponentIndex] = flOriginalMatrixX + flOffset;
 
 		const vecBoneControllerIndexes = [];
-		for (const nControllerIndex of Bone.BoneControllerIndexes) {
-			vecBoneControllerIndexes.push(nControllerIndex);
+		for (const nBoneControllerIndex of Bone.BoneControllerIndexes) {
+			vecBoneControllerIndexes.push(nBoneControllerIndex);
 		}
 
 		Inspection = {
@@ -775,6 +774,7 @@ function TemporarilyOffsetRootBone(strModelPath, flOffset = 0.125) {
 			Parent: Bone.Parent,
 			PhysicsBone: Bone.PhysicsBone,
 		};
+
 		if (Object.hasOwn(Bone, "SurfacePropertyLookup")) {
 			Inspection.SurfacePropertyLookup = Bone.SurfacePropertyLookup;
 		}
@@ -787,6 +787,7 @@ function TemporarilyOffsetRootBone(strModelPath, flOffset = 0.125) {
 	let bPositionRestorationOutcomeUnknown = false;
 	let bMatrixRestorationOutcomeUnknown = false;
 	let bReferenceReleaseOutcomeUnknown = false;
+
 	if (bPositionWriteAttempted) {
 		try {
 			Position.X = flOriginalPositionX;
@@ -834,7 +835,8 @@ module.exports = { TemporarilyOffsetRootBone };
 
 ## Bone Controllers
 
-A controller exposes:
+A controller record borrows one `mstudiobonecontroller_t`. `GetBoneController(nBoneControllerIndex)`
+returns `null` when the index is outside the controller table.
 
 | Member | Type |
 | --- | --- |
@@ -863,8 +865,8 @@ function TemporarilyAdjustFirstBoneController(strModelPath, flDelta = 1) {
 	const vecRestorations = [];
 	const ApplyTemporaryEdits = () => {
 		const Header = RequireModelHeader(hModelHandle);
-		const vecControllers = Header.BoneControllers();
-		if (vecControllers.length === 0) {
+		const vecBoneControllers = Header.BoneControllers();
+		if (vecBoneControllers.length === 0) {
 			return null;
 		}
 
@@ -880,9 +882,18 @@ function TemporarilyAdjustFirstBoneController(strModelPath, flDelta = 1) {
 				Controller.Start = flOriginalStart;
 			},
 		});
+
 		Controller.Start = flOriginalStart + flDelta;
 
-		return { End: Controller.End, Start: Controller.Start, Bone: Controller.Bone, Rest: Controller.Rest, Address: Controller.Address, InputField: Controller.InputField, Type: Controller.Type };
+		return {
+			End: Controller.End,
+			Start: Controller.Start,
+			Bone: Controller.Bone,
+			Rest: Controller.Rest,
+			Address: Controller.Address,
+			InputField: Controller.InputField,
+			Type: Controller.Type,
+		};
 	};
 
 	let bOperationFailed = false;
@@ -934,31 +945,38 @@ function TemporarilyAdjustFirstBoneController(strModelPath, flDelta = 1) {
 module.exports = { TemporarilyAdjustFirstBoneController };
 ```
 
+The helper returns `null` when the first controller is unavailable. On
+success it returns copied scalar values, including the temporary `Start`,
+after restoring that field and releasing the cache reference. Treat the
+copied address as inspection metadata once the reference has ended.
+
 ## Hitbox Sets And Hitboxes
 
-See [entities/animation](entities-animation.md) for the world positions of an entity's currently posed hitboxes and [studio/animation](studio-animation.md) for model-local clips, frames, and pose parameters.
+World-space hitboxes for an entity's current pose are documented in
+[entities/animation](entities-animation.md). Model-local clips, frames and
+pose parameters are covered in [studio/animation](studio-animation.md).
 
-A hitbox set exposes:
+A hitbox-set record borrows a single `mstudiohitboxset_t`.
 
 | Member | Type |
 | --- | --- |
 | `Address` | Exact borrowed `mstudiohitboxset_t` address as `bigint`. |
-| `NameOffset`, `HitboxCount`, `HitboxOffset` | Writable native integers. |
+| `NameOffset`, `HitboxCount`, `HitboxOffset` | Writable native signed 32-bit integers. |
 | `Name` | Read-only string sourced from studio-cache data. |
 | `GetHitbox(nHitboxIndex)` | Requires a non-negative Int32 index; returns a live hitbox view or `null` when outside the current set. |
-| `Hitboxes()` | Fresh array of live hitbox views; throws if the native hitbox count is negative. |
+| `Hitboxes()` | New array of live hitbox views. Throws if the native count is negative. |
 
-The writable count and offset fields modify the shared SDK record directly. Assign only values that are valid for the loaded studio
-buffer; the bindings cannot prove that a rewritten offset still points inside the cache allocation.
+Preserve the loaded set's count and offsets. These fields describe shared SDK
+storage. A write does not reallocate the underlying array.
 
-A hitbox exposes:
+A hitbox record borrows a single `mstudiobbox_t`.
 
 | Member | Type |
 | --- | --- |
 | `Address` | Exact borrowed `mstudiobbox_t` address as `bigint`. |
-| `NameOffset`, `Bone`, `Group` | Writable native integers. |
+| `NameOffset`, `Bone`, `Group` | Writable native signed 32-bit integers. |
 | `Name` | Read-only string or `null`. |
-| `Mins`, `Maxs` | Live Vector views; these are the current public hitbox property names. |
+| `Mins`, `Maxs` | Live bound vectors. |
 
 Header and hitbox-set lookups return views of the same cache memory.
 
@@ -981,7 +999,8 @@ function TemporarilyExpandHitbox(strModelPath, flAmount = 2, nHitboxSetIndex = 0
 		throw new TypeError("flAmount must be a finite number.");
 	}
 
-	if (!Number.isInteger(nHitboxSetIndex) || (nHitboxSetIndex < 0) || (nHitboxSetIndex > g_nMaximumStudioIndex) || !Number.isInteger(nHitboxIndex) || (nHitboxIndex < 0) || (nHitboxIndex > g_nMaximumStudioIndex)) {
+	if (!Number.isInteger(nHitboxSetIndex) || (nHitboxSetIndex < 0) || (nHitboxSetIndex > g_nMaximumStudioIndex)
+		|| !Number.isInteger(nHitboxIndex) || (nHitboxIndex < 0) || (nHitboxIndex > g_nMaximumStudioIndex)) {
 		throw new TypeError("nHitboxSetIndex and nHitboxIndex must be non-negative Int32 values.");
 	}
 
@@ -1008,6 +1027,7 @@ function TemporarilyExpandHitbox(strModelPath, flAmount = 2, nHitboxSetIndex = 0
 		const Maximums = Hitbox.Maxs;
 		const flOriginalMinimumX = Minimums.X;
 		const flOriginalMaximumX = Maximums.X;
+
 		vecRestorations.push({
 			PropertyName: "Mins.X",
 			Apply() {
@@ -1015,6 +1035,7 @@ function TemporarilyExpandHitbox(strModelPath, flAmount = 2, nHitboxSetIndex = 0
 			},
 		});
 		Minimums.X = flOriginalMinimumX - flAmount;
+
 		vecRestorations.push({
 			PropertyName: "Maxs.X",
 			Apply() {
@@ -1024,8 +1045,8 @@ function TemporarilyExpandHitbox(strModelPath, flAmount = 2, nHitboxSetIndex = 0
 		Maximums.X = flOriginalMaximumX + flAmount;
 
 		const vecHitboxInspections = [];
-		for (const Entry of HitboxSet.Hitboxes()) {
-			vecHitboxInspections.push({ Bone: Entry.Bone, Group: Entry.Group, Address: Entry.Address, Name: Entry.Name });
+		for (const HitboxRecord of HitboxSet.Hitboxes()) {
+			vecHitboxInspections.push({ Bone: HitboxRecord.Bone, Group: HitboxRecord.Group, Address: HitboxRecord.Address, Name: HitboxRecord.Name });
 		}
 
 		return {
@@ -1095,29 +1116,31 @@ function TemporarilyExpandHitbox(strModelPath, flAmount = 2, nHitboxSetIndex = 0
 module.exports = { TemporarilyExpandHitbox };
 ```
 
-Editing hitbox memory affects every entity that uses the cached model. Per-entity hitboxes require an engine-specific
-runtime layer; `studio` edits the shared model definition.
+The edit affects the shared cached model and every entity that uses it. The
+helper returns `null` when the selected set or hitbox is absent. Otherwise it
+copies the inspected values before attempting restoration and release. A
+copied address is inspection metadata after the reference ends.
 
 ## Local Sequences
 
-A sequence object is a non-owning live view of one native `mstudioseqdesc_t` record:
+A sequence record borrows one live `mstudioseqdesc_t`.
 
 | Member | Contract |
 | --- | --- |
 | `Address` | Exact borrowed native sequence-record address as `bigint`. The wrapper does not own or extend the record's lifetime. |
 | `ModelHeaderOffset`, `LabelOffset`, `ActivityOffset` | Writable native relative offsets. |
-| `Label`, `Activity` | Read-only strings resolved from the corresponding offsets when the wrapper is created. Writing an offset later does not retarget either existing string property. |
+| `Label`, `Activity` | Read-only strings. Each getter uses the string address resolved when the record was created. |
 | `Flags`, `ActivityIndex`, `ActivityWeight`, `EventCount`, `EventOffset`, `BlendCount`, `AnimationOffset`, `MovementOffset` | Writable native integer fields. |
 | `LocalEntryNode`, `LocalExitNode`, `NodeFlags`, `NextSequence`, `DeltaAnimationIndex` | Writable native integer fields. |
 | `FadeInTime`, `FadeOutTime`, `EntryPhase`, `ExitPhase`, `LastFrame` | Writable native floats. Setters require a finite number within the native `float` range. |
 | `Minimums`, `Maximums` | Live `Vector` views of the native bounding-box fields. |
-| `GetModelHeader()` | Returns a fresh live header view resolved from the current model-header offset. It throws when the resolved header is null or misaligned. |
-| `GetAnimationIndex(nAnimationXIndex = 0, nAnimationYIndex = 0)` | Accepts optional non-negative Int32 grid indexes; omission or `undefined` uses zero. Returns the native signed animation index; throws for non-positive dimensions, out-of-grid coordinates, or a linear grid index that exceeds the native `int` range. |
-| `GetWeight(nBoneIndex = 0)` | Accepts an optional non-negative Int32 bone index; omission or `undefined` uses zero. Returns the native float weight; throws when the owning header or native weight storage is unavailable or misaligned, or when the bone is out of range. |
+| `GetModelHeader()` | Returns a new borrowed header view resolved from the current model-header offset. Throws if the header is absent or misaligned. |
+| `GetAnimationIndex(nAnimationXIndex = 0, nAnimationYIndex = 0)` | Returns the signed animation index. Throws for nonpositive dimensions, out-of-grid coordinates or a linear index beyond the native `int` range. |
+| `GetWeight(nBoneIndex = 0)` | Returns the native float weight. Throws when the owning header or weight storage is unavailable or misaligned, or the bone is out of range. |
 
-Writing these fields updates the shared SDK record directly. Recreate the sequence wrapper after changing a label or activity offset if
-the corresponding string must be resolved again. Methods resolve their native addresses from the current offsets; the binding rejects
-null or misaligned addresses where it can, but it cannot prove that rewritten offsets and counts stay inside the original allocation.
+The index arguments are nonnegative signed 32-bit numbers. Omission or
+`undefined` selects zero. Writes update the shared SDK record. Preserve its
+original counts and offsets so methods can resolve the model's native data.
 
 ```js
 const {
@@ -1144,8 +1167,8 @@ function TemporarilyAdjustFirstSequence(strModelPath, flScale = 0.5) {
 	const vecRestorations = [];
 	const ApplyTemporaryEdits = () => {
 		const Header = RequireModelHeader(hModelHandle);
-		const vecSequences = Header.LocalSequences();
-		if (vecSequences.length === 0) {
+		const vecLocalSequences = Header.LocalSequences();
+		if (vecLocalSequences.length === 0) {
 			return null;
 		}
 
@@ -1156,6 +1179,7 @@ function TemporarilyAdjustFirstSequence(strModelPath, flScale = 0.5) {
 
 		const flOriginalFadeInTime = Sequence.FadeInTime;
 		const flOriginalFadeOutTime = Sequence.FadeOutTime;
+
 		vecRestorations.push({
 			PropertyName: "FadeInTime",
 			Apply() {
@@ -1163,6 +1187,7 @@ function TemporarilyAdjustFirstSequence(strModelPath, flScale = 0.5) {
 			},
 		});
 		Sequence.FadeInTime = flOriginalFadeInTime * flScale;
+
 		vecRestorations.push({
 			PropertyName: "FadeOutTime",
 			Apply() {
@@ -1245,14 +1270,18 @@ function TemporarilyAdjustFirstSequence(strModelPath, flScale = 0.5) {
 module.exports = { TemporarilyAdjustFirstSequence };
 ```
 
+The helper returns `null` when the first local sequence is absent. Otherwise
+it copies sequence fields while the reference is held, then restores the fade
+times and attempts release. The returned addresses are inspection values.
+
 ## Attachments
 
-An attachment exposes:
+An attachment record borrows one `mstudioattachment_t`.
 
 | Member | Type |
 | --- | --- |
 | `Address` | Exact borrowed `mstudioattachment_t` address as `bigint`. |
-| `NameOffset`, `LocalBone` | Writable native integers. |
+| `NameOffset`, `LocalBone` | Writable native signed 32-bit integers. |
 | `Name` | Read-only string or `null`. |
 | `Flags` | Writable unsigned 32-bit integer. |
 | `LocalTransform` | Live `matrix3x4_t`. |
@@ -1267,18 +1296,18 @@ const {
 } = require("studio");
 
 function ReadAttachmentMatrixComponents(vecMatrixRows) {
-	const vecRows = [];
+	const vecCopiedMatrixRows = [];
 	for (let unRowIndex = 0; unRowIndex < vecMatrixRows.length; unRowIndex += 1) {
-		const vecRow = vecMatrixRows[unRowIndex];
-		const vecComponents = [];
-		for (let unComponentIndex = 0; unComponentIndex < vecRow.length; unComponentIndex += 1) {
-			vecComponents.push(vecRow[unComponentIndex]);
+		const vecMatrixRow = vecMatrixRows[unRowIndex];
+		const vecCopiedComponents = [];
+		for (let unComponentIndex = 0; unComponentIndex < vecMatrixRow.length; unComponentIndex += 1) {
+			vecCopiedComponents.push(vecMatrixRow[unComponentIndex]);
 		}
 
-		vecRows.push(vecComponents);
+		vecCopiedMatrixRows.push(vecCopiedComponents);
 	}
 
-	return { Address: vecMatrixRows.Address, Rows: vecRows };
+	return { Address: vecMatrixRows.Address, Rows: vecCopiedMatrixRows };
 }
 
 function TemporarilyOffsetNamedAttachment(strModelPath, flOffset = 0.5) {
@@ -1317,16 +1346,24 @@ function TemporarilyOffsetNamedAttachment(strModelPath, flOffset = 0.5) {
 
 		const vecMatrixRows = Attachment.LocalTransform;
 		const vecMatrixRow = vecMatrixRows[0];
-		const flOriginalX = vecMatrixRow[unTranslationComponentIndex];
+		const flOriginalTranslationX = vecMatrixRow[unTranslationComponentIndex];
 		vecRestorations.push({
 			PropertyName: "LocalTransform[0][3]",
 			Apply() {
-				vecMatrixRow[unTranslationComponentIndex] = flOriginalX;
+				vecMatrixRow[unTranslationComponentIndex] = flOriginalTranslationX;
 			},
 		});
-		vecMatrixRow[unTranslationComponentIndex] = flOriginalX + flOffset;
 
-		return { LocalTransform: ReadAttachmentMatrixComponents(vecMatrixRows), LocalBone: Attachment.LocalBone, Address: Attachment.Address, Name: Attachment.Name, Flags: Attachment.Flags, NameOffset: Attachment.NameOffset };
+		vecMatrixRow[unTranslationComponentIndex] = flOriginalTranslationX + flOffset;
+
+		return {
+			LocalTransform: ReadAttachmentMatrixComponents(vecMatrixRows),
+			LocalBone: Attachment.LocalBone,
+			Address: Attachment.Address,
+			Name: Attachment.Name,
+			Flags: Attachment.Flags,
+			NameOffset: Attachment.NameOffset,
+		};
 	};
 
 	let bOperationFailed = false;
@@ -1378,35 +1415,35 @@ function TemporarilyOffsetNamedAttachment(strModelPath, flOffset = 0.5) {
 module.exports = { TemporarilyOffsetNamedAttachment };
 ```
 
+The helper selects the first attachment with a non-empty name and returns
+`null` if it cannot resolve one. On success it returns a copy of the
+adjusted transform and scalar fields after restoring the native value.
+
 ## Errors And Safety
 
-- Model paths must be non-empty strings without embedded NUL bytes; validation precedes the native lookup.
-- Handles must be unsigned integers representable by the selected SDK's `MDLHandle_t`; `INVALID_MODEL_HANDLE` is
-  rejected by cache operations.
-- Header, bone, controller, hitbox, sequence, and attachment indexes must be non-negative Int32 values. Out-of-range header
-  lookups return `null`.
-- Sequence blend-grid and bone-weight indexes throw when outside native ranges.
-- `GetModelName()` throws when `IMDLCache` returns no name.
-- `GetModelHeader(hModelHandle)` returns `null`, `GetModelHeaderAddress(hModelHandle)` returns `0n`, and `RequireModelHeader(hModelHandle)` throws when no
-  header is loaded.
-- Never call `Release()` more times than a handle was acquired.
-- `FindModel()` and `FindModelHandle()` transfer acquired references only after publishing their result. A failed
-  publication attempts one `Release`; cleanup failures are logged without replacing the original exception.
-- Keep a cache reference while reading or writing any nested record.
-- Restore each attempted temporary edit independently before releasing the reference; model headers, bones, hitboxes, sequences,
-  and attachments are shared cache memory. The examples retain the original operation error plus every cleanup error in order,
-  including falsy thrown values. `UnconfirmedRestorations` and `ReferenceReleaseOutcomeUnknown` report unknown outcomes,
-  not safe retry instructions.
-- Cache operations and live views require a live SDK cache on the game thread. A reference does not prevent explicit cache
-  invalidation, model reload, map transitions or plugin unload; discard every borrowed view when invalidated.
-- Do not write count, offset, parent, bone or index fields unless the complete selected-SDK layout invariant is known.
-- Treat all addresses as borrowed native addresses, never JavaScript-owned allocations.
-- Treat every `Address` as read-only identity metadata. Do not assign or forge it; address resolvers reject zero or
-  type-misaligned values but cannot prove that an arbitrary address is live or readable.
+Lookups validate model paths and handle representations before using the
+cache. Keep a confirmed reference while accessing nested records. Each
+successful acquisition requires one release. When a lookup fails to publish
+its result, the native owner attempts release and logs any cleanup failure
+while preserving the original exception.
+
+Use live views on the game thread while the SDK cache remains available.
+Discard views before cache invalidation, model reload, a map transition or
+plugin unload even if a reference remains outstanding. Preserve the loaded
+model's counts, offsets and indexes. Treat `Address` as read-only identity
+metadata for the lifetime of the borrowed record.
+
+Temporary edits affect the shared model. Attempt every applicable restoration
+before releasing the reference. The examples report the original error,
+including a falsy thrown value, followed by cleanup errors in attempt order.
+`UnconfirmedRestorations` and `ReferenceReleaseOutcomeUnknown` identify native
+effects that require investigation before recovery.
 
 ## Related Modules
 
-- [`studio/cache`](studio-cache.md) exposes only model-cache handles and header retrieval.
-- [`studio/constants`](studio-constants.md) exposes only `ModelType`, `StudioFlags` and index sentinels.
-- [`mathlib`](mathlib.md) provides owned and address-backed general-purpose math types; studio views are direct SDK
-  records.
+- Model-cache handles, reference management and header lookup are documented in
+  [`studio/cache`](studio-cache.md).
+- Model types, studio flags and index sentinels are documented in
+  [`studio/constants`](studio-constants.md).
+- Owned and address-backed general-purpose math types are available through
+  [`mathlib`](mathlib.md).

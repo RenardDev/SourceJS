@@ -1,13 +1,14 @@
 "use strict";
 
 const { GetModule } = require("internal/runtime");
-const { RepeatingTickTask, RepeatingTickTaskStatus, TickDelay } = require("listeners/tick");
+const { Repeat, RepeatStatus, Delay } = require("listeners/tick");
 const g_SoundAPI = require("engines/sound");
 const g_StudioCacheRuntime = require("studio/cache");
 const g_EntityDataMaps = require("entities/datamaps");
 const g_EntityClasses = require("entities/classes");
 
 const g_EntitiesRuntime = GetModule("entities");
+
 const g_mapTrackedDelays = new Map();
 const g_mapTrackedRepeats = new Map();
 
@@ -59,6 +60,7 @@ function GetFilteredEntityFields(EntityReference, FieldPredicate) {
 
 	const vecEntityFields = g_EntityDataMaps.GetEntityDataMapFields(EntityDataMap, true);
 	const vecMatchingEntityFields = [];
+
 	for (const EntityField of vecEntityFields) {
 		if (FieldPredicate(EntityField)) {
 			vecMatchingEntityFields.push(EntityField);
@@ -69,20 +71,20 @@ function GetFilteredEntityFields(EntityReference, FieldPredicate) {
 }
 
 function IsEntityNetworked(EntityReference) {
-	return Boolean(g_EntityClasses.GetServerClass(EntityReference));
+	return Boolean(g_EntityClasses.GetEntityServerClass(EntityReference));
 }
 
 function GetEntityServerClasses(EntityReference) {
-	const ServerClass = g_EntityClasses.GetServerClass(EntityReference);
+	const ServerClass = g_EntityClasses.GetEntityServerClass(EntityReference);
 	if (ServerClass === null) {
 		return [];
 	}
 
 	const vecServerClasses = [ServerClass];
-	const vecBaseClassNames = g_EntityClasses.GetBaseClassNames(ServerClass);
+	const vecBaseClassNames = g_EntityClasses.GetServerClassBaseClassNames(ServerClass);
 	for (const strBaseClassName of vecBaseClassNames) {
-		const BaseServerClass = g_EntityClasses.SERVER_CLASSES.Get(strBaseClassName);
-		if (BaseServerClass !== undefined) {
+		const BaseServerClass = g_EntityClasses.FindServerClass(strBaseClassName);
+		if (BaseServerClass !== null) {
 			vecServerClasses.push(BaseServerClass);
 		}
 	}
@@ -120,7 +122,9 @@ function GetEntityInput(EntityReference, strInputName) {
 	const EntityDataMap = g_EntityDataMaps.GetEntityDataMap(EntityReference);
 	const EntityInputField = (EntityDataMap === null) ? null : g_EntityDataMaps.FindEntityDataMapField(EntityDataMap, strInputName);
 
-	return ((EntityInputField !== null) && EntityInputField.Input) ? g_EntityDataMaps.GetEntityInputFunction(EntityReference, EntityInputField) : null;
+	return ((EntityInputField !== null) && EntityInputField.Input)
+		? g_EntityDataMaps.GetEntityInputFunction(EntityReference, EntityInputField)
+		: null;
 }
 
 function GetEntityOutput(EntityReference, strOutputName) {
@@ -155,15 +159,16 @@ function DelayEntityCallback(EntityReference, flDelaySeconds, Callback, vecCallb
 		throw new TypeError("Callback must be a function.");
 	}
 
-	const DelayTimer = new TickDelay(flDelaySeconds, (...vecInvocationArguments) => {
+	const DelayTimer = new Delay(flDelaySeconds, (...vecInvocationArguments) => {
 		RemoveTrackedTimer(g_mapTrackedDelays, unEntityIndex, DelayTimer);
 
 		return Callback.apply(EntityReference, vecInvocationArguments);
 	}, vecCallbackArguments, bCancelOnLevelEnd);
-	const CancelScheduledDelay = DelayTimer.CancelTickDelay;
-	Object.defineProperty(DelayTimer, "CancelTickDelay", {
+
+	const CancelScheduledDelay = DelayTimer.CancelDelay;
+	Object.defineProperty(DelayTimer, "CancelDelay", {
 		configurable: true,
-		value: function CancelEntityTickDelay() {
+		value: function CancelEntityDelay() {
 			const bCancelResult = CancelScheduledDelay.call(this);
 			if (this === DelayTimer) {
 				RemoveTrackedTimer(g_mapTrackedDelays, unEntityIndex, DelayTimer);
@@ -173,14 +178,16 @@ function DelayEntityCallback(EntityReference, flDelaySeconds, Callback, vecCallb
 		},
 		writable: true,
 	});
-	const CancelDelayTimer = DelayTimer.DisposeTickDelay.bind(DelayTimer);
+
+	const CancelDelayTimer = DelayTimer.DisposeDelay.bind(DelayTimer);
 	DelayTimer.Cancel = () => {
 		const bCancelResult = CancelDelayTimer();
 		RemoveTrackedTimer(g_mapTrackedDelays, unEntityIndex, DelayTimer);
 
 		return bCancelResult;
 	};
-	Object.defineProperty(DelayTimer, "CallDelay", { configurable: true, value: DelayTimer.InvokeTickDelayCallback.bind(DelayTimer), writable: true });
+
+	Object.defineProperty(DelayTimer, "CallDelay", { configurable: true, value: DelayTimer.InvokeDelayCallback.bind(DelayTimer), writable: true });
 
 	AddTrackedTimer(g_mapTrackedDelays, unEntityIndex, DelayTimer);
 
@@ -198,17 +205,19 @@ function RepeatEntityCallback(EntityReference, Callback, vecCallbackArguments = 
 		try {
 			return Callback.apply(EntityReference, vecInvocationArguments);
 		} finally {
-			if (RepeatTimer.RepeatingTickTaskStatus === RepeatingTickTaskStatus.STOPPED) {
+			if (RepeatTimer.RepeatStatus === RepeatStatus.STOPPED) {
 				RemoveTrackedTimer(g_mapTrackedRepeats, unEntityIndex, RepeatTimer);
 			}
 		}
 	};
-	const RepeatTimer = new RepeatingTickTask(RepeatCallback, vecCallbackArguments, bCancelOnLevelEnd);
-	const StartRepeatTimer = RepeatTimer.StartRepeatingTickTask;
-	const StopRepeatTimer = RepeatTimer.StopRepeatingTickTask;
-	Object.defineProperty(RepeatTimer, "StartRepeatingTickTask", {
+
+	const RepeatTimer = new Repeat(RepeatCallback, vecCallbackArguments, bCancelOnLevelEnd);
+	const StartRepeatTimer = RepeatTimer.StartRepeat;
+	const StopRepeatTimer = RepeatTimer.StopRepeat;
+
+	Object.defineProperty(RepeatTimer, "StartRepeat", {
 		configurable: true,
-		value: function StartEntityRepeatingTickTask(flIntervalSeconds, unLoopCountLimit = Infinity, bExecuteCallbackOnStart = false) {
+		value: function StartEntityRepeat(flIntervalSeconds, unLoopCountLimit = Infinity, bExecuteCallbackOnStart = false) {
 			if (this !== RepeatTimer) {
 				return StartRepeatTimer.call(this, flIntervalSeconds, unLoopCountLimit, bExecuteCallbackOnStart);
 			}
@@ -217,7 +226,7 @@ function RepeatEntityCallback(EntityReference, Callback, vecCallbackArguments = 
 			try {
 				return StartRepeatTimer.call(this, flIntervalSeconds, unLoopCountLimit, bExecuteCallbackOnStart);
 			} finally {
-				if (this.RepeatingTickTaskStatus === RepeatingTickTaskStatus.STOPPED) {
+				if (this.RepeatStatus === RepeatStatus.STOPPED) {
 					RemoveTrackedTimer(g_mapTrackedRepeats, unEntityIndex, RepeatTimer);
 				}
 			}
@@ -225,9 +234,9 @@ function RepeatEntityCallback(EntityReference, Callback, vecCallbackArguments = 
 		writable: true,
 	});
 
-	Object.defineProperty(RepeatTimer, "StopRepeatingTickTask", {
+	Object.defineProperty(RepeatTimer, "StopRepeat", {
 		configurable: true,
-		value: function StopEntityRepeatingTickTask() {
+		value: function StopEntityRepeat() {
 			const bStopResult = StopRepeatTimer.call(this);
 			if (this === RepeatTimer) {
 				RemoveTrackedTimer(g_mapTrackedRepeats, unEntityIndex, RepeatTimer);
@@ -238,8 +247,7 @@ function RepeatEntityCallback(EntityReference, Callback, vecCallbackArguments = 
 		writable: true,
 	});
 
-	RepeatTimer.Stop = RepeatTimer.StopRepeatingTickTask.bind(RepeatTimer);
-	Object.defineProperty(RepeatTimer, "StartRepeat", { configurable: true, value: RepeatTimer.StartRepeatingTickTask.bind(RepeatTimer), writable: true });
+	RepeatTimer.Stop = RepeatTimer.StopRepeat.bind(RepeatTimer);
 
 	AddTrackedTimer(g_mapTrackedRepeats, unEntityIndex, RepeatTimer);
 
@@ -250,22 +258,48 @@ function CancelEntityTimers(EntityReference) {
 	const unEntityIndex = ResolveEntityIndex(EntityReference);
 	const setDelayTimers = g_mapTrackedDelays.get(unEntityIndex);
 	const setRepeatTimers = g_mapTrackedRepeats.get(unEntityIndex);
+	const vecFailures = [];
+
 	if (setDelayTimers !== undefined) {
 		for (const DelayTimer of setDelayTimers) {
-			if (DelayTimer.Running) {
-				DelayTimer.Cancel();
+			try {
+				if (DelayTimer.Running) {
+					DelayTimer.Cancel();
+				}
+
+				setDelayTimers.delete(DelayTimer);
+			} catch (Failure) {
+				vecFailures.push(Failure);
 			}
+		}
+
+		if ((setDelayTimers.size === 0) && (g_mapTrackedDelays.get(unEntityIndex) === setDelayTimers)) {
+			g_mapTrackedDelays.delete(unEntityIndex);
 		}
 	}
 
 	if (setRepeatTimers !== undefined) {
 		for (const RepeatTimer of setRepeatTimers) {
-			RepeatTimer.Stop();
+			try {
+				RepeatTimer.Stop();
+				setRepeatTimers.delete(RepeatTimer);
+			} catch (Failure) {
+				vecFailures.push(Failure);
+			}
+		}
+
+		if ((setRepeatTimers.size === 0) && (g_mapTrackedRepeats.get(unEntityIndex) === setRepeatTimers)) {
+			g_mapTrackedRepeats.delete(unEntityIndex);
 		}
 	}
 
-	g_mapTrackedDelays.delete(unEntityIndex);
-	g_mapTrackedRepeats.delete(unEntityIndex);
+	if (vecFailures.length === 1) {
+		throw vecFailures[0];
+	}
+
+	if (vecFailures.length > 1) {
+		throw new AggregateError(vecFailures, "Entity timer cleanup failed.");
+	}
 
 	return true;
 }
@@ -287,6 +321,7 @@ function EmitEntitySound(EntityReference, strSoundSample, SoundOptions = {}) {
 
 	const SoundClass = bStreamSound ? g_SoundAPI.StreamSound : g_SoundAPI.Sound;
 	const SoundInstance = new SoundClass(strSoundSample, ResolvedSoundOptions);
+
 	const SoundRecipients = (ResolvedSoundOptions.Recipients === undefined) ? null : ResolvedSoundOptions.Recipients;
 	if (!SoundInstance.PlaySound(SoundRecipients)) {
 		throw new Error(`Unable to emit entity sound: ${SoundInstance.EngineSample}`);
@@ -305,6 +340,7 @@ function GetEntityModelHeader(EntityReference) {
 	const vecModelHeaderErrors = [];
 	let ModelHeader;
 	let nRemainingReferenceCount = 0;
+
 	try {
 		ModelHeader = g_StudioCacheRuntime.RequireModelHeader(hModelHandle);
 	} catch (ErrorValue) {

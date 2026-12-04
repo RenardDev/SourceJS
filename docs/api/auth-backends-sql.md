@@ -65,7 +65,7 @@ The native state operations read or write a SQL-text state file, not the SOCI co
 Default options use the following existing API keys. Preserve their exact spelling; these keys are not a naming template for new variables:
 
 ```js
-const g_DefaultOptions = {
+const DefaultOptions = {
 	BackendName: "sqlite3",
 	ConnectionString: null,
 	DatabasePath: null,
@@ -133,12 +133,12 @@ Each database request blocks until its callback completes, but `Main` still retu
 const { SQLBackend } = require("auth/backends/sql");
 const { AUTH_SQL_FILE } = require("paths");
 
-const g_strSOCIDatabasePath = `${AUTH_SQL_FILE}.soci`;
-const g_Backend = new SQLBackend({ DatabasePath: g_strSOCIDatabasePath });
-const g_Options = { Blocking: true };
+const strSOCIDatabasePath = `${AUTH_SQL_FILE}.soci`;
+const Backend = new SQLBackend({ DatabasePath: strSOCIDatabasePath });
+const Options = { Blocking: true };
 
-const g_RunBlockingOperation = (Operation) => new Promise((Resolve, Reject) => {
-	Operation(g_Options, (OperationError, Result) => {
+const RunBlockingOperation = (Operation) => new Promise((Resolve, Reject) => {
+	Operation(Options, (OperationError, Result) => {
 		if (OperationError !== null) {
 			Reject(OperationError);
 			return;
@@ -150,11 +150,11 @@ const g_RunBlockingOperation = (Operation) => new Promise((Resolve, Reject) => {
 
 async function Main() {
 	try {
-		const AuthState = await g_RunBlockingOperation((Options, Callback) => g_Backend.Load(Options, Callback));
-		console.log(g_Backend.Path(), AuthState.Parents, AuthState.Players);
-		await g_RunBlockingOperation((Options, Callback) => g_Backend.AddParentPermission("moderator", "sourcejs.kick", -1, Options, Callback));
+		const AuthState = await RunBlockingOperation((RequestOptions, Callback) => Backend.Load(RequestOptions, Callback));
+		console.log(Backend.Path(), AuthState.Parents, AuthState.Players);
+		await RunBlockingOperation((RequestOptions, Callback) => Backend.AddParentPermission("moderator", "sourcejs.kick", -1, RequestOptions, Callback));
 	} finally {
-		await g_RunBlockingOperation((Options, Callback) => g_Backend.Unload(Options, Callback));
+		await RunBlockingOperation((RequestOptions, Callback) => Backend.Unload(RequestOptions, Callback));
 	}
 }
 
@@ -180,4 +180,4 @@ Main().catch((Exception) => console.error(Exception));
 - [`packages/sourcejs/auth/manager.js`](../../packages/sourcejs/auth/manager.js) creates the built-in backend with a `Manager` reference.
 - [`packages/sourcejs/paths.js`](../../packages/sourcejs/paths.js) exposes `AUTH_SQL_FILE` and the flat-file paths.
 - [`src/sourcejs/modules/ModuleBindings.cpp`](../../src/sourcejs/modules/ModuleBindings.cpp) installs the native SQL authorization operations.
-- [`packaging/runtime/cfg/sourcejs/auth/`](../../packaging/runtime/cfg/sourcejs/auth/) contains the packaged flat-file migration targets.
+- [`packaging/runtime/addons/sourcejs/configs/auth/`](../../packaging/runtime/addons/sourcejs/configs/auth/) contains the packaged flat-file migration targets.

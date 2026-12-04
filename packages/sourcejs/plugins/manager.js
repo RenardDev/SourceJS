@@ -44,7 +44,8 @@ function JoinPluginPath(strLeftPath, strRightPath) {
 
 function GetPluginEntryPath(strPluginDirectory, strPluginEntry) {
 	const strNormalizedPluginEntry = strPluginEntry.replace(/\\/g, "/");
-	if (strNormalizedPluginEntry.startsWith("/") || /^[A-Za-z]:/.test(strNormalizedPluginEntry) || /(^|\/)\.\.(?:\/|$)/.test(strNormalizedPluginEntry)) {
+	if (strNormalizedPluginEntry.startsWith("/") || /^[A-Za-z]:/.test(strNormalizedPluginEntry)
+		|| /(^|\/)\.\.(?:\/|$)/.test(strNormalizedPluginEntry)) {
 		throw new PluginLoadError(`Plugin entry must stay inside its directory: ${strPluginEntry}.`);
 	}
 
@@ -57,49 +58,34 @@ function IsFilesystemSafePluginName(strPluginName) {
 	}
 
 	// Custom matching rules cannot admit unsafe filesystem or logging identities.
-	return (strPluginName !== ".") && (strPluginName !== "..") && !strPluginName.includes("/") && !strPluginName.includes("\\") && !strPluginName.includes(":") && !g_UnsafePluginNamePattern.test(strPluginName);
+	return (strPluginName !== ".") && (strPluginName !== "..")
+		&& !strPluginName.includes("/") && !strPluginName.includes("\\") && !strPluginName.includes(":")
+		&& !g_UnsafePluginNamePattern.test(strPluginName);
 }
 
-function ReadDisabledPluginNames() {
-	const strPluginStateFilePath = JoinPluginPath(g_PathsRuntime.DATA_ROOT, "PluginsState.json");
-	const bPluginStateFileExists = g_FilesystemRuntime.DoesFileExist(strPluginStateFilePath);
-	if (typeof bPluginStateFileExists !== "boolean") {
-		throw new PluginLoadError(`filesystem.DoesFileExist() returned a non-boolean result for "${strPluginStateFilePath}".`);
-	}
-
-	if (bPluginStateFileExists === false) {
-		return new Set();
-	}
-
-	const strPluginStateText = g_FilesystemRuntime.ReadTextFile(strPluginStateFilePath);
-	let PluginState = null;
-
-	if (strPluginStateText.trim().length === 0) {
-		return new Set();
-	}
-
+function ReadPluginState(strPluginName) {
+	let State = null;
 	try {
-		PluginState = JSON.parse(strPluginStateText);
-	} catch (PluginStateParseError) {
-		throw new PluginLoadError(`Could not parse plugin state: ${PluginStateParseError.message}`, { cause: PluginStateParseError });
+		State = g_PluginsRuntime.ReadPluginState(strPluginName);
+	} catch (StateReadError) {
+		throw new PluginLoadError(`Could not read plugin state for "${strPluginName}".`, { cause: StateReadError });
 	}
 
-	if ((PluginState === null) || (typeof PluginState !== "object") || Array.isArray(PluginState) || !Object.hasOwn(PluginState, "Disabled")) {
-		throw new PluginLoadError("PluginsState.json must contain a Disabled string array.");
+	if ((State === null) || (typeof State !== "object") || Array.isArray(State)) {
+		throw new PluginLoadError("plugins.ReadPluginState() returned an invalid state record.");
 	}
 
-	const vecDisabledPluginNames = PluginState.Disabled;
-	if (!Array.isArray(vecDisabledPluginNames)) {
-		throw new PluginLoadError("PluginsState.json must contain a Disabled string array.");
-	}
+	return State;
+}
 
-	for (const strDisabledPluginName of vecDisabledPluginNames) {
-		if (typeof strDisabledPluginName !== "string") {
-			throw new PluginLoadError("PluginsState.json must contain a Disabled string array.");
+function FindPluginRecordByName(vecPluginRecords, strPluginName) {
+	for (const PluginRecord of vecPluginRecords) {
+		if (PluginRecord.Name === strPluginName) {
+			return PluginRecord;
 		}
 	}
 
-	return new Set(vecDisabledPluginNames);
+	return null;
 }
 
 class PluginManager extends Map {
@@ -111,6 +97,7 @@ class PluginManager extends Map {
 		}
 
 		let ValidPluginPattern = /^[A-Za-z](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/;
+
 		if (Object.hasOwn(PluginManagerOptions, "ValidPluginPattern")) {
 			ValidPluginPattern = PluginManagerOptions.ValidPluginPattern;
 		}
@@ -139,28 +126,14 @@ class PluginManager extends Map {
 	GetPluginRecordByName(strPluginName) {
 		this.AssertValidPluginName(strPluginName);
 
-		const vecPluginRecords = this.GetPluginRecords();
-		for (const PluginRecord of vecPluginRecords) {
-			if (PluginRecord.Name === strPluginName) {
-				return PluginRecord;
-			}
-		}
-
-		return null;
+		return FindPluginRecordByName(this.GetPluginRecords(), strPluginName);
 	}
 
 	GetPluginRecord(PluginSelector) {
 		if (typeof PluginSelector === "string") {
 			this.AssertValidPluginName(PluginSelector);
 
-			const vecPluginRecords = this.GetPluginRecords();
-			for (const PluginRecord of vecPluginRecords) {
-				if (PluginRecord.Name === PluginSelector) {
-					return PluginRecord;
-				}
-			}
-
-			return null;
+			return FindPluginRecordByName(this.GetPluginRecords(), PluginSelector);
 		}
 
 		if (Number.isSafeInteger(PluginSelector) && (PluginSelector > 0)) {
@@ -254,6 +227,7 @@ class PluginManager extends Map {
 	DisablePlugin(PluginSelector) {
 		const PluginRecord = this.GetPluginRecord(PluginSelector);
 		let strPluginName = "";
+
 		if (PluginRecord !== null) {
 			strPluginName = PluginRecord.Name;
 		} else if (typeof PluginSelector === "string") {
@@ -344,7 +318,21 @@ class PluginManager extends Map {
 
 		this.AssertValidPluginName(PluginSelector);
 
-		return this.PluginExists(PluginSelector) && !ReadDisabledPluginNames().has(PluginSelector);
+		if (!this.PluginExists(PluginSelector)) {
+			return false;
+		}
+
+		const State = ReadPluginState(PluginSelector);
+		if (!Object.hasOwn(State, "Disabled")) {
+			return true;
+		}
+
+		const bDisabled = State.Disabled;
+		if (typeof bDisabled !== "boolean") {
+			throw new PluginLoadError(`Plugin "${PluginSelector}" has invalid Disabled state.`);
+		}
+
+		return !bDisabled;
 	}
 
 	PluginExists(strPluginName) {
@@ -465,6 +453,7 @@ class PluginManager extends Map {
 		}
 
 		let strPluginEntry = "index.js";
+
 		if (bPluginManifestExists) {
 			strPluginEntry = PluginInfo.FromManifest(PluginSelector, strPluginDirectory).Entry;
 		}
@@ -501,28 +490,35 @@ class PluginManager extends Map {
 		const strPluginDirectory = this.GetPluginDirectory(strPluginName);
 		const bPluginEnabled = this.IsPluginEnabled(strPluginName);
 		const strPluginFilePath = this.GetPluginFilePath(strPluginName);
-		const PluginRecord = { Directory: strPluginDirectory, Enabled: bPluginEnabled, Entry: strPluginFilePath, Index: -1, Loaded: false, Name: strPluginName };
+		const PluginRecord = {
+			Directory: strPluginDirectory,
+			Enabled: bPluginEnabled,
+			Entry: strPluginFilePath,
+			Index: -1,
+			Loaded: false,
+			Name: strPluginName,
+		};
 
 		return PluginInfo.FromRecord(PluginRecord);
 	}
 
 	RequirePluginRecord(PluginSelector) {
 		const PluginRecord = this.GetPluginRecord(PluginSelector);
-		if (PluginRecord === null) {
-			if (typeof PluginSelector === "string") {
-				this.AssertValidPluginName(PluginSelector);
-
-				if (this.PluginExists(PluginSelector)) {
-					throw new PluginNotLoaded(`Plugin "${PluginSelector}" is not loaded.`);
-				}
-			} else {
-				throw new PluginNotLoaded(`Plugin index ${PluginSelector} is not loaded.`);
-			}
-
-			throw new PluginFileNotFoundError(`Plugin "${PluginSelector}" does not exist.`);
+		if (PluginRecord !== null) {
+			return PluginRecord;
 		}
 
-		return PluginRecord;
+		if (typeof PluginSelector !== "string") {
+			throw new PluginNotLoaded(`Plugin index ${PluginSelector} is not loaded.`);
+		}
+
+		this.AssertValidPluginName(PluginSelector);
+
+		if (this.PluginExists(PluginSelector)) {
+			throw new PluginNotLoaded(`Plugin "${PluginSelector}" is not loaded.`);
+		}
+
+		throw new PluginFileNotFoundError(`Plugin "${PluginSelector}" does not exist.`);
 	}
 
 	AssertValidPluginName(strPluginName) {
@@ -538,8 +534,9 @@ class PluginManager extends Map {
 		}
 
 		const setPluginRecordNames = new Set();
-		const setPluginRecordIndexes = new Set();
+		const setPluginRecordIndices = new Set();
 		const setLoadedPluginNames = new Set();
+
 		for (const PluginRecord of vecPluginRecords) {
 			if ((PluginRecord === null) || (typeof PluginRecord !== "object") || Array.isArray(PluginRecord)) {
 				throw new PluginLoadError("plugins.GetPluginRecords() returned an invalid plugin record.");
@@ -558,10 +555,11 @@ class PluginManager extends Map {
 
 			const strPluginName = PluginRecord.Name;
 			const strPluginDirectory = PluginRecord.Directory;
-			const strPluginEntry = PluginRecord.Entry;
+			const strPluginEntryPath = PluginRecord.Entry;
 			const bPluginEnabled = PluginRecord.Enabled;
 			const bPluginLoaded = PluginRecord.Loaded;
 			const unPluginIndex = PluginRecord.Index;
+
 			if ((typeof strPluginName !== "string") || !this.IsValidPluginName(strPluginName)) {
 				throw new PluginLoadError("plugins.GetPluginRecords() returned an invalid plugin Name.");
 			}
@@ -570,7 +568,7 @@ class PluginManager extends Map {
 				throw new PluginLoadError(`Plugin "${strPluginName}" has an invalid Directory.`);
 			}
 
-			if ((typeof strPluginEntry !== "string") || (strPluginEntry.length === 0)) {
+			if ((typeof strPluginEntryPath !== "string") || (strPluginEntryPath.length === 0)) {
 				throw new PluginLoadError(`Plugin "${strPluginName}" has an invalid Entry path.`);
 			}
 
@@ -590,12 +588,12 @@ class PluginManager extends Map {
 				throw new PluginLoadError(`plugins.GetPluginRecords() returned duplicate plugin "${strPluginName}" records.`);
 			}
 
-			if (setPluginRecordIndexes.has(unPluginIndex)) {
+			if (setPluginRecordIndices.has(unPluginIndex)) {
 				throw new PluginLoadError(`plugins.GetPluginRecords() returned duplicate plugin Index ${unPluginIndex}.`);
 			}
 
 			setPluginRecordNames.add(strPluginName);
-			setPluginRecordIndexes.add(unPluginIndex);
+			setPluginRecordIndices.add(unPluginIndex);
 
 			if (bPluginLoaded === false) {
 				continue;

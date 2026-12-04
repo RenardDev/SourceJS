@@ -1,8 +1,7 @@
 {
 	"Name": "api-events-hooks",
 	"Entry": "index.js",
-	"Autoload": false,
-	"Version": "1.0.0",
-	"Author": "SourceJS",
+	"Version": "0.4.0",
+	"Author": "RenardDev",
 	"Description": "Live event, listener, KeyValues, bitbuffer, Detours call, trampoline and memory hook examples."
 }

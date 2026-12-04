@@ -350,7 +350,7 @@ const g_NativeWeaponFilters = {
 };
 
 const g_NativeWeapons = {
-	Classes() {
+	GetClasses() {
 		return Array.from(new Set(GetCurrentWeaponIndexes().map((unIndex) => g_mapEntityRecords.get(unIndex).ClassName)));
 	},
 };
@@ -592,9 +592,9 @@ function VerifyWeaponDocumentationCleanup(vecExamples) {
 		0,
 	];
 	const vecSpecifications = [
-		{ Name: "g_InspectWeaponLifecycle", Kind: "LIFECYCLE" },
-		{ Name: "g_InspectWeaponClipProperty", Kind: "PROPERTY" },
-		{ Name: "g_InspectWeaponDataMap", Kind: "DATAMAP" },
+		{ Name: "InspectWeaponLifecycle", Kind: "LIFECYCLE" },
+		{ Name: "InspectWeaponClipProperty", Kind: "PROPERTY" },
+		{ Name: "InspectWeaponDataMap", Kind: "DATAMAP" },
 	];
 	let unScenarioCount = 0;
 	for (const Specification of vecSpecifications) {
@@ -758,7 +758,7 @@ function VerifyWeaponDocumentationCleanup(vecExamples) {
 function VerifyNamedWeaponFilterCleanup(vecExamples, WeaponFilters) {
 	const strFilterName = "ExampleEvenWeaponIndex";
 	const unExpectedScenarioCount = 15;
-	const strExample = vecExamples.find(strSource => strSource.includes("const g_InspectNamedWeaponFilter ="));
+	const strExample = vecExamples.find((strSource) => strSource.includes("const InspectNamedWeaponFilter ="));
 	g_Assert.equal(typeof strExample, "string");
 	const RunExample = new Function("require", "console", strExample);
 	const IteratorClass = WeaponFilters.WeaponIterator;

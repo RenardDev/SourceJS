@@ -39,16 +39,18 @@ const { GrantPlayerPermission, RevokePlayerPermission, TestPermission } = requir
 | [`MODULE_NAME`](#module_name) | Constant | JavaScript module name, `"core/command/auth"`. |
 | [`AddParentToParent`](#addparenttoparent) | Function | `AddParentToParent(strParentName, strInheritedParentName)` |
 | [`AddPlayerToParent`](#addplayertoparent) | Function | `AddPlayerToParent(Subject, strParentName)` |
-| `DispatchAuthenticationCommand` | Function | `DispatchAuthenticationCommand(vecArguments)` validates the tokenized `auth` command, shows help or dispatches the selected operation, and returns `undefined`. Invalid arguments log a warning before dispatch. |
+| `DispatchAuthenticationCommand` | Function | `DispatchAuthenticationCommand(vecArguments, PrintOutput?)` validates the tokenized `auth` command, shows help or dispatches the selected operation, and returns `undefined`. The optional `PrintOutput(strText)` callback receives routed output. Invalid arguments log a warning and stop dispatch. |
 | [`GrantParentPermission`](#grantparentpermission) | Function | `GrantParentPermission(strParentName, strPermission)` |
 | [`GrantPlayerPermission`](#grantplayerpermission) | Function | `GrantPlayerPermission(Subject, strPermission)` |
-| [`PrintAuthParents`](#printauthparents) | Function | `PrintAuthParents()` |
-| [`PrintAuthPlayers`](#printauthplayers) | Function | `PrintAuthPlayers()` |
+| [`PrintAuthParents`](#printauthparents) | Function | `PrintAuthParents(PrintOutput?)` prints the parent snapshot as JSON and returns it. The optional `PrintOutput(strText)` callback receives the JSON string. |
+| [`PrintAuthPlayers`](#printauthplayers) | Function | `PrintAuthPlayers(PrintOutput?)` prints the player snapshot as JSON and returns it. The optional `PrintOutput(strText)` callback receives the JSON string. |
 | [`RemoveParentFromParent`](#removeparentfromparent) | Function | `RemoveParentFromParent(strParentName, strInheritedParentName)` |
 | [`RemovePlayerFromParent`](#removeplayerfromparent) | Function | `RemovePlayerFromParent(Subject, strParentName)` |
 | [`RevokeParentPermission`](#revokeparentpermission) | Function | `RevokeParentPermission(strParentName, strPermission)` |
 | [`RevokePlayerPermission`](#revokeplayerpermission) | Function | `RevokePlayerPermission(Subject, strPermission)` |
-| [`TestPermission`](#testpermission) | Function | `TestPermission(Subject, strPermission)` |
+| [`TestPermission`](#testpermission) | Function | `TestPermission(Subject, strPermission)` logs the effective permission check and returns its boolean result. |
+
+Each mutating helper logs the outcome and returns the boolean from the corresponding `auth` operation.
 
 ## Examples
 
@@ -87,12 +89,12 @@ function UnloadPlugin() {
 exports.Unload = UnloadPlugin;
 
 // Use an existing parent in an isolated test configuration with no concurrent writers.
-const g_ParentRecord = GetParent(g_strParentName);
-if ((g_ParentRecord === null) || (typeof g_ParentRecord !== "object") || !Array.isArray(g_ParentRecord.Parents)) {
+const ParentRecord = GetParent(g_strParentName);
+if ((ParentRecord === null) || (typeof ParentRecord !== "object") || !Array.isArray(ParentRecord.Parents)) {
 	throw new Error("An existing parent record is required for this example.");
 }
 
-if (!g_ParentRecord.Parents.includes(g_strInheritedParentName)) {
+if (!ParentRecord.Parents.includes(g_strInheritedParentName)) {
 	if (!AddParentToParent(g_strParentName, g_strInheritedParentName)) {
 		throw new Error(`Unable to make ${g_strParentName} inherit ${g_strInheritedParentName}.`);
 	}
@@ -129,12 +131,12 @@ function UnloadPlugin() {
 exports.Unload = UnloadPlugin;
 
 // Use an existing player record in an isolated configuration with no concurrent writers.
-const g_PlayerRecord = GetPlayer(g_strPlayerSubject);
-if ((g_PlayerRecord === null) || (typeof g_PlayerRecord !== "object") || !Array.isArray(g_PlayerRecord.Parents)) {
+const PlayerRecord = GetPlayer(g_strPlayerSubject);
+if ((PlayerRecord === null) || (typeof PlayerRecord !== "object") || !Array.isArray(PlayerRecord.Parents)) {
 	throw new Error("An existing player record is required for this example.");
 }
 
-if (!g_PlayerRecord.Parents.includes(g_strParentName)) {
+if (!PlayerRecord.Parents.includes(g_strParentName)) {
 	if (!AddPlayerToParent(g_strPlayerSubject, g_strParentName)) {
 		throw new Error(`Unable to assign ${g_strPlayerSubject} to ${g_strParentName}.`);
 	}
@@ -149,27 +151,27 @@ if (!g_PlayerRecord.Parents.includes(g_strParentName)) {
 const { GrantParentPermission, RevokeParentPermission } = require("core/command/auth");
 const { GetParent } = require("auth");
 
-const g_strParentName = "match_admin";
-const g_strPermission = "sourcejs.match.start";
+const strParentName = "match_admin";
+const strPermission = "sourcejs.match.start";
 
 // Use an existing parent in an isolated test configuration with no concurrent writers.
-const g_ParentRecord = GetParent(g_strParentName);
-if ((g_ParentRecord === null) || (typeof g_ParentRecord !== "object") || !Array.isArray(g_ParentRecord.Permissions)) {
+const ParentRecord = GetParent(strParentName);
+if ((ParentRecord === null) || (typeof ParentRecord !== "object") || !Array.isArray(ParentRecord.Permissions)) {
 	throw new Error("An existing parent record is required for this example.");
 }
 
-const g_bHadDirectPermission = g_ParentRecord.Permissions.includes(g_strPermission);
-if (!g_bHadDirectPermission) {
-	if (!GrantParentPermission(g_strParentName, g_strPermission)) {
-		throw new Error(`Unable to grant ${g_strPermission} to ${g_strParentName}.`);
+const bHadDirectPermission = ParentRecord.Permissions.includes(strPermission);
+if (!bHadDirectPermission) {
+	if (!GrantParentPermission(strParentName, strPermission)) {
+		throw new Error(`Unable to grant ${strPermission} to ${strParentName}.`);
 	}
 }
 
 try {
-	console.log(`${g_strParentName} may now start matches.`);
+	console.log(`${strParentName} may now start matches.`);
 } finally {
-	if (!g_bHadDirectPermission && !RevokeParentPermission(g_strParentName, g_strPermission)) {
-		throw new Error(`Unable to revoke ${g_strPermission} from ${g_strParentName} during cleanup.`);
+	if (!bHadDirectPermission && !RevokeParentPermission(strParentName, strPermission)) {
+		throw new Error(`Unable to revoke ${strPermission} from ${strParentName} during cleanup.`);
 	}
 }
 ```
@@ -180,27 +182,27 @@ try {
 const { GrantPlayerPermission, RevokePlayerPermission } = require("core/command/auth");
 const { GetPlayer } = require("auth");
 
-const g_strPlayerSubject = "STEAM_1:1:12345";
-const g_strPermission = "sourcejs.match.pause";
+const strPlayerSubject = "STEAM_1:1:12345";
+const strPermission = "sourcejs.match.pause";
 
 // Use an existing player record in an isolated configuration with no concurrent writers.
-const g_PlayerRecord = GetPlayer(g_strPlayerSubject);
-if ((g_PlayerRecord === null) || (typeof g_PlayerRecord !== "object") || !Array.isArray(g_PlayerRecord.Permissions)) {
+const PlayerRecord = GetPlayer(strPlayerSubject);
+if ((PlayerRecord === null) || (typeof PlayerRecord !== "object") || !Array.isArray(PlayerRecord.Permissions)) {
 	throw new Error("An existing player record is required for this example.");
 }
 
-const g_bHadDirectPermission = g_PlayerRecord.Permissions.includes(g_strPermission);
-if (!g_bHadDirectPermission) {
-	if (!GrantPlayerPermission(g_strPlayerSubject, g_strPermission)) {
-		throw new Error(`Unable to grant ${g_strPermission} to ${g_strPlayerSubject}.`);
+const bHadDirectPermission = PlayerRecord.Permissions.includes(strPermission);
+if (!bHadDirectPermission) {
+	if (!GrantPlayerPermission(strPlayerSubject, strPermission)) {
+		throw new Error(`Unable to grant ${strPermission} to ${strPlayerSubject}.`);
 	}
 }
 
 try {
-	console.log(`${g_strPlayerSubject} may now pause matches.`);
+	console.log(`${strPlayerSubject} may now pause matches.`);
 } finally {
-	if (!g_bHadDirectPermission && !RevokePlayerPermission(g_strPlayerSubject, g_strPermission)) {
-		throw new Error(`Unable to revoke ${g_strPermission} from ${g_strPlayerSubject} during cleanup.`);
+	if (!bHadDirectPermission && !RevokePlayerPermission(strPlayerSubject, strPermission)) {
+		throw new Error(`Unable to revoke ${strPermission} from ${strPlayerSubject} during cleanup.`);
 	}
 }
 ```
@@ -220,8 +222,8 @@ This call logs the complete returned parent-authorization records before returni
 ```js
 const { PrintAuthParents } = require("core/command/auth");
 
-const g_AuthParents = PrintAuthParents();
-console.log(`Configured parent groups: ${Object.keys(g_AuthParents).join(", ") || "none"}`);
+const ParentPermissions = PrintAuthParents();
+console.log(`Configured parent groups: ${Object.keys(ParentPermissions).join(", ") || "none"}`);
 ```
 
 ### `PrintAuthPlayers`
@@ -231,8 +233,8 @@ This call logs the complete returned player-authorization records, including pla
 ```js
 const { PrintAuthPlayers } = require("core/command/auth");
 
-const g_AuthPlayers = PrintAuthPlayers();
-console.log(`Players with explicit authorization: ${Object.keys(g_AuthPlayers).length}`);
+const PlayerPermissions = PrintAuthPlayers();
+console.log(`Players with explicit authorization: ${Object.keys(PlayerPermissions).length}`);
 ```
 
 ### `RemoveParentFromParent`
@@ -241,29 +243,29 @@ console.log(`Players with explicit authorization: ${Object.keys(g_AuthPlayers).l
 const { AddParentToParent, RemoveParentFromParent } = require("core/command/auth");
 const { GetParent } = require("auth");
 
-const g_strParentName = "match_admin";
-const g_strInheritedParentName = "moderator";
+const strParentName = "match_admin";
+const strInheritedParentName = "moderator";
 
 // Run only in an isolated configuration with no concurrent authorization changes.
-const g_ParentRecord = GetParent(g_strParentName);
-if ((g_ParentRecord === null) || (typeof g_ParentRecord !== "object") || !Array.isArray(g_ParentRecord.Parents)) {
+const ParentRecord = GetParent(strParentName);
+if ((ParentRecord === null) || (typeof ParentRecord !== "object") || !Array.isArray(ParentRecord.Parents)) {
 	throw new Error("An existing parent record is required for this example.");
 }
 
-if (g_ParentRecord.Parents.includes(g_strInheritedParentName)) {
+if (ParentRecord.Parents.includes(strInheritedParentName)) {
 	throw new Error("Choose an inheritance that does not already exist; this example removes it.");
 }
 
-if (!AddParentToParent(g_strParentName, g_strInheritedParentName)) {
-	throw new Error(`Unable to make ${g_strParentName} inherit ${g_strInheritedParentName}.`);
+if (!AddParentToParent(strParentName, strInheritedParentName)) {
+	throw new Error(`Unable to make ${strParentName} inherit ${strInheritedParentName}.`);
 }
 
-const g_bParentRemoved = RemoveParentFromParent(g_strParentName, g_strInheritedParentName);
-if (!g_bParentRemoved) {
-	throw new Error(`Unable to remove inherited parent ${g_strInheritedParentName} from ${g_strParentName}.`);
+const bInheritanceRemoved = RemoveParentFromParent(strParentName, strInheritedParentName);
+if (!bInheritanceRemoved) {
+	throw new Error(`Unable to remove inherited parent ${strInheritedParentName} from ${strParentName}.`);
 }
 
-console.log(`Removed inherited parent: ${g_bParentRemoved}`);
+console.log(`Removed inherited parent: ${bInheritanceRemoved}`);
 ```
 
 ### `RemovePlayerFromParent`
@@ -272,29 +274,29 @@ console.log(`Removed inherited parent: ${g_bParentRemoved}`);
 const { AddPlayerToParent, RemovePlayerFromParent } = require("core/command/auth");
 const { GetPlayer } = require("auth");
 
-const g_strPlayerSubject = "STEAM_1:1:12345";
-const g_strParentName = "match_admin";
+const strPlayerSubject = "STEAM_1:1:12345";
+const strParentName = "match_admin";
 
 // Run only in an isolated configuration with no concurrent authorization changes.
-const g_PlayerRecord = GetPlayer(g_strPlayerSubject);
-if ((g_PlayerRecord === null) || (typeof g_PlayerRecord !== "object") || !Array.isArray(g_PlayerRecord.Parents)) {
+const PlayerRecord = GetPlayer(strPlayerSubject);
+if ((PlayerRecord === null) || (typeof PlayerRecord !== "object") || !Array.isArray(PlayerRecord.Parents)) {
 	throw new Error("An existing player record is required for this example.");
 }
 
-if (g_PlayerRecord.Parents.includes(g_strParentName)) {
+if (PlayerRecord.Parents.includes(strParentName)) {
 	throw new Error("Choose a membership that does not already exist; this example removes it.");
 }
 
-if (!AddPlayerToParent(g_strPlayerSubject, g_strParentName)) {
-	throw new Error(`Unable to assign ${g_strPlayerSubject} to ${g_strParentName}.`);
+if (!AddPlayerToParent(strPlayerSubject, strParentName)) {
+	throw new Error(`Unable to assign ${strPlayerSubject} to ${strParentName}.`);
 }
 
-const g_bPlayerRemoved = RemovePlayerFromParent(g_strPlayerSubject, g_strParentName);
-if (!g_bPlayerRemoved) {
-	throw new Error(`Unable to remove ${g_strPlayerSubject} from ${g_strParentName}.`);
+const bMembershipRemoved = RemovePlayerFromParent(strPlayerSubject, strParentName);
+if (!bMembershipRemoved) {
+	throw new Error(`Unable to remove ${strPlayerSubject} from ${strParentName}.`);
 }
 
-console.log(`Removed player parent: ${g_bPlayerRemoved}`);
+console.log(`Removed player membership: ${bMembershipRemoved}`);
 ```
 
 ### `RevokeParentPermission`
@@ -303,29 +305,29 @@ console.log(`Removed player parent: ${g_bPlayerRemoved}`);
 const { GrantParentPermission, RevokeParentPermission } = require("core/command/auth");
 const { GetParent } = require("auth");
 
-const g_strParentName = "match_admin";
-const g_strPermission = "sourcejs.match.cancel";
+const strParentName = "match_admin";
+const strPermission = "sourcejs.match.cancel";
 
 // Run only in an isolated configuration with no concurrent authorization changes.
-const g_ParentRecord = GetParent(g_strParentName);
-if ((g_ParentRecord === null) || (typeof g_ParentRecord !== "object") || !Array.isArray(g_ParentRecord.Permissions)) {
+const ParentRecord = GetParent(strParentName);
+if ((ParentRecord === null) || (typeof ParentRecord !== "object") || !Array.isArray(ParentRecord.Permissions)) {
 	throw new Error("An existing parent record is required for this example.");
 }
 
-if (g_ParentRecord.Permissions.includes(g_strPermission)) {
+if (ParentRecord.Permissions.includes(strPermission)) {
 	throw new Error("Choose a direct permission that does not already exist; this example revokes it.");
 }
 
-if (!GrantParentPermission(g_strParentName, g_strPermission)) {
-	throw new Error(`Unable to grant ${g_strPermission} to ${g_strParentName}.`);
+if (!GrantParentPermission(strParentName, strPermission)) {
+	throw new Error(`Unable to grant ${strPermission} to ${strParentName}.`);
 }
 
-const g_bParentPermissionRevoked = RevokeParentPermission(g_strParentName, g_strPermission);
-if (!g_bParentPermissionRevoked) {
-	throw new Error(`Unable to revoke ${g_strPermission} from ${g_strParentName}.`);
+const bParentPermissionRevoked = RevokeParentPermission(strParentName, strPermission);
+if (!bParentPermissionRevoked) {
+	throw new Error(`Unable to revoke ${strPermission} from ${strParentName}.`);
 }
 
-console.log(`Revoked parent permission: ${g_bParentPermissionRevoked}`);
+console.log(`Revoked parent permission: ${bParentPermissionRevoked}`);
 ```
 
 ### `RevokePlayerPermission`
@@ -334,29 +336,29 @@ console.log(`Revoked parent permission: ${g_bParentPermissionRevoked}`);
 const { GrantPlayerPermission, RevokePlayerPermission } = require("core/command/auth");
 const { GetPlayer } = require("auth");
 
-const g_strPlayerSubject = "STEAM_1:1:12345";
-const g_strPermission = "sourcejs.match.cancel";
+const strPlayerSubject = "STEAM_1:1:12345";
+const strPermission = "sourcejs.match.cancel";
 
 // Run only in an isolated configuration with no concurrent authorization changes.
-const g_PlayerRecord = GetPlayer(g_strPlayerSubject);
-if ((g_PlayerRecord === null) || (typeof g_PlayerRecord !== "object") || !Array.isArray(g_PlayerRecord.Permissions)) {
+const PlayerRecord = GetPlayer(strPlayerSubject);
+if ((PlayerRecord === null) || (typeof PlayerRecord !== "object") || !Array.isArray(PlayerRecord.Permissions)) {
 	throw new Error("An existing player record is required for this example.");
 }
 
-if (g_PlayerRecord.Permissions.includes(g_strPermission)) {
+if (PlayerRecord.Permissions.includes(strPermission)) {
 	throw new Error("Choose a direct permission that does not already exist; this example revokes it.");
 }
 
-if (!GrantPlayerPermission(g_strPlayerSubject, g_strPermission)) {
-	throw new Error(`Unable to grant ${g_strPermission} to ${g_strPlayerSubject}.`);
+if (!GrantPlayerPermission(strPlayerSubject, strPermission)) {
+	throw new Error(`Unable to grant ${strPermission} to ${strPlayerSubject}.`);
 }
 
-const g_bPlayerPermissionRevoked = RevokePlayerPermission(g_strPlayerSubject, g_strPermission);
-if (!g_bPlayerPermissionRevoked) {
-	throw new Error(`Unable to revoke ${g_strPermission} from ${g_strPlayerSubject}.`);
+const bPlayerPermissionRevoked = RevokePlayerPermission(strPlayerSubject, strPermission);
+if (!bPlayerPermissionRevoked) {
+	throw new Error(`Unable to revoke ${strPermission} from ${strPlayerSubject}.`);
 }
 
-console.log(`Revoked player permission: ${g_bPlayerPermissionRevoked}`);
+console.log(`Revoked player permission: ${bPlayerPermissionRevoked}`);
 ```
 
 ### `TestPermission`
@@ -365,29 +367,29 @@ console.log(`Revoked player permission: ${g_bPlayerPermissionRevoked}`);
 const { GrantPlayerPermission, RevokePlayerPermission, TestPermission } = require("core/command/auth");
 const { GetPlayer } = require("auth");
 
-const g_strPlayerSubject = "STEAM_1:1:12345";
-const g_strPermission = "sourcejs.match.status";
+const strPlayerSubject = "STEAM_1:1:12345";
+const strPermission = "sourcejs.match.status";
 
 // Run only in an isolated configuration with no concurrent authorization changes.
-const g_PlayerRecord = GetPlayer(g_strPlayerSubject);
-if ((g_PlayerRecord === null) || (typeof g_PlayerRecord !== "object") || !Array.isArray(g_PlayerRecord.Permissions)) {
+const PlayerRecord = GetPlayer(strPlayerSubject);
+if ((PlayerRecord === null) || (typeof PlayerRecord !== "object") || !Array.isArray(PlayerRecord.Permissions)) {
 	throw new Error("An existing player record is required for this example.");
 }
 
-const g_bHadDirectPermission = g_PlayerRecord.Permissions.includes(g_strPermission);
-if (!g_bHadDirectPermission) {
-	if (!GrantPlayerPermission(g_strPlayerSubject, g_strPermission)) {
-		throw new Error(`Unable to grant ${g_strPermission} to ${g_strPlayerSubject}.`);
+const bHadDirectPermission = PlayerRecord.Permissions.includes(strPermission);
+if (!bHadDirectPermission) {
+	if (!GrantPlayerPermission(strPlayerSubject, strPermission)) {
+		throw new Error(`Unable to grant ${strPermission} to ${strPlayerSubject}.`);
 	}
 }
 
 try {
-	if (!TestPermission(g_strPlayerSubject, g_strPermission)) {
-		throw new Error(`${g_strPlayerSubject} should have ${g_strPermission}.`);
+	if (!TestPermission(strPlayerSubject, strPermission)) {
+		throw new Error(`${strPlayerSubject} should have ${strPermission}.`);
 	}
 } finally {
-	if (!g_bHadDirectPermission && !RevokePlayerPermission(g_strPlayerSubject, g_strPermission)) {
-		throw new Error(`Unable to revoke ${g_strPermission} from ${g_strPlayerSubject} during cleanup.`);
+	if (!bHadDirectPermission && !RevokePlayerPermission(strPlayerSubject, strPermission)) {
+		throw new Error(`Unable to revoke ${strPermission} from ${strPlayerSubject} during cleanup.`);
 	}
 }
 ```
@@ -400,10 +402,8 @@ try {
 - Treat player subjects, parent names, and permission strings as external identifiers; validate or choose them before calling these helpers.
 - Check every boolean returned by a mutating helper. A failed cleanup means the authorization state may still contain the
   change.
-- `PrintAuthParents()` and `PrintAuthPlayers()` write JSON through the core command logger and also return the corresponding
-  authorization objects.
-- `TestPermission()` logs the decision and returns the same boolean result. Use the returned boolean for control flow; treat
-  the command-log text as diagnostic output.
+- When `PrintOutput` is omitted, `PrintAuthParents()` and `PrintAuthPlayers()` send JSON to the core command logger.
+- Use the boolean from `TestPermission()` for control flow.
 - Run mutating examples only against existing records in an isolated test configuration without concurrent authorization writers.
   They inspect direct permissions or memberships before changing them; a successful add alone does not prove the entry was new.
 - These helpers are not transactions. They log after calling the authorization API, so a logging exception can occur after a

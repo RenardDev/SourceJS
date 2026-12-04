@@ -9,13 +9,14 @@ set(V8_CONFIG "x86.release" CACHE STRING "V8 out config directory.")
 
 # Architecture flags must precede project() because it initializes the toolchain flags.
 if((UNIX OR (SOURCEJS_PLATFORM STREQUAL "linux")) AND (SOURCEJS_ARCH STREQUAL "x86"))
+	string(APPEND CMAKE_C_FLAGS_INIT " -m32")
 	string(APPEND CMAKE_CXX_FLAGS_INIT " -m32")
 	string(APPEND CMAKE_EXE_LINKER_FLAGS_INIT " -m32")
 	string(APPEND CMAKE_SHARED_LINKER_FLAGS_INIT " -m32")
 	string(APPEND CMAKE_MODULE_LINKER_FLAGS_INIT " -m32")
 endif()
 
-project(SourceJS VERSION 0.3.0 LANGUAGES CXX)
+project(SourceJS VERSION 0.4.0 LANGUAGES C CXX)
 
 if(NOT HL2SDK_ROOT)
 	message(FATAL_ERROR "HL2SDK_ROOT is required.")
@@ -32,8 +33,58 @@ SourceJSRequireSupportedTarget("${SOURCEJS_SDK_BRANCH}" "${SOURCEJS_PLATFORM}" "
 
 find_package(SOCI CONFIG REQUIRED)
 find_package(redis++ CONFIG REQUIRED)
+find_package(CURL 8.16 CONFIG REQUIRED COMPONENTS WS WSS)
 find_package(cpr CONFIG REQUIRED)
+find_package(RapidJSON CONFIG REQUIRED)
+find_package(OpenSSL CONFIG REQUIRED COMPONENTS Crypto)
 find_package(ZLIB REQUIRED)
+
+option(SOURCEJS_ENABLE_TRACY "Include the runtime opt-in Tracy client." ON)
+option(SOURCEJS_WARN_UNUSED_FUNCTIONS "Enable compiler diagnostics for unused functions." ON)
+
+if(SOURCEJS_ENABLE_TRACY)
+	include(FetchContent)
+	set(TRACY_STATIC ON)
+	set(TRACY_ENABLE ON)
+	set(TRACY_MANUAL_LIFETIME ON)
+	set(TRACY_ON_DEMAND ON)
+	set(TRACY_ONLY_LOCALHOST ON)
+	set(TRACY_NO_BROADCAST ON)
+	set(TRACY_NO_CODE_TRANSFER ON)
+	set(TRACY_NO_CALLSTACK ON)
+	set(TRACY_NO_CRASH_HANDLER ON)
+	set(TRACY_NO_CONTEXT_SWITCH ON)
+	set(TRACY_NO_SAMPLING ON)
+	set(TRACY_NO_SYSTEM_TRACING ON)
+	set(TRACY_NO_FRAME_IMAGE ON)
+	set(TRACY_NO_VSYNC_CAPTURE ON)
+	FetchContent_Declare(sourcejs_tracy
+		URL https://codeload.github.com/wolfpld/tracy/tar.gz/f2a4f2529e7e71844c9e434b877770a21ecf7587
+		URL_HASH SHA256=12e847c3a50e4dba3f7d05d3b0abce4c8d635fec979b6ba9395ce8e863d96dec
+		DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+		SOURCE_SUBDIR sourcejs-populate-only
+	)
+	FetchContent_MakeAvailable(sourcejs_tracy)
+	add_subdirectory("${sourcejs_tracy_SOURCE_DIR}" "${sourcejs_tracy_BINARY_DIR}" EXCLUDE_FROM_ALL)
+	target_compile_definitions(TracyClient PUBLIC TRACY_DELAYED_INIT)
+	set_target_properties(TracyClient PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
+	if(SOURCEJS_PLATFORM STREQUAL "linux")
+		# Tracy's default allocator uses initial-exec TLS, which can exhaust the server's dlopen reserve.
+		target_include_directories(TracyClient PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+		target_compile_definitions(TracyClient PRIVATE TRACY_HAS_CUSTOM_ALLOCATOR "TRACY_PLATFORM_HEADER=\"sourcejs/TracyPlatform.h\"")
+	endif()
+
+	if(MSVC)
+		set_target_properties(TracyClient PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+	endif()
+
+	if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+		target_compile_options(TracyClient PRIVATE -fno-gnu-unique)
+	endif()
+endif()
+
+include(cmake/SourceJSMiniFastDL.cmake)
 
 if((WIN32 OR (SOURCEJS_PLATFORM STREQUAL "windows")) AND TARGET SQLite3::SQLite3 AND VCPKG_INSTALLED_DIR AND VCPKG_TARGET_TRIPLET)
 	set(strSourceJSSQLiteTarget SQLite3::SQLite3)
@@ -135,16 +186,25 @@ set(vecSourceJSSources
 	src/sourcejs/GlobalAddressGameData.cpp
 	src/sourcejs/HookManager.cpp
 	src/sourcejs/ListenerPayload.cpp
+	src/sourcejs/LoadPath.cpp
 	src/sourcejs/Log.cpp
+	src/sourcejs/ManagerManifest.cpp
+	src/sourcejs/ManagerState.cpp
 	src/sourcejs/MemoryHookManager.cpp
 	src/sourcejs/ModuleRegistry.cpp
 	src/sourcejs/modules/ModuleBindings.cpp
 	src/sourcejs/PluginManager.cpp
+	src/sourcejs/Profiler.cpp
 	src/sourcejs/RuntimePaths.cpp
 	src/sourcejs/SourceSDKKeyValues.cpp
 	src/sourcejs/SourceJSPlugin.cpp
 	src/sourcejs/SourceModGameData.cpp
+	src/sourcejs/V8CPUProfiler.cpp
 	src/sourcejs/V8Runtime.cpp
+	src/sourcejs/WebSocket.cpp
+	src/sourcejs/MiniFastDL.cpp
+	src/sourcejs/MiniFastDLCommands.cpp
+	src/sourcejs/MCPServer.cpp
 	thirdparty/Detours/Detours.cpp
 )
 
@@ -173,6 +233,29 @@ endif()
 add_library(sourcejs MODULE ${vecSourceJSSources})
 
 target_compile_features(sourcejs PRIVATE cxx_std_20)
+target_compile_definitions(sourcejs PRIVATE SOURCEJS_HAS_OPENSSL_JWT=1)
+
+if(SOURCEJS_ENABLE_TRACY)
+	target_compile_definitions(sourcejs PRIVATE SOURCEJS_HAS_TRACY=1)
+	target_link_libraries(sourcejs PRIVATE Tracy::TracyClient)
+	install(FILES "${sourcejs_tracy_SOURCE_DIR}/LICENSE" DESTINATION addons/sourcejs/bin/tracy RENAME "LICENSE-Tracy.txt")
+	set(SOURCEJS_TRACY_TOOLS_ARCHIVE "" CACHE FILEPATH "Use a local copy of the pinned platform Tracy release ZIP when installing.")
+
+	if(WIN32)
+		set(strTracyArchiveName "windows-0.15.0.zip")
+		set(strTracyArchiveSHA256 "3549555e0ce253932b9e37dc2c2b72af9fe46f65c64391cbf1762a4a510f67c7")
+		set(vecTracyPrograms tracy-capture.exe tracy-capture-daemon.exe tracy-csvexport.exe tracy-import-chrome.exe tracy-import-fuchsia.exe tracy-merge.exe tracy-profiler.exe tracy-update.exe)
+	elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		set(strTracyArchiveName "linux-0.15.0.zip")
+		set(strTracyArchiveSHA256 "62e6208655d857659cc79e1bea24a190241b10fa88a7f7f88ae2d434725bce39")
+		set(vecTracyPrograms tracy-capture tracy-capture-daemon tracy-csvexport tracy-import-chrome tracy-import-fuchsia tracy-merge tracy-monitor tracy-profiler-x86_64.AppImage tracy-update)
+	endif()
+
+	if(vecTracyPrograms)
+		configure_file(cmake/InstallTracyTools.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/InstallTracyTools.cmake" @ONLY)
+		install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/InstallTracyTools.cmake")
+	endif()
+endif()
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 	target_compile_options(sourcejs PRIVATE
@@ -285,6 +368,10 @@ if(WIN32 OR (SOURCEJS_PLATFORM STREQUAL "windows"))
 
 	target_compile_options(sourcejs PRIVATE /W4 /permissive- /EHsc /MP /Zc:__cplusplus /Zc:rewrittenExpressions- /Zc:strictStrings-)
 
+	if(SOURCEJS_WARN_UNUSED_FUNCTIONS)
+		target_compile_options(sourcejs PRIVATE /w45005)
+	endif()
+
 	target_link_libraries(sourcejs
 		PRIVATE
 			advapi32
@@ -311,6 +398,10 @@ else()
 	)
 
 	target_compile_options(sourcejs PRIVATE -Wall -Wextra -fPIC "SHELL:-include strings.h" "SHELL:-include stdio.h")
+
+	if(SOURCEJS_WARN_UNUSED_FUNCTIONS)
+		target_compile_options(sourcejs PRIVATE -Wunused-function)
+	endif()
 
 	target_link_libraries(sourcejs
 		PRIVATE
@@ -368,6 +459,14 @@ if((SOURCEJS_SDK_BRANCH STREQUAL "csgo") OR (SOURCEJS_SDK_BRANCH STREQUAL "blade
 	SourceJSLinkHL2SDKProtobuf(sourcejs "${HL2SDK_ROOT}" "${SOURCEJS_PLATFORM}" "${SOURCEJS_ARCH}")
 endif()
 
+if(V8_CONFIG MATCHES [[\.gnu2-tls$]])
+	if(NOT (V8_CONFIG STREQUAL "x86.release.gnu2-tls") OR NOT (SOURCEJS_PLATFORM STREQUAL "linux") OR NOT (SOURCEJS_ARCH STREQUAL "x86"))
+		message(FATAL_ERROR "The x86.release.gnu2-tls V8 configuration requires Linux x86.")
+	endif()
+
+	SourceJSEnableLinuxX86GNU2TLS(sourcejs)
+endif()
+
 SourceJSLinkV8(sourcejs "${V8_ROOT}" "${V8_CONFIG}" "${SOURCEJS_PLATFORM}")
 
 target_link_libraries(sourcejs
@@ -378,11 +477,60 @@ target_link_libraries(sourcejs
 		${vecSourceJSSOCIBackendTargets}
 		${strSourceJSRedisTarget}
 		${strSourceJSCPRTarget}
+		CURL::libcurl
+		OpenSSL::Crypto
+		RapidJSON
 		ZLIB::ZLIB
+		${vecSourceJSMiniFastDLTargets}
 )
 
 if(strSourceJSLibAtomic)
 	target_link_libraries(sourcejs PRIVATE "${strSourceJSLibAtomic}")
 endif()
 
+if(WIN32 AND (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC"))
+	get_filename_component(strSourceJSMSVCBinaryDirectory "${CMAKE_LINKER}" DIRECTORY)
+	find_program(strSourceJSDumpbin NAMES dumpbin HINTS "${strSourceJSMSVCBinaryDirectory}" NO_CACHE REQUIRED)
+	add_custom_command(TARGET sourcejs POST_BUILD
+		COMMAND "${CMAKE_COMMAND}"
+			"-DSOURCEJS_DUMPBIN=${strSourceJSDumpbin}"
+			"-DSOURCEJS_DLL=$<TARGET_FILE:sourcejs>"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerifySourceJSWindowsImports.cmake"
+		COMMENT "Verifying SourceJS Windows imports"
+		VERBATIM
+	)
+endif()
+
 SourceJSInstallPackage(sourcejs)
+
+add_executable(sourcejs_websocket_contracts EXCLUDE_FROM_ALL tools/fixtures/WebSocketContracts.cpp src/sourcejs/WebSocket.cpp)
+target_include_directories(sourcejs_websocket_contracts PRIVATE src)
+target_compile_features(sourcejs_websocket_contracts PRIVATE cxx_std_20)
+target_link_libraries(sourcejs_websocket_contracts PRIVATE CURL::libcurl)
+
+if(WIN32)
+	target_compile_definitions(sourcejs_websocket_contracts PRIVATE NOMINMAX)
+endif()
+
+add_executable(sourcejs_profiler_contracts EXCLUDE_FROM_ALL tools/fixtures/ProfilerContracts.cpp src/sourcejs/Profiler.cpp)
+target_include_directories(sourcejs_profiler_contracts PRIVATE src)
+target_compile_features(sourcejs_profiler_contracts PRIVATE cxx_std_20)
+
+if(SOURCEJS_ENABLE_TRACY)
+	target_compile_definitions(sourcejs_profiler_contracts PRIVATE SOURCEJS_HAS_TRACY=1)
+	target_link_libraries(sourcejs_profiler_contracts PRIVATE Tracy::TracyClient)
+endif()
+
+add_executable(sourcejs_minifastdl_contracts EXCLUDE_FROM_ALL tools/fixtures/MiniFastDLContracts.cpp src/sourcejs/MiniFastDL.cpp)
+target_include_directories(sourcejs_minifastdl_contracts PRIVATE src)
+target_compile_features(sourcejs_minifastdl_contracts PRIVATE cxx_std_20)
+target_link_libraries(sourcejs_minifastdl_contracts PRIVATE ${vecSourceJSMiniFastDLTargets})
+
+if(WIN32)
+	target_compile_definitions(sourcejs_minifastdl_contracts PRIVATE NOMINMAX)
+	target_link_libraries(sourcejs_minifastdl_contracts PRIVATE ws2_32)
+endif()
+
+if(MSVC)
+	set_target_properties(sourcejs_websocket_contracts sourcejs_profiler_contracts sourcejs_minifastdl_contracts PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()

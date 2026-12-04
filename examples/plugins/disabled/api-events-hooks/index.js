@@ -57,7 +57,7 @@ const {
 	RegisterPluginUnloadingListener,
 	ClientConnectManager,
 } = require("listeners");
-const { TickDelay } = require("listeners/tick");
+const { Delay } = require("listeners/tick");
 const { LogError, LogInfo, LogWarning } = require("loggers");
 const { RegisterCommand, UnregisterCommand } = require("source");
 
@@ -71,7 +71,7 @@ const g_setPendingResources = new Set();
 let g_bCleaning = false;
 
 function TrackResource(strName, Release) {
-	const Resource = { Name: strName, Release: Release, Releasing: false };
+	const Resource = { Name: strName, Release, Releasing: false };
 	g_setPendingResources.add(Resource);
 
 	return Resource;
@@ -83,6 +83,7 @@ function ReleaseResource(Resource) {
 	}
 
 	Resource.Releasing = true;
+
 	try {
 		if (Resource.Release() !== true) {
 			throw new Error(`Could not release ${Resource.Name}.`);
@@ -98,6 +99,7 @@ function UseResource(strName, Release, Use) {
 	const Resource = TrackResource(strName, Release);
 	let bOperationFailed = false;
 	let OperationError = undefined;
+
 	try {
 		return Use();
 	} catch (CaughtError) {
@@ -166,20 +168,28 @@ function LogResult(strLabel, Callback) {
 }
 
 function InspectTickAPI() {
-	const TickDelayInstance = new TickDelay(g_unDelaySeconds, () => undefined, [], true);
+	const DelayInstance = new Delay(g_unDelaySeconds, () => undefined, [], true);
 
-	return UseResource("demo tick delay", () => !TickDelayInstance.Running || TickDelayInstance.DisposeTickDelay(), () => ({ Running: TickDelayInstance.Running, TimeRemainingSeconds: TickDelayInstance.TimeRemainingSeconds }));
+	return UseResource(
+		"demo delay",
+		() => !DelayInstance.Running || DelayInstance.DisposeDelay(),
+		() => ({ Running: DelayInstance.Running, TimeRemainingSeconds: DelayInstance.TimeRemainingSeconds }));
 }
 
 function InspectEventAndHookAPI() {
 	LogResult("listeners.EmitListenerEvent", () => EmitListenerEvent("APIEventsHooksPing", "ok"));
-	LogResult("listeners/tick.TickDelay", InspectTickAPI);
+	LogResult("listeners/tick.Delay", InspectTickAPI);
+
 	LogResult("listeners.ClientConnectManager registration", () => {
 		const Callback = () => undefined;
 		ClientConnectManager.RegisterListener(Callback);
 
-		return UseResource("demo client listener", () => ClientConnectManager.UnregisterListener(Callback), () => ({ Registered: ClientConnectManager.HasListener(Callback), ListenerCount: ClientConnectManager.ListenerCount }));
+		return UseResource(
+			"demo client listener",
+			() => ClientConnectManager.UnregisterListener(Callback),
+			() => ({ Registered: ClientConnectManager.HasListener(Callback), ListenerCount: ClientConnectManager.ListenerCount }));
 	});
+
 	LogResult("events.CreateEventPayload", () => CreateEventPayload({ UserID: "short" }, { UserID: 1 }));
 	LogResult("events.RegisterEventListener/UnregisterEventListener", () => {
 		const Callback = () => {};
@@ -191,12 +201,22 @@ function InspectEventAndHookAPI() {
 
 		return { Registered: true, Removed: true };
 	});
+
 	LogResult("events.CreateCustomEvent", () => {
-		const Variables = { Enabled: new BoolVariable("Enabled", true), Message: new StringVariable("Message", "hello"), UserID: new ShortVariable("UserID", 0) };
+		const Variables = {
+			Enabled: new BoolVariable("Enabled", true),
+			Message: new StringVariable("Message", "hello"),
+			UserID: new ShortVariable("UserID", 0),
+		};
 		const Event = CreateCustomEvent("SourceJSAPIExample", Variables);
 
-		return { Event, Payload: CreateEventPayload(Variables, { UserID: 1 }), ResourceText: CreateEventResourceText("SourceJSAPIExample", Variables) };
+		return {
+			Event,
+			Payload: CreateEventPayload(Variables, { UserID: 1 }),
+			ResourceText: CreateEventResourceText("SourceJSAPIExample", Variables),
+		};
 	});
+
 	LogResult("events/variable classes", () => {
 		const BoolVariableInstance = new BoolVariable("Flag", true);
 
@@ -207,14 +227,19 @@ function InspectEventAndHookAPI() {
 			Types: GetEventVariableTypes(),
 		};
 	});
+
 	LogResult("events/custom.CreateEventResourceText", () => g_CreateCustomEventResourceText("SourceJSAPIExample", { Message: "string" }));
 	LogResult("events/resource.EventResourceFile", () => {
 		const ResourceFile = new EventResourceFile("sourcejs/api-events-hooks", {
 			EventName: "SourceJSAPIExample",
-			EventVariables: { Enabled: new BoolVariable("Enabled", true), Message: new StringVariable("Message", "hello"), UserID: new ShortVariable("UserID", 0) },
+			EventVariables: {
+				Enabled: new BoolVariable("Enabled", true),
+				Message: new StringVariable("Message", "hello"),
+				UserID: new ShortVariable("UserID", 0),
+			},
 		});
 		const strResourcePath = ResourceFile.FullEventResourceFilePath;
-		// This isolated demo requires no concurrent writers; the existence check is not an exclusive reservation.
+		// The demo assumes it is the only writer to this path.
 		if (DoesFileExist(strResourcePath)) {
 			throw new Error(`Refusing to overwrite the existing event resource: ${strResourcePath}`);
 		}
@@ -230,8 +255,14 @@ function InspectEventAndHookAPI() {
 			};
 		});
 	});
-	LogResult("memory/hooks/events FireEventHookOptions", () => FireEventHookOptions());
-	LogResult("memory/hooks/events native hook status", () => ({ Hook: GetPreEventHook(), Installed: IsPreEventHookInstalled(), ManagerAddress: ManagerAddress() }));
+
+	LogResult("memory/hooks/events FireEventHookOptions", FireEventHookOptions);
+	LogResult("memory/hooks/events native hook status", () => ({
+		Hook: GetPreEventHook(),
+		Installed: IsPreEventHookInstalled(),
+		ManagerAddress: ManagerAddress(),
+	}));
+
 	LogResult("events/listener live dispatch", () => {
 		let Observed = null;
 
@@ -251,28 +282,34 @@ function InspectEventAndHookAPI() {
 			return Observed;
 		});
 	});
+
 	LogResult("events/manager local dispatch", () => {
-		const vecEventListenerInstance = new EventListener("SourceJSAPILocalProbe");
-		const mapEventManagerInstance = new EventManager();
+		const EventListenerInstance = new EventListener("SourceJSAPILocalProbe");
+		const EventManagerInstance = new EventManager();
 		let nObservedValue = null;
 
 		function InspectEvent(Event) {
 			nObservedValue = Event.GetEventValue("Value", 0);
 		}
 
-		vecEventListenerInstance.AppendEventCallback(InspectEvent);
+		EventListenerInstance.AppendEventCallback(InspectEvent);
 
-		return UseResource("demo local event callback", () => vecEventListenerInstance.RemoveEventCallback(InspectEvent) === InspectEvent, function DispatchDemoEvent() {
-			const bDispatched = vecEventListenerInstance.DispatchGameEvent({
+		return UseResource("demo local event callback", () => EventListenerInstance.RemoveEventCallback(InspectEvent) === InspectEvent, function DispatchDemoEvent() {
+			const bDispatched = EventListenerInstance.DispatchGameEvent({
 				EventName: "SourceJSAPILocalProbe",
 				GetEventValue(strKey, DefaultValue) {
 					return (strKey === "Value") ? 11 : DefaultValue;
 				},
 			});
 
-			return { Dispatched: bDispatched, EmptyManagerDispatch: mapEventManagerInstance.DispatchEvent("SourceJSAPILocalProbe", { Value: 12 }), ObservedValue: nObservedValue };
+			return {
+				Dispatched: bDispatched,
+				EmptyManagerDispatch: EventManagerInstance.DispatchEvent("SourceJSAPILocalProbe", { Value: 12 }),
+				ObservedValue: nObservedValue,
+			};
 		});
 	});
+
 	LogResult("keyvalues.KeyValues object", () => {
 		const KeyValuesInstance = CreateKeyValues("SourceJS", {
 			Enabled: true,
@@ -298,7 +335,12 @@ function InspectEventAndHookAPI() {
 
 			return {
 				Enabled: KeyValuesInstance.GetKeyValuesBoolean("Enabled"),
-				Color: { Alpha: ColorValue.Alpha, Blue: ColorValue.Blue, Green: ColorValue.Green, Red: ColorValue.Red },
+				Color: {
+					Alpha: ColorValue.Alpha,
+					Blue: ColorValue.Blue,
+					Green: ColorValue.Green,
+					Red: ColorValue.Red,
+				},
 				ColorHex: ColorValue.ConvertColorToHexString(),
 				Keys: [...KeyValuesInstance],
 				NestedLabel: Values.Nested.Label,
@@ -307,21 +349,27 @@ function InspectEventAndHookAPI() {
 			};
 		});
 	});
+
 	LogResult("keyvalues.VDF roundtrip", () => {
 		const KeyValuesInstance = CreateKeyValues("SourceJS", { Plugin: g_strPluginName, RetryCount: 3 });
 
 		return UseResource("demo VDF source", () => ReleaseKeyValuesResource(KeyValuesInstance), function ConvertDemoKeyValues() {
 			const ParsedKeyValues = KeyValues.CreateKeyValuesFromBuffer(KeyValuesInstance.ConvertKeyValuesToString());
 
-			return UseResource("demo parsed VDF", () => ReleaseKeyValuesResource(ParsedKeyValues), () => ParsedKeyValues.ConvertKeyValuesToObject());
+			return UseResource(
+				"demo parsed VDF",
+				() => ReleaseKeyValuesResource(ParsedKeyValues),
+				() => ParsedKeyValues.ConvertKeyValuesToObject());
 		});
 	});
-	LogResult("bitbuffers.PackUInt32", () => PackUInt32(0x12345678));
+
+	const unExampleWord = 0x12345678;
+	LogResult("bitbuffers.PackUInt32", () => PackUInt32(unExampleWord));
 	LogResult("bitbuffers.BitBuffer primitive roundtrip", () => {
 		const Writer = new BitBufferWrite(g_unBitBufferByteCount);
 		Writer.WriteByte(255);
 		Writer.WriteShort(-1234);
-		Writer.WriteLong(0x12345678);
+		Writer.WriteLong(unExampleWord);
 		Writer.WriteFloat(3.5);
 		Writer.WriteString("sjs");
 
@@ -338,6 +386,7 @@ function InspectEventAndHookAPI() {
 			RemainingBitCount: Reader.RemainingBitCount,
 		};
 	});
+
 	LogResult("bitbuffers.BitBuffer coordinate roundtrip", () => {
 		const Writer = new BitBufferWrite(g_unBitBufferByteCount);
 		Writer.WriteBitCoord(-12.25);
@@ -349,27 +398,46 @@ function InspectEventAndHookAPI() {
 		const CoordinateVector = Reader.ReadBitVec3Coord();
 		const flNormal = Reader.ReadBitNormal();
 
-		return { Coordinate: flCoordinate, Vector: CoordinateVector, Normal: Number(flNormal.toFixed(3)), Overflowed: Reader.IsOverflowed() };
+		return {
+			Coordinate: flCoordinate,
+			Vector: CoordinateVector,
+			Normal: Number(flNormal.toFixed(3)),
+			Overflowed: Reader.IsOverflowed(),
+		};
 	});
+
 	LogResult("memory/helpers.ADDRESS_SIZE", () => ADDRESS_SIZE);
 	LogResult("memory.Address BigInt", () => new Address(0x1000n).GetMemoryAddress());
 	LogResult("memory/helpers.Address BigInt", () => g_NormalizeAddress(0x1000n));
 	LogResult("memory/helpers.CALLING_CONVENTIONS", () => CALLING_CONVENTIONS);
+
 	LogResult("memory/manager.PLATFORM", () => PLATFORM);
 	LogResult("memory/manager.ARCHITECTURE", () => ARCHITECTURE);
 	LogResult("memory/manager.GetAllGameDataFiles", () => GetAllGameDataFiles());
 	LogResult("memory/manager.GetAllBinaries", () => GetAllBinaries().slice(0, g_unPreviewEntryLimit));
+
 	LogResult("memory/hooks.GetHooksDisabled", () => GetHooksDisabled());
 	LogResult("memory/hooks.GetHookList", () => GetHookList());
 	LogResult("memory/hooks/entities.GetEntityHookList", () => GetEntityHookList());
+
 	LogResult("effects/hooks.TempEntityPreHook", () => {
 		const Hook = new TempEntityPreHook("BeamPoints");
 		const Callback = () => true;
 		Hook.RegisterTemporaryEntityHook(Callback);
 
-		return UseResource("demo temporary-entity hook", () => Hook.UnregisterTemporaryEntityHook(), () => ({ Phase: Hook.Phase, Registered: Hook.Callback === Callback, TemporaryEntityName: Hook.Template.Name }));
+		return UseResource("demo temporary-entity hook", () => Hook.UnregisterTemporaryEntityHook(), () => ({
+			Phase: Hook.Phase,
+			Registered: Hook.Callback === Callback,
+			TemporaryEntityName: Hook.Template.Name,
+		}));
 	});
-	LogResult("memory/hooks/messages backend", () => ({ Backend: g_MessageHooksAPI.Backend(), BitBufferBeginInstalled: g_MessageHooksAPI.HOOK_STATUS.BitBufferBeginInstalled, BitBufferEndInstalled: g_MessageHooksAPI.HOOK_STATUS.BitBufferEndInstalled, ProtobufSendInstalled: g_MessageHooksAPI.HOOK_STATUS.ProtobufSendInstalled }));
+
+	LogResult("memory/hooks/messages backend", () => ({
+		Backend: g_MessageHooksAPI.Backend(),
+		BitBufferBeginInstalled: g_MessageHooksAPI.HOOK_STATUS.BitBufferBeginInstalled,
+		BitBufferEndInstalled: g_MessageHooksAPI.HOOK_STATUS.BitBufferEndInstalled,
+		ProtobufSendInstalled: g_MessageHooksAPI.HOOK_STATUS.ProtobufSendInstalled,
+	}));
 }
 
 function GetCommandArguments(InputCommand) {
@@ -444,6 +512,7 @@ function RunHookExample(InputCommand) {
 
 			return Invocation;
 		});
+
 		return;
 	}
 
@@ -475,6 +544,7 @@ function RunHookExample(InputCommand) {
 				return Invocation.ReturnValue;
 			}
 		};
+
 		const Hook = CreateFunctionHook(HookOptions);
 		if ((Hook === null) || (typeof Hook !== "object")) {
 			throw new Error("Unable to create the native function hook; verify the address and target ABI.");
@@ -511,11 +581,12 @@ function RunHookExample(InputCommand) {
 		}
 
 		LogInfo(`Installed ${vecCommandArguments[0]} hook ID ${Hook.ID}.`);
+
 		return;
 	}
 
 	if (vecCommandArguments[0] === "remove") {
-		const unMaximumHookID = 2147483647;
+		const unMaximumHookID = 2_147_483_647;
 		const unHookID = Number(vecCommandArguments[1]);
 		if ((vecCommandArguments.length !== 2) || !Number.isInteger(unHookID) || (unHookID <= 0) || (unHookID > unMaximumHookID)) {
 			LogWarning(`Use "${g_strCommandName} remove <hook-id>".`);
@@ -529,6 +600,7 @@ function RunHookExample(InputCommand) {
 		}
 
 		LogResult("memory/hooks.RemoveHook", () => bRemoved);
+
 		return;
 	}
 
@@ -541,6 +613,7 @@ function RunHookExample(InputCommand) {
 		const strModuleName = vecCommandArguments[1] || "server";
 		const strSymbolName = vecCommandArguments[2] || "_ZN16CCoreDispSurface4InitEv";
 		LogResult(`memory/manager.GetBinarySymbol ${strModuleName} ${strSymbolName}`, () => GetBinarySymbol(strModuleName, strSymbolName));
+
 		return;
 	}
 
@@ -553,6 +626,7 @@ function RunHookExample(InputCommand) {
 		}
 
 		LogResult(`memory/manager.ScanBinary ${strModuleName}`, () => ScanBinary(strModuleName, strPattern));
+
 		return;
 	}
 
@@ -564,6 +638,7 @@ function RunHookExample(InputCommand) {
 
 		const strModuleName = vecCommandArguments[1] || "server";
 		LogResult(`memory/manager.GetBinary ${strModuleName}`, () => GetBinary(strModuleName));
+
 		return;
 	}
 
@@ -573,6 +648,7 @@ function RunHookExample(InputCommand) {
 	}
 
 	InspectEventAndHookAPI();
+
 	LogInfo(`Use "${g_strCommandName} call <address> <this-address> confirm".`);
 	LogInfo(`Use "${g_strCommandName} pre <address> trampoline confirm".`);
 	LogInfo(`Use "${g_strCommandName} symbol server _ZN16CCoreDispSurface4InitEv".`);
@@ -586,6 +662,7 @@ function Cleanup() {
 
 	g_bCleaning = true;
 	const vecErrors = [];
+
 	try {
 		for (const Resource of [...g_setPendingResources].reverse()) {
 			try {
@@ -628,6 +705,7 @@ try {
 	}
 
 	TrackResource("the LevelInit listener", () => LevelInitializationRegistration.Disposed || LevelInitializationRegistration.DisposeListener());
+
 	const PluginUnloadingRegistration = RegisterPluginUnloadingListener(HandlePluginUnloading);
 	if (!PluginUnloadingRegistration) {
 		throw new Error("Unable to register the plugin-unloading listener.");
@@ -640,10 +718,13 @@ try {
 	}
 
 	TrackResource("the player_death listener", () => UnregisterEventListener("player_death", OnPlayerDeath));
+
 	OnPre("player_death", OnPrePlayerDeath);
 	TrackResource("the player_death pre-hook", () => OffPre("player_death", OnPrePlayerDeath));
+
 	g_OnWarningHook(OnWarning);
 	TrackResource("the warning listener", () => g_OffWarning(OnWarning));
+
 	g_OnExceptionHook(OnException);
 	TrackResource("the exception listener", () => g_OffException(OnException));
 

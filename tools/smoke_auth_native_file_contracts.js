@@ -20,7 +20,7 @@ const g_strSource = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "src
 const g_vecAuthNativeUnwindContracts = [
 	["ReadAuthenticationStringArrayProperty", "PropertyReadFailure"],
 	["LoadAuthenticationJSONRecords", "JSONReadFailure"],
-	["LoadAuthenticationState", "AuthenticationStateLoadFailure"],
+	["UpdateAuthenticationState", "AuthenticationStateLoadFailure"],
 	["ReadAuthenticationSubjectFromValue", "SubjectReadFailure"],
 	["DefineAuthenticationRecordProperty", "PropertyDefinitionFailure"],
 	["MakeAuthenticationStringArray", "AuthenticationConstructionFailure"],
@@ -131,21 +131,28 @@ function CheckAuthLoadContracts(strSource) {
 	g_Assert.match(strSimpleReader, /SimpleAuthenticationInputStream\.bad\(\) \|\| \(SimpleAuthenticationInputStream\.fail\(\) && !SimpleAuthenticationInputStream\.eof\(\)\)/);
 	g_Assert.match(strSimpleReader, /StateOut\.m_vecSimpleAdministrators = std::move\(vecSimpleAdministrators\);\n\n\t\treturn true;/);
 
-	for (const strLoaderName of ["LoadAuthenticationState", "LoadAuthenticationSQLState"]) {
-		const strLoader = GetDefinition(strLoaderName, false, strSource);
-		g_Assert.match(strLoader, /AuthenticationStateRecord& StateOut\)/);
-		g_Assert.match(strLoader, /StateOut = std::move\(Loaded(?:Authentication)?State\);\n\n\t+return true;/);
-	}
+	const strSQLLoader = GetDefinition("LoadAuthenticationSQLState", false, strSource);
+	g_Assert.match(strSQLLoader, /AuthenticationStateRecord& StateOut\)/);
+	g_Assert.match(strSQLLoader, /StateOut = std::move\(LoadedAuthenticationState\);\n\n\t+return true;/);
+	const strFlatLoader = GetDefinition("UpdateAuthenticationState", false, strSource);
+	g_Assert.match(strFlatLoader, /AccessAuthenticationState\(\) = std::move\(LoadedState\);\n\n\t+return true;/);
+	const strFlatWriter = GetDefinition("SaveAuthenticationState", false, strSource);
+	g_Assert.match(strFlatWriter, /if \(!bPlayersSaved \|\| !bParentsSaved\) \{\n\t+return false;[\s\S]*AccessAuthenticationState\(\) = std::move\(State\);/);
 
-	const vecFlatGuards = [...strSource.matchAll(/^(\t+)AuthenticationStateRecord AuthenticationState \{\};\n\1if \(!LoadAuthenticationState\(pIsolate, LocalContext, pRuntime, AuthenticationState\)\) \{\n(?:\1\tRethrowV8InstallationFailure\(pIsolate, AuthenticationOperationFailure, kAuthenticationCallbackErrorMessage\);\n)?\1\treturn;\n\1\}\n\n/gm)];
+	const vecFlatGuards = [...strSource.matchAll(/^(\t+)AuthenticationStateRecord AuthenticationState \{\};\n\1if \(!CopyAuthenticationState\(AuthenticationState\)\) \{\n\1\tRethrowV8InstallationFailure\(pIsolate, AuthenticationOperationFailure, kAuthenticationCallbackErrorMessage\);\n\1\treturn;\n\1\}\n\n/gm)];
 	const vecSQLGuards = [...strSource.matchAll(/^(\t+)AuthenticationStateRecord AuthenticationState \{\};\n\1if \(!LoadAuthenticationSQLState\(pRuntime, AuthenticationState\)\) \{\n\1\t(?:ThrowError\((?:pIsolate|CallbackInformation\.GetIsolate\(\)), kAuthenticationSQLStateLoadErrorMessage\)|RethrowV8InstallationFailure\(pIsolate, AuthenticationOperationFailure, kAuthenticationSQLStateLoadErrorMessage\));\n\1\treturn;\n\1\}\n\n/gm)];
-	g_Assert.equal(vecFlatGuards.length, unExpectedBackendGuardCount, "Every native flat-file caller must stop before reading or saving partial state.");
+	g_Assert.equal(vecFlatGuards.length, 10, "Every native flat-file writer must have a successfully loaded snapshot.");
 	g_Assert.equal(vecSQLGuards.length, unExpectedBackendGuardCount, "Every native SQL-dump caller must stop before reading or saving partial state.");
 	g_Assert.doesNotMatch(strSource, /AuthenticationStateRecord(?: const)? AuthenticationState = LoadAuthentication(?:SQL)?State\(/);
+	for (const strName of g_vecAuthFailureBoundaryCallbackNames.slice(1, 7)) {
+		const strRead = GetDefinition(strName, false, strSource);
+		g_Assert.match(strRead, /AuthenticationStateRecord const& AuthenticationState = GetAuthenticationState\(\);/);
+		g_Assert.doesNotMatch(strRead, /\b(?:UpdateAuthenticationState|LoadAuthenticationJSONRecords|LoadSimpleAuthenticationFile)\(/);
+	}
 }
 
 function CheckAuthCallbackContracts(strSource) {
-	const strStateLoader = GetDefinition("LoadAuthenticationState", false, strSource);
+	const strStateLoader = GetDefinition("UpdateAuthenticationState", false, strSource);
 	g_Assert.match(strStateLoader, /v8::TryCatch AuthenticationStateLoadFailure\(pIsolate\);/);
 	g_Assert.match(strStateLoader, /RethrowV8InstallationFailure\(pIsolate, AuthenticationStateLoadFailure, kAuthenticationStateLoadErrorMessage\);\n\t+return false;/);
 
@@ -174,8 +181,8 @@ function CheckAuthCallbackContracts(strSource) {
 		g_Assert.match(strCallback, /catch \(std::exception const&\) \{\n\t\t\tRethrowV8InstallationFailure\(pIsolate, AuthenticationOperationFailure, kAuthenticationCallbackErrorMessage\);/);
 		g_Assert.match(strCallback, /catch \(\.\.\.\) \{\n\t\t\tRethrowV8InstallationFailure\(pIsolate, AuthenticationOperationFailure, kAuthenticationCallbackErrorMessage\);/);
 
-		if (/LoadAuthenticationState\(/.test(strCallback)) {
-			g_Assert.match(strCallback, /if \(!LoadAuthenticationState\([^\n]+\) \{\n\t\t\t\tRethrowV8InstallationFailure\(pIsolate, AuthenticationOperationFailure, kAuthenticationCallbackErrorMessage\);\n\t\t\t\treturn;/);
+		if (/(?:Update|Copy)AuthenticationState\(/.test(strCallback)) {
+			g_Assert.match(strCallback, /if \(!(?:Update|Copy)AuthenticationState\([^\n]+\) \{\n\t\t\t\tRethrowV8InstallationFailure\(pIsolate, AuthenticationOperationFailure, kAuthenticationCallbackErrorMessage\);\n\t\t\t\treturn;/);
 		}
 
 		if (/LoadAuthenticationSQLState\(/.test(strCallback)) {
@@ -205,8 +212,10 @@ function CheckAuthCallbackContracts(strSource) {
 
 	const strTraversal = GetDefinition("DoesAuthenticationPermissionRecordHavePermission", false, strSource);
 	g_Assert.equal([...strTraversal.matchAll(/DoesAuthenticationPermissionRecordHavePermission\(/g)].length, 1, "No recursive parent traversal.");
-	g_Assert.match(strTraversal, /vecTraversalFrames\.push_back\(\{ &itParentRecord->second, 0 \}\);/);
-	g_Assert.match(strTraversal, /ContainsAuthenticationValue\(vecVisitedParentNamesOut, strParentName\)/);
+	g_Assert.match(strTraversal, /vecTraversalFrames\.push_back\(CurrentFrame\);/);
+	g_Assert.match(strTraversal, /CurrentFrame = \{ &itParentRecord->second, 0 \};/);
+	g_Assert.match(strTraversal, /VisitedParentIndex\.emplace\(vecVisitedParentNamesOut\.begin\(\), vecVisitedParentNamesOut\.end\(\)\);/);
+	g_Assert.match(strTraversal, /const bool bAlreadyVisited = VisitedParentIndex \? !VisitedParentIndex->insert\(strvParentName\)\.second : \(std::find\(vecVisitedParentNamesOut\.begin\(\), vecVisitedParentNamesOut\.end\(\), strvParentName\) != vecVisitedParentNamesOut\.end\(\)\);/);
 }
 
 function RunCommand(strCommand, vecArguments) {
@@ -262,7 +271,7 @@ function Run() {
 		"JSONReadFailure.HasCaught() || pIsolate->IsExecutionTerminating() || pIsolate->HasPendingException()",
 		"v8::TryCatch JSONReadFailure(pIsolate);",
 		"SimpleAuthenticationInputStream.bad() || (SimpleAuthenticationInputStream.fail() && !SimpleAuthenticationInputStream.eof())",
-		"if (!LoadAuthenticationState(pIsolate, LocalContext, pRuntime, AuthenticationState))",
+		"if (!CopyAuthenticationState(AuthenticationState))",
 		"if (!LoadAuthenticationSQLState(pRuntime, AuthenticationState))",
 	]) {
 		g_Assert(g_strSource.includes(strRequiredGuard));
@@ -278,7 +287,9 @@ function Run() {
 		"static_cast<int>(strvPropertyName.size())",
 		"CreateDataProperty(LocalContext, LocalPropertyName, LocalValue)",
 		"v8::TryCatch AuthenticationConstructionFailure(pIsolate);",
-		"ContainsAuthenticationValue(vecVisitedParentNamesOut, strParentName)",
+		"vecTraversalFrames.push_back(CurrentFrame);",
+		"VisitedParentIndex.emplace(vecVisitedParentNamesOut.begin(), vecVisitedParentNamesOut.end());",
+		"VisitedParentIndex->insert(strvParentName).second",
 	]) {
 		g_Assert(g_strSource.includes(strRequiredContract));
 		g_Assert.throws(() => CheckAuthCallbackContracts(g_strSource.replaceAll(strRequiredContract, "false")), g_Assert.AssertionError);
@@ -360,13 +371,16 @@ function Run() {
 			"#include <utility>",
 			"",
 			"// STL",
+			"#include <algorithm>",
 			"#include <cctype>",
 			"#include <filesystem>",
 			"#include <fstream>",
 			"#include <map>",
+			"#include <optional>",
 			"#include <sstream>",
 			"#include <string>",
 			"#include <string_view>",
+			"#include <unordered_set>",
 			"#include <vector>",
 			"",
 			"namespace SourceJSAuthTextFiles {",
@@ -439,6 +453,12 @@ function Run() {
 		g_FileSystem.writeFileSync(strGeneratedHeader, strGeneratedSource.replace(strLengthAwareMatch, "DoesAuthenticationWildcardPatternMatch(strPermissionPattern.c_str(), strPermission.c_str())"));
 		RunCommand("cmake", vecBuildArguments);
 		g_Assert.match(RunNativeProbe(strBinary, strDataRoot, false).stderr, /wildcard embedded null wrapper/);
+
+		const strSaveSiblingFrame = "vecTraversalFrames.push_back(CurrentFrame);";
+		g_Assert.equal(strGeneratedSource.split(strSaveSiblingFrame).length, 2);
+		g_FileSystem.writeFileSync(strGeneratedHeader, strGeneratedSource.replace(strSaveSiblingFrame, "CurrentFrame.m_unNextParentIndex = CurrentFrame.m_pPermissionRecord->m_vecParents.size();"));
+		RunCommand("cmake", vecBuildArguments);
+		g_Assert.match(RunNativeProbe(strBinary, strDataRoot, false).stderr, /inheritance exhaustive graph oracle/);
 
 		const strSQLQuote = "return \"'\" + EscapeAuthenticationSQLText(strValue) + \"'\";";
 		g_Assert(strGeneratedSource.includes(strSQLQuote));

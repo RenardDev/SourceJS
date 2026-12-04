@@ -1,6 +1,5 @@
 "use strict";
 
-const { DecorateEntity } = require("entities");
 const { GetModule } = require("internal/runtime");
 
 const g_EntityRuntime = GetModule("entities/entity");
@@ -10,6 +9,9 @@ function GetNativeEntityByIndex(nEntityIndex) {
 }
 
 function Entity(nEntityIndex) {
+	// Output listeners load this module while the entity facade can still be initializing.
+	const { DecorateEntity } = require("entities");
+
 	return DecorateEntity(GetNativeEntityByIndex(nEntityIndex));
 }
 

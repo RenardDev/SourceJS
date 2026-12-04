@@ -69,6 +69,7 @@ function VerifyNativeSurface(strBindings) {
 	g_Assert.match(strRunSocket, /NewFromUtf8Literal\(pIsolate, "Timeout"\)/);
 	g_Assert.match(strRunSocket, /!GetIntegerFromValue\(LocalContext, LocalTimeout, nTimeoutMilliseconds\)/);
 	g_Assert.match(strRunSocket, /RunAsyncRequest<TResult>/);
+	g_Assert.match(strRunSocket, /if \(!pRequest->Finish\(\)\)/);
 	g_Assert(strRunSocket.indexOf("RequireExternalPluginName") < strRunSocket.indexOf("RunAsyncRequest<TResult>"));
 	g_Assert.match(ReadNativeFunction(strBindings, "void CancelSocketRequestCallback"), /pRequest->m_strPluginName == strPluginName/);
 
@@ -147,7 +148,7 @@ function VerifyNativeSurface(strBindings) {
 	const strTransfer = ReadNativeFunction(strBindings, "std::size_t TransferNativeSocketBuffer");
 	g_Assert.match(strTransfer, /std::unique_ptr<void, fnNativeSocketEventDeleter> EventOwner/);
 	g_Assert.match(strTransfer, /Overlapped\.hEvent = hEvent;/);
-	g_Assert.match(strTransfer, /std::lock_guard<std::mutex> Lock\(SocketConnection\.m_Mutex\);[\s\S]+if \(SocketConnection\.m_bClosing\)/);
+	g_Assert.match(strTransfer, /std::lock_guard<std::mutex> SubmissionLock\(SocketConnection\.m_Mutex\);[\s\S]+if \(SocketConnection\.m_bClosing\)/);
 	g_Assert.match(strTransfer, /WSARecv\([^\n]+&unFlags, &Overlapped, nullptr\)/);
 	g_Assert.match(strTransfer, /WSASend\([^\n]+0, &Overlapped, nullptr\)/);
 	g_Assert.match(strTransfer, /WSAGetOverlappedResult\(hSocket, &Overlapped, &unTransferredByteCount, TRUE, &unFlags\)/);
@@ -171,6 +172,9 @@ function VerifyNativeSurface(strBindings) {
 	const nAddressLengthConversion = strNativeConnect.indexOf("ConnectNativeSocketAddress(hSocket, *pAddressInformation, Request)");
 	g_Assert((nAddressLengthGuard >= 0) && (nAddressLengthConversion > nAddressLengthGuard), "Validate native address length before narrowing for connect.");
 	g_Assert.match(strNativeConnect, /catch \(\.\.\.\) \{\s+CloseNativeSocket\(hSocket\);\s+throw;/);
+	g_Assert.match(strNativeConnect, /std::lock_guard<std::mutex> ConnectionStateLock\(SocketConnection\.m_Mutex\);\s+SocketConnection\.m_hSocket = hSocket;/);
+	g_Assert.match(strConnect, /std::lock_guard<std::mutex> ConnectionStateLock\(SocketConnectionRecordOwner->m_Mutex\);/);
+	g_Assert.match(strConnect, /bSocketOpen = !SocketConnectionRecordOwner->m_bClosing/);
 	g_Assert(strNativeConnect.includes('"socket.Connect getaddrinfo failed Result="'));
 	g_Assert(strNativeConnect.includes('FormatNativeSocketErrorMessage("socket.Connect", nLastSocketError)'));
 	g_Assert.match(strClose, /CancelIoEx\(reinterpret_cast<HANDLE>\(hSocket\), nullptr\)/);
@@ -219,6 +223,7 @@ function VerifyNativeGuardMutations(strBindings) {
 		{ Owner: "std::size_t TransferNativeSocketBuffer", From: "&unTransferredByteCount, TRUE, &unFlags", To: "&unTransferredByteCount, FALSE, &unFlags" },
 		{ Owner: "std::size_t TransferNativeSocketBuffer", From: "CancelIoEx(reinterpret_cast<HANDLE>(hSocket), &Overlapped)", To: "CancelIoEx(reinterpret_cast<HANDLE>(hSocket), nullptr)" },
 		{ Owner: "bool RunSocketRequest", From: 'NewFromUtf8Literal(pIsolate, "Timeout")', To: 'NewFromUtf8Literal(pIsolate, "Blocking")' },
+		{ Owner: "bool RunSocketRequest", From: "if (!pRequest->Finish())", To: "if (false)" },
 		{ Owner: "void CancelSocketRequestCallback", From: "pRequest->m_strPluginName == strPluginName", To: "true" },
 		{ Owner: "v8::Local<v8::Value> MakeFilesystemByteArrayValue", From: "v8::Uint8Array::New(LocalArrayBuffer, kByteOffset, unSize)", To: "v8::Array::New(pIsolate)" },
 	];
