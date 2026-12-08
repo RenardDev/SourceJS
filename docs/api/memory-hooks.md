@@ -50,7 +50,7 @@ Vtable resolution uses `ObjectAddress` (BigInt), or falls back to `Entity` when 
 
 The native `CreateFunctionHook`, `CreateVTableHook`, `AddPreHook`, `AddPostHook`, and `RemoveHook` callbacks translate C++ exceptions to callback-specific JavaScript errors without exposing the original exception text. This boundary does not roll back operations that already completed, validate an arbitrary address or ABI, or recover from invalid native memory or fatal V8 out-of-memory termination. Hook ownership and explicit cleanup still follow the lifecycle above.
 
-Payload methods `SetHookArgument`, `SetHookReturnValue`, and `CallHookTrampoline` run inside a shared exception boundary. It rethrows captured JavaScript exceptions and translates unexpected C++ exceptions only when no JavaScript exception or execution termination is pending. Failed reads of the supplied top-level `Arguments`, `Registers`, or `CallerCleanup` trampoline options stop before invoking native code. A completed trampoline call remains recorded even if subsequent cleanup or JavaScript result construction fails, so the hook does not automatically invoke the original a second time. Calling the trampoline explicitly again still invokes it again. `SetHookArgument` accepts only an int32 Number index; fractional, out-of-int32, BigInt, and string indices are rejected instead of being coerced. Negative or unavailable indices leave the arguments unchanged. Byte snapshots use recoverable backing-store allocation where V8 supports it, but this does not make all V8 allocation failures recoverable.
+Payload methods `SetHookArgument`, `SetHookReturnValue`, and `CallHookTrampoline` run inside a shared exception boundary. It rethrows captured JavaScript exceptions and translates unexpected C++ exceptions only when no JavaScript exception or execution termination is pending. Failed reads of the supplied top-level trampoline options stop before invoking native code. A completed trampoline call remains recorded even if subsequent cleanup or JavaScript result construction fails, so the hook does not automatically invoke the original a second time. Calling the trampoline explicitly again still invokes it again. `SetHookArgument` accepts only an int32 Number index; fractional, out-of-int32, BigInt, and string indices are rejected instead of being coerced. Negative or unavailable indices leave the arguments unchanged. Byte snapshots use recoverable backing-store allocation where V8 supports it, but this does not make all V8 allocation failures recoverable.
 
 For `"float"` and `"double"` hook arguments/results, setters perform JavaScript numeric conversion and preserve a thrown conversion exception. Finite values outside the native float range are rejected before narrowing or changing native state; accepted float values round to native precision. NaN, infinity, and signed zero remain valid. A failed string conversion preserves its JavaScript exception and does not store an empty replacement or change the native argument/result. Stored strings retain their UTF-8 bytes, including embedded NUL bytes, but a native C-string consumer sees only the prefix before the first NUL.
 
@@ -87,6 +87,8 @@ The real-V8 setter fixture also executes the complete extracted `HandleHook()` a
 The same fixture executes the complete extracted `RunPostCallbacks()`, `LoadReturnContext()`, and `StoreReturnContext()` with the actual post-context/frame declarations. It checks post-return callback, payload-setter and return-conversion failures; initial pending errors; observed termination; expired payload methods; preserved native overrides; and successful callback order. Compiled negative controls reject ignored pending exceptions, discarded accepted overrides, and continuation into another payload. The native hook/runtime adapters above remain in place; no live hook is installed.
 
 The lifecycle fixture includes a reduced native failure-policy oracle using the actual dispatch commit and catch statements. Explicit adapters inject allocation failures before the callback, during argument replay, and during a post snapshot; checks cover normal fallback, completed trampoline calls, and return overrides. Compiled mutations must fail native assertions. Source-wiring guards verify the statements' placement in the complete dispatcher. This oracle does not execute that complete V8 dispatcher, install a hook, or run a game server.
+
+When a hook schedules a post callback, Detours validates the original caller's return slot before redirecting to a thunk. The thunk calls the original on its native stack, and the post callback runs after that call returns. The thunk then returns to the original caller. This keeps post dispatch separate from a mirrored `CallFunction()` invocation.
 
 On x86, the post-return thunk saves the complete x87 state before calling C++/JavaScript and restores the updated state afterward, so float/double results are available to post callbacks without narrowing an unchanged native return value through a double. The bridge calls preserve the caller frame and satisfy the platform's stack alignment; integer return registers are restored from the post context. On x64, floating results use the saved XMM0 representation instead.
 
@@ -655,8 +657,6 @@ Typed `"float"` and `"double"` arguments use JavaScript numeric conversion while
 
 Argument placement follows the selected native ABI: Windows x64 uses the first four positional GPR/XMM slots and register-home space; Linux x64 uses independent six-integer/eight-SIMD register budgets before stack spill. Windows x64 floating register arguments are mirrored into the corresponding GPRs, and Linux x64 sets `AL` for variadic calls. On x86, floating and 64-bit arguments remain whole on the stack; `thiscall` uses the first integer-class argument in `ECX`, and `fastcall` uses eligible integer arguments in `ECX`/`EDX`. GCC i386 closes the remaining fastcall register window at a 64-bit integer argument, unlike MSVC. Calling-convention names do not select a foreign platform ABI on x64.
 
-Stack arguments must fit the range Detours actually mirrors, not merely the allocated source page. With the current dependency defaults, that range is 1024 bytes including the return-address slot and any ABI register-home space; register arguments do not consume additional copied-stack slots. An oversized call returns `null` before stack argument writes or native invocation. This bound does not validate an arbitrary target's own stack requirements or memory accesses.
-
 For variadic targets, the caller must supply the promoted native types explicitly, including `"double"` rather than `"float"`; SourceJS does not infer the target prototype or perform C/C++ default argument promotions. Register overrides apply after ABI argument preparation; overriding Linux x64 `RAX` also replaces the variadic `AL` count. An incorrect signature, promotion, override, or calling convention can corrupt memory or crash the server even when every JavaScript input passes validation.
 
 Register names use their canonical uppercase acronyms, such as `EAX`, `RAX`, `ST0`, and `XMM0`. Input names are not case-normalized. Returned general-purpose registers and `EFLAGS`/`RFLAGS` are unsigned BigInts on both x86 and x86_64, including the stack address in `ESP`/`RSP`. FPU control/status/tag words and `MXCSR` remain Numbers; `ST0` through `ST7`, the available `XMM` registers, and `FXState` are byte snapshots. Returned `ESP`/`RSP` values are numeric snapshots, not ownership handles. The returned object does not keep the native call's temporary stack storage alive; do not dereference those saved stack addresses after the call returns.
@@ -666,6 +666,19 @@ Input `Registers` overrides support only the selected architecture's general-pur
 Failed conversion of `Convention`, `ReturnType`, typed argument `Type`, floating arguments, string arguments, or register keys stops the call before native invocation. Captured JavaScript exceptions are rethrown, and execution termination is preserved; a failed UTF-8 conversion is not silently treated as an empty string. Strings are kept alive until the native call returns. They are null-terminated native arguments, so embedded NUL bytes terminate the string seen by the callee.
 
 `FXState` is a synthesized 512-byte FXSAVE-shaped snapshot, not a complete raw CPU save image. It contains the native context's legacy x87 metadata (including 32-bit instruction/data address fields), abridged occupancy tag, ten-byte ST values in sixteen-byte slots, `MXCSR`, and the documented XMM registers; other bytes are zero. `FPUTagWord` exposes that abridged occupancy tag, not the original sixteen-bit classification word. The snapshot omits `MXCSR_MASK` and upper YMM/ZMM state and must not be treated as a complete restorable CPU context.
+
+#### Native call stack options
+
+Both `CallFunction()` and `Payload.CallHookTrampoline()` accept these optional per-call settings as integer Numbers in bytes:
+
+| Option | Default | Meaning |
+| --- | ---: | --- |
+| `StackSize` | `4096` | Total capacity of the separate mirrored stack, from `4096` to `65536`. The allocation is rounded up to whole OS pages and does not consume this much space on the calling thread's original stack. |
+| `StackCopySize` | `1024` | Maximum number of bytes mirrored from the source for arguments, up to one quarter of `StackSize`. It includes the return-address slot and Win64 register-home space. The minimum is `4` on x86, `8` on Linux x64, or `40` on Windows x64. |
+
+Increase `StackSize` for a callee with large local variables. Increase `StackCopySize` only when the stack arguments need more space. The copied bytes and alignment padding count against `StackSize`; register arguments do not consume additional copied-stack slots. Invalid size options throw, and arguments that do not fit return `null` from `CallFunction()` (or `undefined` from `CallHookTrampoline()`) before invoking the target.
+
+The Detours C++ APIs take the same two byte counts after the context: `Detours::Hook::CallAddress(Address, Context, StackSize, StackCopySize)`, `RawHook::CallAddress(Address, Context, StackSize, StackCopySize)`, and `RawHook::CallTrampoline(Context, StackSize, StackCopySize)`. Both byte counts are optional in `Detours::Hook::CallAddress()`.
 
 ```js
 const { GetInterfaceRecord, GetAllInterfaceNames } = require("interfaces");
@@ -699,6 +712,8 @@ const g_Invocation = CallFunction({
 	ReturnType: "address",
 	Arguments: [g_strInterfaceName, 0n],
 	ReturnContext: true,
+	StackSize: 32768,
+	StackCopySize: 1024,
 });
 if ((g_Invocation === null) || (typeof g_Invocation !== "object")) {
 	throw new Error("CallFunction could not return the native call context.");

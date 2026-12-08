@@ -125,6 +125,7 @@ function VerifyRootPackageExports() {
 		["Filters", "filters"],
 		["Fleet", "fleet"],
 		["Globals", "globals"],
+		["Ice", "ice"],
 		["Interfaces", "interfaces"],
 		["KeyValues", "keyvalues"],
 		["Listeners", "listeners"],
@@ -258,7 +259,7 @@ const g_NativeCore = {
 			SDKBranch: "sdk2013",
 			SourceEngine: "source",
 			SourceEngineBranch: "sdk2013",
-			Version: "0.4.0",
+			Version: "0.4.1",
 		};
 	},
 
@@ -271,7 +272,7 @@ const g_NativeCore = {
 	},
 
 	GetVersion() {
-		return "0.4.0";
+		return "0.4.1";
 	},
 };
 
@@ -335,7 +336,7 @@ const g_NativeExtensions = {
 
 const g_NativeVersion = {
 	GIT_COMMIT: "abc123",
-	VERSION: "0.4.0",
+	VERSION: "0.4.1",
 
 	GetInfo: g_NativeCore.GetInfo,
 
@@ -353,7 +354,7 @@ const g_NativeUpdate = {
 			GitCommit: "abc123",
 			Platform: "windows",
 			SDKBranch: "sdk2013",
-			Version: "0.4.0",
+			Version: "0.4.1",
 		};
 	},
 };
@@ -572,7 +573,7 @@ try {
 		SDKBranch: "sdk2013",
 		SourceEngine: "source",
 		SourceEngineBranch: "sdk2013",
-		Version: "0.4.0",
+		Version: "0.4.1",
 	}, "global core info");
 	g_Assert.equal(g_Core.CreateChecksum("a b"), "187ef4436122d1cc2f40dc2b92f0eba0", "whitespace-free checksum");
 
@@ -602,7 +603,7 @@ try {
 
 	g_Assert.deepEqual(g_Extensions.GetLoadedExtensions(), ["echo"], "extensions direct list");
 
-	g_Assert.equal(g_Version.VERSION, "0.4.0", "version constant");
+	g_Assert.equal(g_Version.VERSION, "0.4.1", "version constant");
 
 	g_Assert.equal(g_Update.GetCurrentBuild().Architecture, "x64", "current build architecture");
 
@@ -689,7 +690,7 @@ try {
 	g_Assert.equal(g_Core.PLATFORM, "windows", "core platform");
 	g_Assert.equal(g_Core.SOURCE_ENGINE, "source", "core source engine");
 	g_Assert.equal(g_Core.SOURCE_ENGINE_BRANCH, "sdk2013", "core source engine branch");
-	g_Assert.equal(g_Core.GetSourceJSVersion(), "0.4.0", "core sourcejs version");
+	g_Assert.equal(g_Core.GetSourceJSVersion(), "0.4.1", "core sourcejs version");
 	g_Assert.equal(Object.hasOwn(g_Core, "AutoUnload"), false, "core must not expose AutoUnload alias");
 	g_Assert.equal(Object.hasOwn(g_Core, "ServerOutput"), false, "core must not expose ServerOutput alias");
 

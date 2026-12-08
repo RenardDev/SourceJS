@@ -1,7 +1,7 @@
 {
 	"Name": "api-commands-cvars",
 	"Entry": "index.js",
-	"Version": "0.4.0",
+	"Version": "0.4.1",
 	"Author": "RenardDev",
 	"Description": "Command, typed command, ConVar, tag and config examples."
 }

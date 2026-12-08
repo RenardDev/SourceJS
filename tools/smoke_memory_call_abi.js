@@ -69,10 +69,13 @@ const g_strFixture = String.raw`
 #include <limits>
 #include <map>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // Third-party
 #include <Detours.h>
+
+static_assert(std::is_same_v<decltype(Detours::Hook::CallAddress(nullptr, nullptr)), bool>);
 
 #if defined(DETOURS_ARCH_X86) && defined(_MSC_VER)
 #define SOURCEJS_ABI_FASTCALL __fastcall
@@ -240,6 +243,38 @@ namespace SourceJS {
 			return kReturnMarker;
 		}
 
+		// Use an entry without an i386 PIC thunk so this tests stack handling
+		// independently of relocation of compiler-generated GOT setup.
+		std::uint64_t SOURCEJS_ABI_STDCALL NestedStdcallProbe(std::size_t* const pInvocations, const std::uint64_t unMarker) {
+			++*pInvocations;
+			return unMarker;
+		}
+
+		Detours::Hook::RawHook* g_pStdcallHook = nullptr;
+
+#if defined(_WIN32) && defined(DETOURS_ARCH_X64)
+		bool __fastcall CallStdcallTrampoline(Detours::Hook::PRAW_CONTEXT const pContext) {
+#else
+		bool CallStdcallTrampoline(Detours::Hook::PRAW_CONTEXT const pContext) {
+#endif
+			return g_pStdcallHook->CallTrampoline(pContext, 32771, 257);
+		}
+
+		std::uint64_t LargeStackProbe() {
+			CheckNativeStackAlignment(SOURCEJS_ABI_FRAME_ADDRESS());
+			++g_unInvocations;
+
+			constexpr std::size_t kProbeStride = 4096;
+			volatile unsigned char arrWorkingStack[4 * kProbeStride] {};
+			for (std::size_t unOffset = 0; unOffset < sizeof(arrWorkingStack); unOffset += kProbeStride) {
+				arrWorkingStack[unOffset] = 0xA5;
+			}
+			arrWorkingStack[sizeof(arrWorkingStack) - 1] = 0x5A;
+			CheckProbe((arrWorkingStack[0] == 0xA5) && (arrWorkingStack[sizeof(arrWorkingStack) - 1] == 0x5A), "callee used more than a page of stack");
+
+			return kReturnMarker;
+		}
+
 		std::uint64_t VariadicProbe(const unsigned int unCount, ...) {
 			CheckNativeStackAlignment(SOURCEJS_ABI_FRAME_ADDRESS());
 			++g_unInvocations;
@@ -286,18 +321,21 @@ namespace SourceJS {
 			return kReturnMarker;
 		}
 
-		Detours::Hook::RAW_CONTEXT Invoke(void* const pAddress, NativeCallRequest const& Request) {
+		Detours::Hook::RAW_CONTEXT Invoke(void* const pAddress, NativeCallRequest const& Request, const std::size_t unStackSize = HOOK_RAW_CALL_DEFAULT_STACK_SIZE, const std::size_t unStackCopySize = HOOK_RAW_CALL_DEFAULT_STACK_COPY_SIZE) {
 			NativeCallStackStorage Storage {};
-			Check(Storage.Allocate(), "native call stack allocated");
+			Check(Storage.Allocate(unStackCopySize), "native call stack allocated");
 
 			Detours::Hook::RAW_CONTEXT Context {};
 			Detours::Hook::GetCurrentContext(&Context);
 			std::size_t unStackArgumentBytes = 0;
-			Check(ConfigureNativeCallContext(Request, Storage, Context, unStackArgumentBytes), "native call context configured");
+			Check(ConfigureNativeCallContext(Request, Storage, Context, unStackArgumentBytes, unStackCopySize), "native call context configured");
 
 			const std::size_t unPreviousInvocations = g_unInvocations;
+#if defined(DETOURS_ARCH_X86)
+			const std::uintptr_t unEntryStack = reinterpret_cast<std::uintptr_t>(Context.m_Stack.GetAddress());
+#endif
 			std::fprintf(stderr, "MEMORY_CALL_ABI_CALL: Index=%zu Convention=%s\n", unPreviousInvocations, Request.m_strConvention.c_str());
-			Detours::Hook::CallAddress(pAddress, &Context);
+			Check(Detours::Hook::CallAddress(pAddress, &Context, unStackSize, unStackCopySize), "native call completed");
 
 			if (g_pszProbeFailure) {
 				std::fprintf(stderr, "Last mixed-scalar probe: Float=%.9g Integer=%u Double=%.17g Wide=0x%016llX\n", static_cast<double>(g_flObservedFirstArgument), g_unObservedSecondArgument, g_dblObservedThirdArgument, static_cast<unsigned long long>(g_unObservedFourthArgument));
@@ -305,6 +343,11 @@ namespace SourceJS {
 			}
 
 			Check(g_unInvocations == (unPreviousInvocations + 1), "real target invoked exactly once");
+#if defined(DETOURS_ARCH_X86)
+			if (Request.m_strConvention == "stdcall") {
+				Check(reinterpret_cast<std::uintptr_t>(Context.m_Stack.GetAddress()) == unEntryStack + unStackArgumentBytes, "stdcall return restores the caller stack with arguments popped");
+			}
+#endif
 
 			// Returned registers are independent values; the copied stack address is not used.
 			Context.m_Stack.SetAddress(nullptr);
@@ -315,7 +358,6 @@ namespace SourceJS {
 
 	void RunTests() {
 		constexpr unsigned int kVariadicArgumentCount = 9;
-		constexpr std::size_t kMaximumCopiedStackBytes = HOOK_RAW_CALL_MAXIMUM_STACK_SIZE / 4;
 #if defined(DETOURS_ARCH_X64) && defined(_WIN32)
 		constexpr std::size_t kFixedVariadicStackBytes = (1 + 4) * sizeof(std::uint64_t);
 		constexpr std::size_t kVariadicRegisterArgumentCount = 3;
@@ -326,10 +368,11 @@ namespace SourceJS {
 		constexpr std::size_t kFixedVariadicStackBytes = 2 * sizeof(std::uint32_t);
 		constexpr std::size_t kVariadicRegisterArgumentCount = 0;
 #endif
-		constexpr std::size_t kMaximumVariadicArgumentCount = kVariadicRegisterArgumentCount + ((kMaximumCopiedStackBytes - kFixedVariadicStackBytes) / sizeof(double));
+		constexpr std::size_t kDefaultCapacityArgumentCount = kVariadicRegisterArgumentCount + ((HOOK_RAW_CALL_DEFAULT_STACK_COPY_SIZE - kFixedVariadicStackBytes) / sizeof(double));
+		constexpr std::size_t kMaximumCapacityArgumentCount = kVariadicRegisterArgumentCount + ((HOOK_RAW_CALL_MAXIMUM_STACK_COPY_SIZE - kFixedVariadicStackBytes) / sizeof(double));
 
-		static_assert(kMaximumCopiedStackBytes >= kFixedVariadicStackBytes);
-		static_assert(kMaximumVariadicArgumentCount <= std::numeric_limits<unsigned int>::max());
+		static_assert(HOOK_RAW_CALL_DEFAULT_STACK_COPY_SIZE >= kFixedVariadicStackBytes);
+		static_assert(kMaximumCapacityArgumentCount <= std::numeric_limits<unsigned int>::max());
 
 		NativeCallRequest Request {};
 		Request.m_strConvention = "cdecl";
@@ -346,20 +389,39 @@ namespace SourceJS {
 		Request.m_strConvention = "stdcall";
 		Check(ReadIntegerResult(Invoke(reinterpret_cast<void*>(&StdcallProbe), Request)) == kReturnMarker, "stdcall result");
 
+		{
+			void* const pNestedProbe = reinterpret_cast<void*>(&NestedStdcallProbe);
+			Request.m_vecArguments = { IntegerArgument(reinterpret_cast<std::uintptr_t>(&g_unInvocations)), WideArgument(kReturnMarker) };
+			Detours::Hook::RawHook Hook(pNestedProbe);
+			g_pStdcallHook = &Hook;
+			Check(Hook.Hook(&CallStdcallTrampoline), "install stdcall probe hook");
+			Check(ReadIntegerResult(Invoke(pNestedProbe, Request, HOOK_RAW_CALL_MAXIMUM_STACK_SIZE)) == kReturnMarker, "nested trampoline on a differently sized stack");
+			Check(Hook.UnHook(), "remove stdcall probe hook");
+			g_pStdcallHook = nullptr;
+		}
+
 		Request.m_strConvention = "cdecl";
-		Request.m_vecArguments = { IntegerArgument(kVariadicArgumentCount) };
-		for (unsigned int unIndex = 0; unIndex < kVariadicArgumentCount; ++unIndex) {
-			Request.m_vecArguments.push_back(DoubleArgument(static_cast<double>(unIndex) + 0.5));
-		}
+		Request.m_vecArguments.clear();
+		void* const pLargeStackProbe = reinterpret_cast<void*>(&LargeStackProbe);
+		Check(ReadIntegerResult(Invoke(pLargeStackProbe, Request, 24577, 257)) == kReturnMarker, "large non-page-sized working stack with an unaligned copy limit");
 
-		Check(ReadIntegerResult(Invoke(reinterpret_cast<void*>(&VariadicProbe), Request)) == kReturnMarker, "variadic result");
+		Detours::Hook::RAW_CONTEXT InvalidContext {};
+		Check(!Detours::Hook::CallAddress(pLargeStackProbe, &InvalidContext, HOOK_RAW_CALL_MAXIMUM_STACK_SIZE + 1), "reject stack size above the maximum");
+		Check(!Detours::Hook::CallAddress(pLargeStackProbe, &InvalidContext, 24577, 6145), "reject copying more than one quarter of the selected stack");
+		Check(!InvalidContext.m_Stack.GetAddress(), "temporary source stack is released on failed calls");
 
-		Request.m_vecArguments = { IntegerArgument(kMaximumVariadicArgumentCount) };
-		for (std::size_t unIndex = 0; unIndex < kMaximumVariadicArgumentCount; ++unIndex) {
-			Request.m_vecArguments.push_back(DoubleArgument(static_cast<double>(unIndex) + 0.5));
-		}
+		const auto SetVariadicArguments = [&Request](const std::size_t unCount) {
+			Request.m_vecArguments = { IntegerArgument(unCount) };
+			for (std::size_t unIndex = 0; unIndex < unCount; ++unIndex) {
+				Request.m_vecArguments.push_back(DoubleArgument(static_cast<double>(unIndex) + 0.5));
+			}
+		};
+		void* const pVariadicProbe = reinterpret_cast<void*>(&VariadicProbe);
+		SetVariadicArguments(kVariadicArgumentCount);
+		Check(ReadIntegerResult(Invoke(pVariadicProbe, Request)) == kReturnMarker, "variadic result");
 
-		Check(ReadIntegerResult(Invoke(reinterpret_cast<void*>(&VariadicProbe), Request)) == kReturnMarker, "exact actual Detours copied-stack capacity");
+		SetVariadicArguments(kDefaultCapacityArgumentCount);
+		Check(ReadIntegerResult(Invoke(pVariadicProbe, Request)) == kReturnMarker, "exact default Detours copied-stack capacity");
 
 		Request.m_vecArguments.push_back(DoubleArgument(0.5));
 		NativeCallStackStorage OverflowStorage {};
@@ -368,6 +430,9 @@ namespace SourceJS {
 		Detours::Hook::RAW_CONTEXT OverflowContext {};
 		std::size_t unOverflowStackBytes = 0;
 		Check(!ConfigureNativeCallContext(Request, OverflowStorage, OverflowContext, unOverflowStackBytes), "reject arguments exceeding actual Detours copy limit");
+
+		SetVariadicArguments(kMaximumCapacityArgumentCount);
+		Check(ReadIntegerResult(Invoke(pVariadicProbe, Request, HOOK_RAW_CALL_MAXIMUM_STACK_SIZE, HOOK_RAW_CALL_MAXIMUM_STACK_COPY_SIZE)) == kReturnMarker, "maximum copied arguments span multiple pages");
 
 		Request.m_vecArguments = { FloatArgument(1.25f), DoubleArgument(9.5) };
 		Check(ReadDoubleResult(Invoke(reinterpret_cast<void*>(&DoubleProbe), Request)) == 10.75, "actual floating return register");
@@ -623,7 +688,7 @@ endif()
 		const Result = RequireSuccess(strExecutable, []);
 		g_Assert(Result.stdout.includes("MEMORY_CALL_ABI_NATIVE_PASS"));
 		VerifyFixtureCLI(strExecutable);
-		process.stdout.write(Profile.Name + ": actual Detours mixed/wide/variadic/floating-return/member-call ABI passed.\n");
+		process.stdout.write(Profile.Name + ": actual Detours ABI, configurable stacks, and nested trampolines passed.\n");
 
 		const strRequestExecutable = (process.platform === "win32") ? g_Path.join(strBuild, "Release", "MemoryCallRequest.exe") : g_Path.join(strBuild, "MemoryCallRequest");
 		const RequestResult = RequireSuccess(strRequestExecutable, []);

@@ -1,7 +1,7 @@
 {
 	"Name": "plugin-bus",
 	"Entry": "index.js",
-	"Version": "0.4.0",
+	"Version": "0.4.1",
 	"Author": "RenardDev",
 	"Description": "Internal plugin bus example."
 }

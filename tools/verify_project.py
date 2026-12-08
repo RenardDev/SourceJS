@@ -159,6 +159,7 @@ EXPECTED_PACKAGE_MODULES = {
 	"filters",
 	"fleet",
 	"globals",
+	"ice",
 	"interfaces",
 	"keyvalues",
 	"listeners",
@@ -5797,6 +5798,19 @@ def CheckRuntimeFacadesSmoke():
 
 	return 0
 
+def CheckIceSmoke():
+	unTimeoutSeconds = 30
+
+	try:
+		ProcessResult = subprocess.run(["node", str(ROOT / "tools" / "smoke_ice.js")], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=unTimeoutSeconds, check=False)
+	except (OSError, subprocess.TimeoutExpired) as RunError:
+		return Fail(f"ICE smoke failed to run: {RunError}")
+
+	if ProcessResult.returncode != 0:
+		return Fail(f"ICE smoke failed:\n{ProcessResult.stdout}")
+
+	return 0
+
 def CheckPluginCommandSmoke():
 	unTimeoutSeconds = 30
 
@@ -9832,6 +9846,7 @@ def Main():
 		CheckPluginManagerSmoke,
 		CheckPluginsSmoke,
 		CheckRuntimeFacadesSmoke,
+		CheckIceSmoke,
 		CheckCorePackageSmokeTests,
 		CheckEffectsBaseSmoke,
 		CheckEffectsConstantsSmoke,

@@ -1141,7 +1141,7 @@ The probe attempts each callback removal, native handle removal, and file remova
 
 `Context.CallHookTrampoline(Options?)` invokes the Detours trampoline immediately. Once the native call runs, the bridge skips its automatic original call. A successful response contains `{ ReturnValue, Registers }`.
 
-`Options.Arguments` can replace the full argument array. `Options.Registers` supplies the input register values supported by the current ABI.
+`Options.Arguments` can replace the full argument array. `Options.Registers` supplies the input register values supported by the current ABI. `Options.StackSize` and `Options.StackCopySize` use the same per-call byte limits as [`CallFunction()`](memory-hooks.md#native-call-stack-options).
 
 Run the probe with coordinated ownership of the hook. Its sole pre callback consumes the event, so all reads and writes through the event address must finish before the trampoline runs. The example verifies the returned context after native dispatch.
 

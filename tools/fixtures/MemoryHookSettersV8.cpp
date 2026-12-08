@@ -70,6 +70,7 @@ namespace SourceJS {
 		MemoryHookSignature m_Signature;
 		FixtureHook* m_pHook;
 		void* m_pAddress;
+		std::shared_ptr<void> m_pPostEntryThunk;
 	};
 
 	// Only runtime availability is adapted; JavaScript execution uses the real isolate.

@@ -107,7 +107,7 @@ const g_RuntimeModules = {
 	},
 	core: {
 		GetVersion() {
-			return "0.4.0";
+			return "0.4.1";
 		},
 	},
 	"memory/hooks/entities": {

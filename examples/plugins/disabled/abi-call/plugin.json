@@ -1,7 +1,7 @@
 {
 	"Name": "abi-call",
 	"Entry": "index.js",
-	"Version": "0.4.0",
+	"Version": "0.4.1",
 	"Author": "RenardDev",
 	"Description": "Example SourceJS memory/hooks.CallFunction ABI and context usage."
 }

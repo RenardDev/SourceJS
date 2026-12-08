@@ -200,7 +200,7 @@ namespace SourceJS {
 			NativeCallStackStorage& operator=(NativeCallStackStorage const&) = delete;
 			NativeCallStackStorage& operator=(NativeCallStackStorage&&) = delete;
 
-			bool Allocate() noexcept;
+			bool Allocate(const std::size_t unStackCopySize = HOOK_RAW_CALL_DEFAULT_STACK_COPY_SIZE) noexcept;
 			unsigned char* GetAddress() const noexcept;
 			std::size_t GetSize() const noexcept;
 
@@ -232,27 +232,40 @@ namespace SourceJS {
 #endif
 		}
 
-		bool NativeCallStackStorage::Allocate() noexcept {
-			if (m_pAddress || m_unSize) {
+		bool NativeCallStackStorage::Allocate(const std::size_t unStackCopySize) noexcept {
+			constexpr std::size_t kStackEntryPadding = 16;
+			constexpr std::size_t kMaximumSize = std::numeric_limits<std::size_t>::max();
+
+			if (m_pAddress || m_unSize || (unStackCopySize < HOOK_RAW_CALL_MINIMUM_STACK_COPY_SIZE) ||
+				(unStackCopySize > HOOK_RAW_CALL_MAXIMUM_STACK_COPY_SIZE) ||
+				(unStackCopySize > (kMaximumSize - kStackEntryPadding))) {
 				return false;
 			}
 
 #if defined(_WIN32)
 			SYSTEM_INFO SystemInformation {};
 			GetSystemInfo(&SystemInformation);
-			const std::size_t unAllocationSize = static_cast<std::size_t>(SystemInformation.dwPageSize);
+			const std::size_t unPageSize = static_cast<std::size_t>(SystemInformation.dwPageSize);
 #else
 			const long nSystemPageSize = sysconf(_SC_PAGESIZE);
 			if (nSystemPageSize <= 0) {
 				return false;
 			}
 
-			const std::size_t unAllocationSize = static_cast<std::size_t>(nSystemPageSize);
+			const std::size_t unPageSize = static_cast<std::size_t>(nSystemPageSize);
 #endif
-			if (unAllocationSize == 0) {
+			if (!unPageSize) {
 				return false;
 			}
 
+			const std::size_t unRequiredSize = unStackCopySize + kStackEntryPadding;
+			const std::size_t unRemainder = unRequiredSize % unPageSize;
+			const std::size_t unPadding = unRemainder ? (unPageSize - unRemainder) : 0;
+			if (unPadding > (kMaximumSize - unRequiredSize)) {
+				return false;
+			}
+
+			const std::size_t unAllocationSize = unRequiredSize + unPadding;
 #if defined(_WIN32)
 			void* const pMapping = VirtualAlloc(nullptr, unAllocationSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 			if (!pMapping) {
@@ -810,6 +823,22 @@ namespace SourceJS {
 							return;
 						}
 					}
+
+					if (!GetValue(pIsolate, LocalContext, LocalUserOptions, "StackSize", LocalValue)) {
+						return;
+					}
+
+					if (!LocalValue->IsUndefined() && !SetValue(pIsolate, LocalContext, LocalOptions, "StackSize", LocalValue)) {
+						return;
+					}
+
+					if (!GetValue(pIsolate, LocalContext, LocalUserOptions, "StackCopySize", LocalValue)) {
+						return;
+					}
+
+					if (!LocalValue->IsUndefined() && !SetValue(pIsolate, LocalContext, LocalOptions, "StackCopySize", LocalValue)) {
+						return;
+					}
 				}
 
 				const std::uintptr_t unTrampolineAddress = reinterpret_cast<std::uintptr_t>(pTrampoline);
@@ -1309,9 +1338,7 @@ namespace SourceJS {
 
 		// The caller discards RawContextOut on failure; stack storage remains owned by CallStackStorage.
 		// The stack-byte output commits only after the complete context is valid.
-		bool ConfigureNativeCallContext(NativeCallRequest const& CallRequest, NativeCallStackStorage const& CallStackStorage, Detours::Hook::RAW_CONTEXT& RawContextOut, std::size_t& unStackArgumentBytesOut) noexcept {
-			// Detours PrepareRawCall reserves the remaining working stack for the native callee.
-			constexpr std::size_t kMaximumStackCopySize = HOOK_RAW_CALL_MAXIMUM_STACK_SIZE / 4;
+		bool ConfigureNativeCallContext(NativeCallRequest const& CallRequest, NativeCallStackStorage const& CallStackStorage, Detours::Hook::RAW_CONTEXT& RawContextOut, std::size_t& unStackArgumentBytesOut, const std::size_t unMaximumStackCopySize = HOOK_RAW_CALL_DEFAULT_STACK_COPY_SIZE) noexcept {
 #if defined(DETOURS_ARCH_X64)
 			constexpr std::size_t kStackEntryOffset = sizeof(std::uint64_t);
 			constexpr unsigned char kStackRegisterCode = 4;
@@ -1344,12 +1371,12 @@ namespace SourceJS {
 				return false;
 			}
 
-#if defined(DETOURS_ARCH_X64)
-			const std::size_t unStackCapacity = std::min(unStackStorageSize - kStackEntryOffset, kMaximumStackCopySize);
+			const std::size_t unStackCapacity = std::min(unStackStorageSize - kStackEntryOffset, unMaximumStackCopySize);
 			if (kFirstStackArgumentOffset > unStackCapacity) {
 				return false;
 			}
 
+#if defined(DETOURS_ARCH_X64)
 #if defined(_WIN32)
 			const std::size_t unStackArgumentCount = (CallRequest.m_vecArguments.size() > kArgumentRegisterCount) ? (CallRequest.m_vecArguments.size() - kArgumentRegisterCount) : 0;
 #else
@@ -1428,11 +1455,6 @@ namespace SourceJS {
 			const bool bThiscall = CallRequest.m_strConvention == "thiscall";
 			const bool bFastcall = CallRequest.m_strConvention == "fastcall";
 			const std::size_t unArgumentRegisterCount = bThiscall ? kThiscallArgumentRegisterCount : (bFastcall ? kFastcallArgumentRegisterCount : 0);
-			const std::size_t unStackCapacity = std::min(unStackStorageSize - kStackEntryOffset, kMaximumStackCopySize);
-			if (kFirstStackArgumentOffset > unStackCapacity) {
-				return false;
-			}
-
 			const std::size_t unStackArgumentCapacity = unStackCapacity - kFirstStackArgumentOffset;
 			std::size_t unArgumentRegisterIndex = 0;
 			for (std::size_t unArgumentIndex = 0; unArgumentIndex < CallRequest.m_vecArguments.size(); ++unArgumentIndex) {
@@ -2028,7 +2050,7 @@ namespace SourceJS {
 
 		std::size_t unThunkSize = 0;
 		void* const pThunk = CreateThunk(nHookID, unThunkSize, unDispatchAddress);
-		auto ThunkDeleter = [this, unThunkSize](void* const pThunkAddress) {
+		auto ThunkDeleter = [unThunkSize](void* const pThunkAddress) {
 			ReleaseThunk(pThunkAddress, unThunkSize);
 		};
 		std::unique_ptr<void, decltype(ThunkDeleter)> pThunkOwner = std::unique_ptr<void, decltype(ThunkDeleter)>(pThunk, ThunkDeleter);
@@ -2170,6 +2192,38 @@ namespace SourceJS {
 
 		if (!LocalReturnContext->IsUndefined()) {
 			bReturnContext = LocalReturnContext->BooleanValue(pIsolate);
+		}
+
+		std::size_t unStackSize = HOOK_RAW_CALL_DEFAULT_STACK_SIZE;
+		v8::Local<v8::Value> LocalStackSize {};
+		if (!GetValue(pIsolate, LocalContext, LocalOptions, "StackSize", LocalStackSize)) {
+			return v8::Null(pIsolate);
+		}
+
+		if (!LocalStackSize->IsUndefined()) {
+			const std::size_t unRequestedStackSize = LocalStackSize->IsUint32() ? LocalStackSize.As<v8::Uint32>()->Value() : 0;
+			if ((unRequestedStackSize < HOOK_RAW_CALL_DEFAULT_STACK_SIZE) || (unRequestedStackSize > HOOK_RAW_CALL_MAXIMUM_STACK_SIZE)) {
+				ThrowError(pIsolate, "memory/hooks.CallFunction(Options) expects Options.StackSize to be an integer byte count within the supported native stack range.");
+				return v8::Null(pIsolate);
+			}
+
+			unStackSize = unRequestedStackSize;
+		}
+
+		std::size_t unStackCopySize = HOOK_RAW_CALL_DEFAULT_STACK_COPY_SIZE;
+		v8::Local<v8::Value> LocalStackCopySize {};
+		if (!GetValue(pIsolate, LocalContext, LocalOptions, "StackCopySize", LocalStackCopySize)) {
+			return v8::Null(pIsolate);
+		}
+
+		if (!LocalStackCopySize->IsUndefined()) {
+			const std::size_t unRequestedStackCopySize = LocalStackCopySize->IsUint32() ? LocalStackCopySize.As<v8::Uint32>()->Value() : 0;
+			if ((unRequestedStackCopySize < HOOK_RAW_CALL_MINIMUM_STACK_COPY_SIZE) || (unRequestedStackCopySize > (unStackSize / 4))) {
+				ThrowError(pIsolate, "memory/hooks.CallFunction(Options) expects Options.StackCopySize to be an integer byte count covering the return address and any ABI register-home slots, up to one quarter of StackSize.");
+				return v8::Null(pIsolate);
+			}
+
+			unStackCopySize = unRequestedStackCopySize;
 		}
 
 		std::list<std::string> lstStringStorage {};
@@ -2436,16 +2490,19 @@ namespace SourceJS {
 		}
 
 		NativeCallStackStorage CallStackStorage {};
-		if (!CallStackStorage.Allocate()) {
+		if (!CallStackStorage.Allocate(unStackCopySize)) {
 			return v8::Null(pIsolate);
 		}
 
 		std::size_t unStackArgumentBytes = 0;
-		if (!ConfigureNativeCallContext(CallRequest, CallStackStorage, RawContext, unStackArgumentBytes)) {
+		if (!ConfigureNativeCallContext(CallRequest, CallStackStorage, RawContext, unStackArgumentBytes, unStackCopySize)) {
 			return v8::Null(pIsolate);
 		}
 
-		Detours::Hook::CallAddress(CallRequest.m_pAddress, &RawContext);
+		if (!Detours::Hook::CallAddress(CallRequest.m_pAddress, &RawContext, unStackSize, unStackCopySize)) {
+			return v8::Null(pIsolate);
+		}
+
 		// Later cleanup/JavaScript result failures must not request another native invocation.
 		if (pbNativeCallCompletedOut) {
 			*pbNativeCallCompletedOut = true;
@@ -2561,7 +2618,8 @@ namespace SourceJS {
 			return false;
 		}
 
-		if (!FindRecord(nHookID)) {
+		std::shared_ptr<MemoryHookRecord> const pHookRecord = FindRecord(nHookID);
+		if (!pHookRecord) {
 			return false;
 		}
 
@@ -2573,6 +2631,13 @@ namespace SourceJS {
 		v8::Local<v8::Context> const LocalContext = pIsolate->GetCurrentContext();
 		if (LocalContext.IsEmpty()) {
 			return false;
+		}
+
+		if ((HookType == HOOKTYPE_POST) && !pHookRecord->m_pPostEntryThunk) {
+			pHookRecord->m_pPostEntryThunk = CreatePostEntryThunk(pHookRecord->m_pHook->GetTrampoline());
+			if (!pHookRecord->m_pPostEntryThunk) {
+				return false;
+			}
 		}
 
 		MemoryHookCallbackRecord CallbackRecord {};
@@ -2801,11 +2866,18 @@ namespace SourceJS {
 			return true;
 		}
 
-		if (!bHasPreCallbacks) {
-			// The original trampoline remains valid when a post frame cannot be installed.
-			InstallPostFrame(*pHookRecord, pRawContext);
-			pRawContext->m_Stack.Push(pHookRecord->m_pHook->GetTrampoline());
+		const auto ContinueOriginal = [this, &pHookRecord, pRawContext, bHasPostCallbacks] {
+			void* pContinuation = pHookRecord->m_pHook->GetTrampoline();
+			if (bHasPostCallbacks && InstallPostFrame(*pHookRecord, pRawContext)) {
+				pContinuation = pHookRecord->m_pPostEntryThunk.get();
+			}
+
+			pRawContext->m_Stack.Push(pContinuation);
 			return true;
+		};
+
+		if (!bHasPreCallbacks) {
+			return ContinueOriginal();
 		}
 
 		auto* const pIsolate = m_pV8Runtime->GetIsolate();
@@ -3072,14 +3144,7 @@ namespace SourceJS {
 				return true;
 			}
 
-			if (bHasPostCallbacks) {
-				// The original trampoline remains valid when a post frame cannot be installed.
-				InstallPostFrame(*pHookRecord, pRawContext);
-			}
-
-			pRawContext->m_Stack.Push(pHookRecord->m_pHook->GetTrampoline());
-
-			return true;
+			return ContinueOriginal();
 		} catch (...) {
 			LogError("Memory hook callbacks failed Hook=%d", nHookID);
 			return bSkipOriginal;
@@ -3918,6 +3983,69 @@ namespace SourceJS {
 		return pThunk;
 	}
 
+	std::shared_ptr<void> MemoryHookManager::CreatePostEntryThunk(void* const pTrampoline) const {
+		if (!pTrampoline || !m_pPostThunk) {
+			return {};
+		}
+
+		// Leave the caller's return slot intact for Detours' redirect validation.
+		// Advance past that slot, then CALL so the trampoline gets the original
+		// argument layout and returns through a matching hardware shadow-stack entry.
+#if defined(DETOURS_ARCH_X64)
+		constexpr unsigned char kCode[] = {
+			0x48, 0x8D, 0x64, 0x24, 0x08, // lea rsp, [rsp + 8]
+			0xFF, 0x15, 0x06, 0x00, 0x00, 0x00, // call [rip + 6] (trampoline)
+			0xFF, 0x25, 0x08, 0x00, 0x00, 0x00, // jmp [rip + 8] (post thunk)
+		};
+		constexpr std::size_t kThunkSize = sizeof(kCode) + (2 * sizeof(void*));
+#elif defined(DETOURS_ARCH_X86)
+		constexpr unsigned char kCode[] = {
+			0x8D, 0x64, 0x24, 0x04, // lea esp, [esp + 4]
+			0xE8, 0x00, 0x00, 0x00, 0x00, // call trampoline
+			0xE9, 0x00, 0x00, 0x00, 0x00, // jmp post thunk
+		};
+		constexpr std::size_t kThunkSize = sizeof(kCode);
+#else
+#error Post entry thunks require the supported x86/x64 ABI
+#endif
+
+		auto* const pThunk = static_cast<unsigned char*>(AllocateExecutable(kThunkSize));
+		if (!pThunk) {
+			return {};
+		}
+
+		std::shared_ptr<void> const pEntryThunk(pThunk, [](void* const pAddress) noexcept {
+			ReleaseThunk(pAddress, kThunkSize);
+		});
+		std::memcpy(pThunk, kCode, sizeof(kCode));
+
+#if defined(DETOURS_ARCH_X64)
+		std::memcpy(pThunk + sizeof(kCode), &pTrampoline, sizeof(pTrampoline));
+		std::memcpy(pThunk + sizeof(kCode) + sizeof(pTrampoline), &m_pPostThunk, sizeof(m_pPostThunk));
+#else
+		constexpr std::size_t kCallDisplacementOffset = 5;
+		constexpr std::size_t kJumpDisplacementOffset = 10;
+		const auto WriteDisplacement = [pThunk](const std::size_t unOffset, void* const pTarget) {
+			const std::uintptr_t unNextInstruction = reinterpret_cast<std::uintptr_t>(pThunk + unOffset + sizeof(std::uint32_t));
+			const std::uint32_t unDisplacement = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(pTarget) - unNextInstruction);
+			std::memcpy(pThunk + unOffset, &unDisplacement, sizeof(unDisplacement));
+		};
+		WriteDisplacement(kCallDisplacementOffset, pTrampoline);
+		WriteDisplacement(kJumpDisplacementOffset, m_pPostThunk);
+#endif
+
+#if defined(_WIN32)
+		if (!FlushInstructionCache(GetCurrentProcess(), pThunk, kThunkSize)) {
+			LogError("CreatePostEntryThunk instruction cache flush failed Error=0x%08lX", static_cast<unsigned long>(GetLastError()));
+			return {};
+		}
+#else
+		__builtin___clear_cache(reinterpret_cast<char*>(pThunk), reinterpret_cast<char*>(pThunk + kThunkSize));
+#endif
+
+		return pEntryThunk;
+	}
+
 	void* MemoryHookManager::CreatePostThunk(std::size_t& unThunkSizeOut) const {
 #if defined(DETOURS_ARCH_X64)
 		constexpr unsigned char kStackFrameSize = 0x60;
@@ -4036,15 +4164,15 @@ namespace SourceJS {
 		AppendU8(vecCode, 0x24);
 		AppendU8(vecCode, kFloatingReturnOffset);
 
-		// Release the stack frame and jump to the continuation.
+		// Return to the original caller, whose shadow-stack entry is still active.
 		AppendU8(vecCode, 0x48);
 		AppendU8(vecCode, 0x83);
 		AppendU8(vecCode, 0xC4);
 		AppendU8(vecCode, kStackFrameSize);
 
 		AppendU8(vecCode, 0x41);
-		AppendU8(vecCode, 0xFF);
-		AppendU8(vecCode, 0xE3);
+		AppendU8(vecCode, 0x53); // push r11
+		AppendU8(vecCode, 0xC3); // ret
 #elif defined(DETOURS_ARCH_X86)
 		// Keep a stable frame while the bridge's call stack is aligned independently.
 		AppendU8(vecCode, 0x81);
@@ -4120,12 +4248,12 @@ namespace SourceJS {
 		AppendU8(vecCode, 0x24);
 		AppendU8(vecCode, kSecondaryIntegerReturnOffset);
 
-		// Release the stack frame and jump to the continuation.
+		// Return to the original caller after the callee's stack cleanup.
 		AppendU8(vecCode, 0x81);
 		AppendU8(vecCode, 0xC4);
 		AppendU32LE(vecCode, kStackFrameSize);
-		AppendU8(vecCode, 0xFF);
-		AppendU8(vecCode, 0xE1);
+		AppendU8(vecCode, 0x51); // push ecx
+		AppendU8(vecCode, 0xC3); // ret
 #else
 #error Post hook thunk code requires the supported x86/x64 ABI
 #endif
@@ -4160,7 +4288,7 @@ namespace SourceJS {
 		return pThunk;
 	}
 
-	void MemoryHookManager::ReleaseThunk(void* const pThunk, const std::size_t unThunkSize) const noexcept {
+	void MemoryHookManager::ReleaseThunk(void* const pThunk, const std::size_t unThunkSize) noexcept {
 		if (!pThunk) {
 			return;
 		}
@@ -4950,7 +5078,8 @@ namespace SourceJS {
 	}
 
 	bool MemoryHookManager::InstallPostFrame(MemoryHookRecord const& HookRecord, Detours::Hook::PRAW_CONTEXT const pRawContext) {
-		if (!m_pPostThunk || !pRawContext) {
+		if (!m_pPostThunk || !pRawContext || !HookRecord.m_pPostEntryThunk ||
+			!HookRecord.m_pHook || !HookRecord.m_pHook->GetTrampoline()) {
 			return false;
 		}
 
@@ -4961,26 +5090,53 @@ namespace SourceJS {
 
 		std::uintptr_t unReturnAddress = 0;
 		std::memcpy(&unReturnAddress, pReturnSlot, sizeof(unReturnAddress));
-		if (unReturnAddress == reinterpret_cast<std::uintptr_t>(m_pPostThunk)) {
+		if (!unReturnAddress) {
+			return false;
+		}
+
+		void* pPostReturnSlot = pReturnSlot;
+#if defined(DETOURS_ARCH_X86)
+		// A callee-cleanup return advances ESP past the declared stack arguments.
+		MemoryHookSignature const& Signature = HookRecord.m_Signature;
+		if (Signature.m_strConvention != "cdecl") {
+			if (Signature.m_vecArgumentTypes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+				return false;
+			}
+
+			for (std::size_t unIndex = Signature.m_vecArgumentTypes.size(); unIndex > 0; --unIndex) {
+				const NativeArgumentLocation Location = ResolveNativeArgumentLocation(Signature, static_cast<int>(unIndex - 1));
+				if (Location.m_Kind == NativeArgumentLocationKind::Stack) {
+					const DATA_TYPE Type = Signature.m_vecArgumentTypes[unIndex - 1];
+					const bool bWide = (Type == DATA_TYPE_DOUBLE) || (Type == DATA_TYPE_LONG_LONG) || (Type == DATA_TYPE_ULONG_LONG);
+					const std::size_t unExtraBytes = bWide ? sizeof(std::uint32_t) : 0;
+					if (Location.m_unStackOffset > (std::numeric_limits<std::size_t>::max() - unExtraBytes)) {
+						return false;
+					}
+
+					pPostReturnSlot = GetStackSlot(pRawContext, Location.m_unStackOffset + unExtraBytes);
+					break;
+				}
+			}
+		}
+#endif
+
+		// A tail call can reuse a return slot already owned by a pending post hook.
+		if (!pPostReturnSlot || (m_mapPostFrames.find(pPostReturnSlot) != m_mapPostFrames.end())) {
 			return false;
 		}
 
 		MemoryHookPostFrame PostFrame {};
 		PostFrame.m_nHookID = HookRecord.m_nID;
-		PostFrame.m_pReturnSlot = pReturnSlot;
+		PostFrame.m_pReturnSlot = pPostReturnSlot;
 		PostFrame.m_pReturnAddress = reinterpret_cast<void*>(unReturnAddress);
+		PostFrame.m_pPostEntryThunk = HookRecord.m_pPostEntryThunk;
 
 		try {
 			CaptureArguments(HookRecord, pRawContext, PostFrame.m_vecArguments);
-			m_mapPostFrames.insert_or_assign(pReturnSlot, std::move(PostFrame));
+			return m_mapPostFrames.emplace(pPostReturnSlot, std::move(PostFrame)).second;
 		} catch (...) {
 			return false;
 		}
-
-		const std::uintptr_t unPostThunkAddress = reinterpret_cast<std::uintptr_t>(m_pPostThunk);
-		std::memcpy(pReturnSlot, &unPostThunkAddress, sizeof(unPostThunkAddress));
-
-		return true;
 	}
 
 	void MemoryHookManager::LoadReturnContext(MemoryHookPostContext const& PostContext, Detours::Hook::RAW_CONTEXT& RawContextOut) noexcept {

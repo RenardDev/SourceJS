@@ -2,7 +2,7 @@
 	"Name": "server-administration",
 	"Entry": "index.js",
 	"Autoload": true,
-	"Version": "0.4.0",
+	"Version": "0.4.1",
 	"Author": "RenardDev",
 	"Description": "SourceJS server moderation, administration, and votes."
 }

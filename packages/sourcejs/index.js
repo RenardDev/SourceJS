@@ -18,6 +18,7 @@ const g_ModulePaths = Object.freeze({
 	Filters: "filters",
 	Fleet: "fleet",
 	Globals: "globals",
+	Ice: "ice",
 	Interfaces: "interfaces",
 	KeyValues: "keyvalues",
 	Listeners: "listeners",

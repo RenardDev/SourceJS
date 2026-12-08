@@ -120,6 +120,7 @@ namespace SourceJS {
 		int m_nHookID;
 		void* m_pReturnSlot;
 		void* m_pReturnAddress;
+		std::shared_ptr<void> m_pPostEntryThunk;
 		std::vector<std::uint64_t> m_vecArguments;
 	};
 
@@ -139,6 +140,7 @@ namespace SourceJS {
 		MemoryHookSignature m_Signature;
 		std::vector<v8::Global<v8::Context>> m_vecOwnerContexts;
 		std::unique_ptr<Detours::Hook::RawHook> m_pHook;
+		std::shared_ptr<void> m_pPostEntryThunk;
 	};
 
 	// Game-thread confined, including native hook entry; synchronous registry edits are supported.
@@ -200,8 +202,9 @@ namespace SourceJS {
 		MemoryHookSignature BuildSignature(v8::Isolate* const pIsolate, v8::Local<v8::Context> const LocalContext, v8::Local<v8::Object> const LocalOptions) const;
 
 		void* CreateThunk(const int nHookID, std::size_t& unThunkSizeOut, const std::uintptr_t unDispatchAddress = 0) const noexcept;
+		std::shared_ptr<void> CreatePostEntryThunk(void* pTrampoline) const;
 		void* CreatePostThunk(std::size_t& unThunkSizeOut) const;
-		void ReleaseThunk(void* const pThunk, const std::size_t unThunkSize) const noexcept;
+		static void ReleaseThunk(void* const pThunk, const std::size_t unThunkSize) noexcept;
 
 		// The returned slot is borrowed from the active native frame.
 		std::uintptr_t* GetStackSlot(Detours::Hook::PRAW_CONTEXT const pRawContext, const std::size_t unOffset) const noexcept;

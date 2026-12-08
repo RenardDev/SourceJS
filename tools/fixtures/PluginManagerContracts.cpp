@@ -482,7 +482,7 @@ namespace {
 		std::filesystem::path const PathPlugins = PathRoot / "Plugins";
 		std::filesystem::path const PathDisabled = PathPlugins / "disabled";
 		CreatePlugin(PathPlugins, "roulette", "{\"Autoload\":false}");
-		CreatePlugin(PathDisabled, "roulette", "{\"Autoload\":true,\"Version\":\"0.4.0\"}");
+		CreatePlugin(PathDisabled, "roulette", "{\"Autoload\":true,\"Version\":\"0.4.1\"}");
 		CreatePlugin(PathDisabled, "preview", "{}");
 
 		SourceJS::RuntimePaths const Paths { PathPlugins, PathRoot / "Data" };

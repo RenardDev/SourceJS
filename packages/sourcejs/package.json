@@ -1,6 +1,6 @@
 {
   "name": "sourcejs",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": "RenardDev",
   "description": "SourceJS runtime facade modules for Source Engine VSP plugins.",
   "type": "commonjs",

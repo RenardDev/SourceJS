@@ -239,6 +239,7 @@ namespace Detours::Hook {
 		~RawHook() noexcept;
 		bool Set(void* const pAddress) noexcept;
 		bool Hook(fnRawHookCallBack const Callback, bool, unsigned int, bool, bool) noexcept;
+		void* GetTrampoline() const noexcept;
 		bool Release();
 
 		bool m_bCanRelease;
@@ -268,6 +269,10 @@ namespace Detours::Hook {
 		++g_unInstalledHookCount;
 
 		return true;
+	}
+
+	void* RawHook::GetTrampoline() const noexcept {
+		return nullptr;
 	}
 
 	bool RawHook::Release() {
@@ -384,6 +389,10 @@ namespace SourceJS {
 		return &g_chHookThunkStorage;
 	}
 
+	std::shared_ptr<void> MemoryHookManager::CreatePostEntryThunk(void*) const {
+		return std::shared_ptr<void>(&g_chHookThunkStorage, [](void*) {});
+	}
+
 	// Raw argument values are deterministic adapters; capture/commit is production code.
 	std::uint64_t MemoryHookManager::ReadArgumentRaw(MemoryHookRecord const&, Detours::Hook::PRAW_CONTEXT, const int nArgumentIndex) const noexcept {
 		++g_unArgumentReadCount;
@@ -392,7 +401,7 @@ namespace SourceJS {
 	}
 
 	// Executable thunk release and the V8 post loop are deliberately doubled.
-	void MemoryHookManager::ReleaseThunk(void* const pThunk, const std::size_t) const noexcept {
+	void MemoryHookManager::ReleaseThunk(void* const pThunk, const std::size_t) noexcept {
 		if (pThunk) {
 			++g_unReleasedThunkCount;
 		}

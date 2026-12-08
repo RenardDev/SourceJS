@@ -1,7 +1,7 @@
 {
 	"Name": "no-jump",
 	"Entry": "index.js",
-	"Version": "0.4.0",
+	"Version": "0.4.1",
 	"Author": "RenardDev",
 	"Description": "Clears the jump bit from each player command without changing the other buttons."
 }

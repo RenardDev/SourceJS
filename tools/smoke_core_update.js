@@ -194,11 +194,11 @@ g_Update.IsNewVersionAvailable({ Blocking: true }, (RequestError, bAvailable) =>
 g_NativeBuild = null;
 g_Update.IsNewVersionAvailable({ Blocking: true }, (RequestError) => g_Assert.equal(RequestError.name, "TypeError"));
 
-g_NativeBuild = { Architecture: "x86", GitCommit: "", Platform: "windows", SDKBranch: "l4d2", Version: "0.4.0" };
+g_NativeBuild = { Architecture: "x86", GitCommit: "", Platform: "windows", SDKBranch: "l4d2", Version: "0.4.1" };
 g_Assert.equal(g_Update.GetCurrentBuild().GitCommit, "");
 for (const [strTagName, bExpected] of [
-	["v0.4.0", false],
-	["0.4.0+release.42", false],
+	["v0.4.1", false],
+	["0.4.1+release.42", false],
 	["0.2.99", false],
 	["v0.4.10", true],
 	["0.10.0", true],
@@ -262,7 +262,7 @@ function RunStartup(Require) {
 	g_Assert.deepEqual(vecRequiredModules, ["players"]);
 }
 
-g_Response = { StatusCode: g_unHTTPOKStatusCode, Error: "", OK: true, Text: '{"tag_name":"v0.4.1","assets":[{"browser_download_url":"https://example.invalid/sourcejs.zip"}]}' };
+g_Response = { StatusCode: g_unHTTPOKStatusCode, Error: "", OK: true, Text: '{"tag_name":"v0.4.2","assets":[{"browser_download_url":"https://example.invalid/sourcejs.zip"}]}' };
 const g_unRequestsBeforeStartup = g_vecSubmittedOptions.length;
 const g_vecInitializationCalls = [];
 const g_StartupDependencies = {
@@ -291,12 +291,12 @@ g_Assert.equal(g_vecSubmittedOptions.at(-1).Blocking, false);
 g_Assert.equal(g_vecSubmittedOptions.at(-1).URL, g_Update.LATEST_RELEASE_URL);
 CompleteRequest(g_vecRequests.shift());
 g_Assert.equal(g_vecSubmittedOptions.length, g_unRequestsBeforeStartup + 1, "No archive request is submitted.");
-g_Assert.match(g_vecInformation.join("\n"), /SourceJS update available: 0\.4\.0 -> v0\.4\.1/);
+g_Assert.match(g_vecInformation.join("\n"), /SourceJS update available: 0\.4\.1 -> v0\.4\.2/);
 g_Assert.ok(g_vecInformation.includes("Build target: l4d2/windows/x86"));
-g_Assert.ok(g_vecInformation.includes("Release: https://github.com/RenardDev/SourceJS/releases/tag/v0.4.1"));
+g_Assert.ok(g_vecInformation.includes("Release: https://github.com/RenardDev/SourceJS/releases/tag/v0.4.2"));
 g_Assert.match(g_vecInformation.join("\n"), /Install manually with the server stopped/);
 g_Assert.equal(g_vecWarnings.length, 0);
-g_Assert.deepEqual(g_vecUpdateEvents, [["0.4.0", "v0.4.1"]]);
+g_Assert.deepEqual(g_vecUpdateEvents, [["0.4.1", "v0.4.2"]]);
 
 {
 	const vecCalls = [];
@@ -313,14 +313,14 @@ g_Assert.deepEqual(g_vecUpdateEvents, [["0.4.0", "v0.4.1"]]);
 }
 
 const g_unBannerLineCount = g_vecInformation.length;
-g_Response = { StatusCode: g_unHTTPOKStatusCode, Error: "", OK: true, Text: '{"tag_name":"v0.4.0"}' };
+g_Response = { StatusCode: g_unHTTPOKStatusCode, Error: "", OK: true, Text: '{"tag_name":"v0.4.1"}' };
 g_Update.AnnounceAvailableUpdate();
 CompleteRequest(g_vecRequests.shift());
 g_Assert.equal(g_vecInformation.length, g_unBannerLineCount);
 g_Assert.equal(g_vecWarnings.length, 0);
 
 g_Response = { StatusCode: 403, Error: "", OK: false, Text: "{}" };
-g_RedirectResponse = { StatusCode: 302, Error: "", Headers: { Location: "https://github.com/RenardDev/SourceJS/releases/tag/v0.4.0" } };
+g_RedirectResponse = { StatusCode: 302, Error: "", Headers: { Location: "https://github.com/RenardDev/SourceJS/releases/tag/v0.4.1" } };
 g_Update.AnnounceAvailableUpdate();
 CompleteRequest(g_vecRequests.shift());
 g_Assert.equal(g_vecSubmittedOptions.at(-1).URL, "https://github.com/RenardDev/SourceJS/releases/latest");
@@ -331,14 +331,14 @@ g_Assert.equal(g_vecInformation.length, g_unBannerLineCount);
 g_Assert.equal(g_vecWarnings.length, 0);
 
 g_Response.StatusCode = 429;
-g_RedirectResponse.Headers = { location: "https://github.com/RenardDev/SourceJS/releases/tag/v0.4.1" };
+g_RedirectResponse.Headers = { location: "https://github.com/RenardDev/SourceJS/releases/tag/v0.4.2" };
 g_Update.IsNewVersionAvailable({ Blocking: true, Timeout: g_unCustomTimeoutMilliseconds }, (RequestError, bAvailable) => {
 	g_Assert.equal(RequestError, null);
 	g_Assert.equal(bAvailable, true);
 });
 g_Assert.equal(g_vecSubmittedOptions.at(-1).Timeout, g_unCustomTimeoutMilliseconds);
 
-g_RedirectResponse.Headers.location = "https://example.invalid/releases/tag/v0.4.1";
+g_RedirectResponse.Headers.location = "https://example.invalid/releases/tag/v0.4.2";
 g_Update.IsNewVersionAvailable({ Blocking: true }, (RequestError) => g_Assert.match(RequestError.message, /did not target a SourceJS release/));
 
 g_RedirectResponse.Headers.location = 123;
@@ -349,15 +349,15 @@ g_Update.AnnounceAvailableUpdate();
 CompleteRequest(g_vecRequests.shift());
 g_Assert.equal(g_vecInformation.length, g_unBannerLineCount);
 g_Assert.equal(g_vecWarnings.length, 1);
-g_Assert.deepEqual(g_vecUpdateEvents, [["0.4.0", "v0.4.1"]], "Equal and failed update checks do not publish an event.");
+g_Assert.deepEqual(g_vecUpdateEvents, [["0.4.1", "v0.4.2"]], "Equal and failed update checks do not publish an event.");
 
-g_Response = { StatusCode: g_unHTTPOKStatusCode, Error: "", OK: true, Text: '{"tag_name":"v0.4.1"}' };
+g_Response = { StatusCode: g_unHTTPOKStatusCode, Error: "", OK: true, Text: '{"tag_name":"v0.4.2"}' };
 g_ListenerLoadError = new Error("Controlled listeners load failure.");
 try {
 	g_Update.AnnounceAvailableUpdate();
 	g_Assert.throws(() => CompleteRequest(g_vecRequests.shift()), (Failure) => Failure === g_ListenerLoadError);
 	g_Assert.equal(g_vecInformation.length, g_unBannerLineCount * 2, "A notification failure must not suppress the console banner.");
-	g_Assert.deepEqual(g_vecUpdateEvents, [["0.4.0", "v0.4.1"]]);
+	g_Assert.deepEqual(g_vecUpdateEvents, [["0.4.1", "v0.4.2"]]);
 } finally {
 	g_ListenerLoadError = null;
 }

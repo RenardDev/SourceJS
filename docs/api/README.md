@@ -63,6 +63,7 @@ The [CommonJS package entry](../../packages/sourcejs/index.js) exposes the follo
 | `Filters` | `filters` |
 | `Fleet` | `fleet` |
 | `Globals` | `globals` |
+| `Ice` | `ice` |
 | `Interfaces` | `interfaces` |
 | `KeyValues` | `keyvalues` |
 | `Listeners` | `listeners` |
@@ -200,6 +201,7 @@ Run [`node tools/smoke_api_ui_data.js`](../../tools/smoke_api_ui_data.js) for is
 | `filters/weapons` | [API](filters-weapons.md) |
 | `fleet` | [API](fleet.md) |
 | `globals` | [API](globals.md) |
+| `ice` | [API](ice.md) |
 | `interfaces` | [API](interfaces.md) |
 | `keyvalues` | [API](keyvalues.md) |
 | `listeners` | [API](listeners.md) |

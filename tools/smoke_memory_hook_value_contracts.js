@@ -49,7 +49,7 @@ const g_vecMutations = [
 	{ Name: "XMMRegisterCase", Old: 'strRegisterName = "XMM" +', New: 'strRegisterName = "xmm" +' },
 	{ Name: "ControlRegisterCase", Old: 'SetRegister("MXCSR",', New: 'SetRegister("mxcsr",' },
 	{ Name: "CallStackEntry", Old: "RawContextOut.m_Stack.SetAddress(pchStackStorage + kStackEntryOffset);", New: "RawContextOut.m_Stack.SetAddress(pchStackStorage);" },
-	{ Name: "CallStackCopyLimit", Old: "constexpr std::size_t kMaximumStackCopySize = HOOK_RAW_CALL_MAXIMUM_STACK_SIZE / 4;", New: "constexpr std::size_t kMaximumStackCopySize = HOOK_RAW_CALL_MAXIMUM_STACK_SIZE;" },
+	{ Name: "CallStackCopyLimit", Old: "std::min(unStackStorageSize - kStackEntryOffset, unMaximumStackCopySize)", New: "std::min(unStackStorageSize - kStackEntryOffset, unMaximumStackCopySize * 4)" },
 	{ Name: "CapturedFPUTag", Old: "std::uint16_t(1) << unFPURegisterIndex", New: "std::uint16_t(1) << (7 - unFPURegisterIndex)" },
 	{ Name: "CapturedXMMBytes", Old: "std::memcpy(pchFXStateRegisterBytes, arrSIMDRegisters[unXMMRegisterIndex], kFXStateXMMSize);", New: "std::memcpy(pchFXStateRegisterBytes, arrSIMDRegisters[unXMMRegisterIndex], kFXStateXMMSize - 1);" },
 	{ Name: "ReaderUnwindRethrow", Old: "if (ReadFailure.HasCaught()) {\n\t\t\t\t\tReadFailure.ReThrow();\n\t\t\t\t}", New: "if (ReadFailure.HasCaught()) {\n\t\t\t\t\tReadFailure.HasCaught();\n\t\t\t\t}" },
@@ -721,20 +721,6 @@ namespace SourceJS {
 #define munmap FixtureMunmap
 #endif
 
-@STACK_STORAGE@
-
-@EXECUTABLE_HELPERS@
-
-#if defined(_WIN32)
-#undef VirtualAlloc
-#undef VirtualFree
-#undef GetSystemInfo
-#else
-#undef sysconf
-#undef mmap
-#undef munmap
-#endif
-
 #if defined(_M_X64) || defined(__x86_64__)
 #if defined(DETOURS_ARCH_X86)
 #error Inconsistent x64 fixture architecture
@@ -753,6 +739,23 @@ namespace SourceJS {
 #endif
 #else
 #error Unsupported fixture architecture
+#endif
+
+@RAW_STACK_LIMIT@
+		constexpr std::size_t kMaximumNativeStackCopySize = HOOK_RAW_CALL_DEFAULT_STACK_COPY_SIZE;
+
+@STACK_STORAGE@
+
+@EXECUTABLE_HELPERS@
+
+#if defined(_WIN32)
+#undef VirtualAlloc
+#undef VirtualFree
+#undef GetSystemInfo
+#else
+#undef sysconf
+#undef mmap
+#undef munmap
 #endif
 
 		// Consumed context members are doubled, not full Detours layout/execution.
@@ -897,9 +900,6 @@ namespace SourceJS {
 			return true;
 		}
 
-@RAW_STACK_LIMIT@
-		constexpr std::size_t kMaximumNativeStackCopySize = HOOK_RAW_CALL_MAXIMUM_STACK_SIZE / 4;
-
 		// Exact SDK method/type spellings, with identity-only doubles; no SDK layout or live engine is exercised.
 		struct CBaseEntity {
 		};
@@ -958,6 +958,10 @@ namespace SourceJS {
 
 @READERS@
 
+#undef HOOK_RAW_CALL_MINIMUM_STACK_COPY_SIZE
+#undef HOOK_RAW_CALL_MAXIMUM_STACK_COPY_SIZE
+#undef HOOK_RAW_CALL_DEFAULT_STACK_COPY_SIZE
+#undef HOOK_RAW_CALL_DEFAULT_STACK_SIZE
 #undef HOOK_RAW_CALL_MAXIMUM_STACK_SIZE
 
 		void CheckSDKLookups() {
@@ -1459,6 +1463,7 @@ namespace SourceJS {
 			Check(ConvertFloatToArgumentWord(-0.0F) == 0x8000'0000, "negative zero argument representation");
 
 			std::vector<unsigned char> vecCode {};
+			vecCode.reserve(sizeof(std::uint64_t));
 			AppendU8(vecCode, 0xAA);
 			AppendU32LE(vecCode, 0xFEDC'BA98);
 			Check(vecCode == std::vector<unsigned char> { 0xAA, 0x98, 0xBA, 0xDC, 0xFE }, "32-bit little-endian append");
@@ -1854,16 +1859,17 @@ function CheckSourceContracts(strSource) {
 	g_Assert(strCreate.includes("pHookRecord->m_Signature = std::move(HookSignature);"));
 
 	const strTrampoline = GetDefinition("CallHookTrampolineCallback", "\t\t", strSource);
-	for (const strProperty of ["Arguments", "Registers", "CallerCleanup"]) {
+	for (const strProperty of ["Arguments", "Registers", "CallerCleanup", "StackSize", "StackCopySize"]) {
 		const strGuard = 'if (!GetValue(pIsolate, LocalContext, LocalUserOptions, "' + strProperty + '", LocalValue)) {\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}';
 		const nGuard = strTrampoline.indexOf(strGuard);
 		g_Assert((nGuard >= 0) && (nGuard < strTrampoline.indexOf("->CallFunction(")), strProperty + ": stop failed getter before invocation");
 	}
 
 	g_Assert(strTrampoline.includes("CallFunction(pIsolate, LocalContext, LocalOptions, &pCallContext->m_bSkipOriginal)"));
-	const nInvocation = strSource.indexOf("Detours::Hook::CallAddress(CallRequest.m_pAddress, &RawContext);");
-	g_Assert(nInvocation >= 0);
-	g_Assert(/CallAddress\(CallRequest\.m_pAddress, &RawContext\);\n\t\t\/\/[^\n]+\n\t\tif \(pbNativeCallCompletedOut\) \{\n\t\t\t\*pbNativeCallCompletedOut = true;\n\t\t\}/.test(strSource.slice(nInvocation, nInvocation + 400)), "record completed invocation before further fallible work");
+	const strInvocation = "if (!Detours::Hook::CallAddress(CallRequest.m_pAddress, &RawContext, unStackSize, unStackCopySize)) {\n\t\t\treturn v8::Null(pIsolate);\n\t\t}";
+	const nInvocation = strSource.indexOf(strInvocation);
+	g_Assert(nInvocation >= 0, "unsuccessful native preparation cannot mark the original call complete");
+	g_Assert(/^\n\n\t\t\/\/[^\n]+\n\t\tif \(pbNativeCallCompletedOut\) \{\n\t\t\t\*pbNativeCallCompletedOut = true;\n\t\t\}/.test(strSource.slice(nInvocation + strInvocation.length)), "record completed invocation before further fallible work");
 	g_Assert(!strSource.includes("*pbNativeCallCompletedOut = false"), "completion output must be sticky");
 
 	const strArgument = GetDefinition("SetHookArgumentCallback", "\t\t", strSource);
@@ -1948,7 +1954,7 @@ function ReplaceOnce(strSource, strOld, strNew) {
 function CheckSourceRegressions() {
 	const vecPatterns = [
 		"RunMemoryHookCallback(pIsolate, kCallbackFailureMessage, [&Arguments, pIsolate] {",
-		...["Arguments", "Registers", "CallerCleanup"].map(strProperty => 'if (!GetValue(pIsolate, LocalContext, LocalUserOptions, "' + strProperty + '", LocalValue)) {'),
+		...["Arguments", "Registers", "CallerCleanup", "StackSize", "StackCopySize"].map(strProperty => 'if (!GetValue(pIsolate, LocalContext, LocalUserOptions, "' + strProperty + '", LocalValue)) {'),
 		"CallFunction(pIsolate, LocalContext, LocalOptions, &pCallContext->m_bSkipOriginal)",
 		"*pbNativeCallCompletedOut = true;",
 		"if (!Arguments[kIndexArgumentIndex]->IsInt32())",
@@ -1988,7 +1994,7 @@ function CheckSourceRegressions() {
 		{ Name: "MissingInvocationGuard", Source: ReplaceOnce(strCall, strInvocationGuard, "") },
 		...[
 			{ Name: "BeforeFinalReaders", Anchor: "\t\tv8::Local<v8::Value> LocalRegisters {};" },
-			{ Name: "AfterNativePreparation", Anchor: "\t\tDetours::Hook::CallAddress(CallRequest.m_pAddress, &RawContext);" },
+			{ Name: "AfterNativePreparation", Anchor: "\t\tif (!Detours::Hook::CallAddress(CallRequest.m_pAddress, &RawContext, unStackSize, unStackCopySize)) {" },
 		].map(Placement => ({ Name: Placement.Name, Source: ReplaceOnce(ReplaceOnce(strCall, strInvocationGuard, ""), Placement.Anchor, strInvocationGuard + "\n\n" + Placement.Anchor) })),
 	];
 	for (const Mutation of vecCallStateMutations) {
@@ -2016,8 +2022,8 @@ function CheckSourceRegressions() {
 
 function MakeFixture() {
 	const strDetoursHeader = g_FileSystem.readFileSync(g_Path.join(g_strProjectRoot, "thirdparty/Detours/Detours.h"), "utf8");
-	const vecStackLimit = strDetoursHeader.match(/^#define HOOK_RAW_CALL_MAXIMUM_STACK_SIZE [^\r\n]+/gm);
-	g_Assert.equal(vecStackLimit?.length, 1, "Unique actual Detours stack limit");
+	const vecStackLimits = strDetoursHeader.match(/^#ifndef HOOK_RAW_CALL_MAXIMUM_STACK_SIZE[\s\S]+?(?=^#ifndef HOOK_RAW_CALL_STACK_HEADER_SIZE)/m);
+	g_Assert(vecStackLimits, "Actual Detours stack limit definitions");
 
 	const nArgumentStart = g_strSource.indexOf("\t\tenum class NativeCallArgumentKind : unsigned char {");
 	const nArgumentEnd = g_strSource.indexOf("\t\tstruct NativeCallRequest {", nArgumentStart);
@@ -2046,7 +2052,7 @@ function MakeFixture() {
 	const strX87Helpers = "#if defined(DETOURS_ARCH_X86)\n" + vecX87Constants.join("\n") + "\n\n" + GetDefinition("ReadX87ValueAsDouble") + "\n\n" + GetDefinition("WriteX87ValueFromDouble") + "\n#endif";
 
 	const vecInsertions = [
-		["@RAW_STACK_LIMIT@", vecStackLimit[0]],
+		["@RAW_STACK_LIMIT@", vecStackLimits[0]],
 		["@ARGUMENT_RECORDS@", g_strSource.slice(nArgumentStart, nArgumentEnd)],
 		["@CAPTURE_HELPERS@", strX87Helpers + "\n\n" + GetDefinition("CaptureNativeCallResult")],
 		["@STACK_STORAGE@", g_strSource.slice(nStackStart, nStackEnd)],

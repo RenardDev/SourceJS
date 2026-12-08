@@ -199,7 +199,7 @@ separator. Version and author are separate nonempty strings from `plugin.json`.
 
 ```text
 1. cpu-other [Version 1.0.0] [RenardDev] [.\cpu-other\index.js]
-2. hello [Version 0.4.0] [RenardDev] [.\disabled\hello\index.js]
+2. hello [Version 0.4.1] [RenardDev] [.\disabled\hello\index.js]
 ```
 
 | Command | Effect |

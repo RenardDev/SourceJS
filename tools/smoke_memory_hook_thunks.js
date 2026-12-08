@@ -89,7 +89,7 @@ const g_vecInsertions = [
 	["@POST_CONTEXT@", "\t// Generated only: native memory-hook thunk regression executable.\n" + g_vecContextMatch[0]],
 	["@HELPERS@", GetDefinition("AllocateExecutable") + "\n\n" + GetDefinition("AppendU8") + "\n\n#if defined(DETOURS_ARCH_X86)\n" + GetDefinition("AppendU32LE") + "\n#else\n" + GetDefinition("AppendU64LE") + "\n#endif\n\n#if defined(_WIN32)\n" + GetDefinition("FreeExecutable") + "\n#endif"],
 	["@X87_HELPERS@", GetDefinition("ReadX87ValueAsDouble") + "\n\n" + GetDefinition("WriteX87ValueFromDouble")],
-	["@THUNKS@", g_strCreateThunk + "\n\n" + g_strCreatePostThunk + "\n\n" + g_strReleaseThunk],
+	["@THUNKS@", g_strCreateThunk + "\n\n" + GetDefinition("CreatePostEntryThunk", true) + "\n\n" + g_strCreatePostThunk + "\n\n" + g_strReleaseThunk],
 	["@SEND_PROPERTY_DISPATCH@", g_strBindings.slice(g_nSendPropertyStart, g_nSendPropertyEnd)],
 	["@RETURN_CONTEXT@", GetDefinition("LoadReturnContext", true) + "\n\n" + GetDefinition("StoreReturnContext", true)],
 ];

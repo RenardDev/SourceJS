@@ -1,7 +1,7 @@
 {
 	"Name": "api-ui-data",
 	"Entry": "index.js",
-	"Version": "0.4.0",
+	"Version": "0.4.1",
 	"Author": "RenardDev",
 	"Description": "Live messages, menus, config, settings, translations, auth, string-table, effects, physics and studio examples."
 }

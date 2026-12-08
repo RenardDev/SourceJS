@@ -1,7 +1,7 @@
 {
 	"Name": "hover-gnome",
 	"Entry": "index.js",
-	"Version": "0.4.0",
+	"Version": "0.4.1",
 	"Author": "RenardDev",
 	"Description": "Spawns a spinning, gravity-free physics gnome that can be pushed around."
 }

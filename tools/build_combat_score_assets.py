@@ -106,7 +106,7 @@ def BuildModels(PathStudioCompiler, PathVPKCompiler, PathOutput):
 			'AddonInfo\n{\n'
 			'\t"addonTitle" "SourceJS Combat Score Digits"\n'
 			'\t"addonAuthor" "RenardDev"\n'
-			'\t"addonVersion" "0.4.0"\n'
+			'\t"addonVersion" "0.4.1"\n'
 			'\t"addonDescription" "Original 3D numerals for the SourceJS Combat Score plugin."\n'
 			'}\n',
 			encoding="ascii",

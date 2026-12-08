@@ -26,6 +26,7 @@
 // STL
 #include <bit>
 #include <exception>
+#include <memory>
 #include <string_view>
 #include <thread>
 #include <type_traits>
@@ -83,6 +84,9 @@ namespace SourceJS {
 	Detours::Hook::PRAW_CONTEXT g_pExpectedContext = nullptr;
 	bool g_bRawArgumentsMatch = false;
 	bool g_bReturnContextMatches = false;
+	void* g_pExpectedPostEntry = nullptr;
+	void* g_pExpectedPostThunk = nullptr;
+	bool g_bPostEntryArgumentsMatch = false;
 	std::uintptr_t g_unExpectedInteger = 0;
 	std::uintptr_t g_unExpectedSecondInteger = 0;
 #if defined(__linux__)
@@ -94,10 +98,12 @@ namespace SourceJS {
 	public:
 		MemoryHookManager() = default;
 		void* CreateThunk(int nHookID, std::size_t& unThunkSizeOut, std::uintptr_t unDispatchAddress = 0) const noexcept;
+		std::shared_ptr<void> CreatePostEntryThunk(void* pTrampoline) const;
 		void* CreatePostThunk(std::size_t& unThunkSizeOut) const;
-		void ReleaseThunk(void* pThunk, std::size_t unThunkSize) const noexcept;
+		static void ReleaseThunk(void* pThunk, std::size_t unThunkSize) noexcept;
 		void LoadReturnContext(MemoryHookPostContext const& PostContext, Detours::Hook::RAW_CONTEXT& RawContextOut) noexcept;
 		void StoreReturnContext(Detours::Hook::RAW_CONTEXT const& RawContext, MemoryHookPostContext& PostContextOut) noexcept;
+		void* m_pPostThunk = nullptr;
 	};
 
 	// Diagnostics and deliberate allocation/release failures are adapters.
@@ -227,20 +233,17 @@ namespace SourceJS {
 		void* GetAddress() const noexcept;
 
 	private:
-		MemoryHookManager& m_Manager;
 		void* m_pAddress;
 		std::size_t m_unSize;
 	};
 
-	ThunkOwner::ThunkOwner(MemoryHookManager& Manager, const bool bPost) :
-		m_Manager(Manager)
-	{
+	ThunkOwner::ThunkOwner(MemoryHookManager& Manager, const bool bPost) {
 		m_unSize = 0;
 		m_pAddress = bPost ? Manager.CreatePostThunk(m_unSize) : Manager.CreateThunk(kHookID, m_unSize);
 	}
 
 	ThunkOwner::~ThunkOwner() {
-		m_Manager.ReleaseThunk(m_pAddress, m_unSize);
+		MemoryHookManager::ReleaseThunk(m_pAddress, m_unSize);
 	}
 
 	void* ThunkOwner::GetAddress() const noexcept {
@@ -255,6 +258,12 @@ namespace SourceJS {
 	}
 
 	std::uint64_t IntegerTarget() noexcept {
+		return kInputInteger;
+	}
+
+	std::uint64_t PostEntryTarget(void* const pEntry, void* const pPostThunk) noexcept {
+		g_bPostEntryArgumentsMatch = (pEntry == g_pExpectedPostEntry) && (pPostThunk == g_pExpectedPostThunk);
+
 		return kInputInteger;
 	}
 
@@ -385,6 +394,22 @@ namespace SourceJS {
 		g_bReturnContextMatches = false;
 		const float flResult = InvokePostFloat(reinterpret_cast<void*>(&FloatTarget), PostThunk.GetAddress());
 		Check(flResult == kOutputFloat, "post thunk applies native float result edits");
+		CheckPostFrame();
+
+		Manager.m_pPostThunk = PostThunk.GetAddress();
+		std::shared_ptr<void> const pEntryThunk = Manager.CreatePostEntryThunk(reinterpret_cast<void*>(&PostEntryTarget));
+		if (!pEntryThunk) {
+			Check(false, "allocate post entry thunk");
+			return;
+		}
+
+		g_pExpectedPostEntry = pEntryThunk.get();
+		g_pExpectedPostThunk = PostThunk.GetAddress();
+		g_ReturnKind = ReturnKind::Integer;
+		g_bReturnContextMatches = false;
+		const std::uint64_t unEntryResult = InvokePostInteger(pEntryThunk.get(), PostThunk.GetAddress());
+		Check(g_bPostEntryArgumentsMatch, "post entry preserves original native arguments");
+		Check(unEntryResult == kOutputInteger, "post entry calls the original and dispatches its return value");
 		CheckPostFrame();
 	}
 } // namespace SourceJS

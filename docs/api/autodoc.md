@@ -106,7 +106,7 @@ const { SphinxProject } = require("autodoc");
 
 const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
 if (!Project.DoesProjectExist()) {
-	Project.CreateProject("Ren", "SourceJS API", "0.4.0");
+	Project.CreateProject("Ren", "SourceJS API", "0.4.1");
 }
 
 Project.GenerateProjectFiles();
@@ -120,7 +120,7 @@ console.log(Project.BuildProject());
 const { SphinxProject } = require("autodoc");
 
 const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-const strConfiguration = Project.GetConfigurationText("Ren", "SourceJS API", "0.4.0");
+const strConfiguration = Project.GetConfigurationText("Ren", "SourceJS API", "0.4.1");
 console.log(strConfiguration);
 ```
 
@@ -131,7 +131,7 @@ const { SphinxProject } = require("autodoc");
 
 const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
 if (!Project.DoesProjectExist()) {
-	Project.CreateProject("Ren", "SourceJS API", "0.4.0");
+	Project.CreateProject("Ren", "SourceJS API", "0.4.1");
 }
 ```
 
@@ -142,7 +142,7 @@ const { SphinxProject } = require("autodoc");
 
 const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
 if (!Project.DoesProjectExist()) {
-	Project.CreateProject("Ren", "SourceJS API", "0.4.0");
+	Project.CreateProject("Ren", "SourceJS API", "0.4.1");
 }
 
 const vecModuleNames = Project.GenerateProjectFiles();
@@ -216,7 +216,7 @@ console.log(Project.DoesProjectExist() ? "Documentation project exists." : "Docu
 const { SphinxProject } = require("autodoc");
 
 const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
-const strHTMLIndexPath = Project.RunQuickStart("Ren", "SourceJS API", "0.4.0");
+const strHTMLIndexPath = Project.RunQuickStart("Ren", "SourceJS API", "0.4.1");
 console.log(strHTMLIndexPath);
 ```
 
@@ -239,7 +239,7 @@ const { SphinxProject } = require("autodoc");
 
 const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
 if (!Project.DoesProjectExist()) {
-	Project.CreateProject("Ren", "SourceJS API", "0.4.0");
+	Project.CreateProject("Ren", "SourceJS API", "0.4.1");
 }
 
 Project.ValidateProject();
@@ -252,7 +252,7 @@ const { SphinxProject } = require("autodoc");
 
 const Project = new SphinxProject("addons/sourcejs/packages/sourcejs", "addons/sourcejs/data/sourcejs/autodoc/sourcejs-api");
 if (!Project.DoesProjectExist()) {
-	Project.CreateProject("Ren", "SourceJS API", "0.4.0");
+	Project.CreateProject("Ren", "SourceJS API", "0.4.1");
 }
 
 Project.ValidateProjectAndPackage();

@@ -25,6 +25,7 @@ namespace SourceJS {
 			"filters",
 			"fleet",
 			"globals",
+			"ice",
 			"interfaces",
 			"keyvalues",
 			"listeners",
